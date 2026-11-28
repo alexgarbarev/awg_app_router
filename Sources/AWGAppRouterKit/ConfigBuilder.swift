@@ -28,7 +28,10 @@ public struct ConfigBuilder {
     /// clash-контроллер. Эта сборка sing-box принимает ТОЛЬКО host:port
     /// ("unix:///path" → unknown port, "/path" → missing port). TCP-петля + секрет.
     public static let clashAPI = "127.0.0.1:39080"
-    public static let clashSecret = "awgapprouter-ctl"
+    /// Наследие v1.0.5 и раньше (и дефолт для тестов). Боевой секрет —
+    /// рандомный, из Paths.apiSecret (MAJ-2): публичный захардкоженный
+    /// секрет = любой локальный процесс крутит селекторы.
+    public static let legacyClashSecret = "awgapprouter-ctl"
     /// selector для доменного запасного пути AI-сервисов (страховка утечки)
     public static let aiSelector = "sel-ai"
 
@@ -57,11 +60,16 @@ public struct ConfigBuilder {
     public let servers: [Endpoint]        // все валидные; порядок = приоритет
     public let apps: [AppRule]
     public let gateway: String            // "192.168.1.1"
+    /// секрет clash_api для конфига (MAJ-2): боевой путь — рандомный из
+    /// Paths.apiSecret; default — только для тестов/диагностики
+    public let apiSecret: String
 
-    public init(servers: [Endpoint], apps: [AppRule], gateway: String) {
+    public init(servers: [Endpoint], apps: [AppRule], gateway: String,
+                apiSecret: String = ConfigBuilder.legacyClashSecret) {
         self.servers = servers
         self.apps = apps
         self.gateway = gateway
+        self.apiSecret = apiSecret
     }
 
     /// tun адрес стабилен: первый валидный сервер независимо от вкл/выкл —
@@ -187,7 +195,7 @@ public struct ConfigBuilder {
             ],
             "experimental": [
                 "clash_api": ["external_controller": Self.clashAPI,
-                              "secret": Self.clashSecret],
+                              "secret": apiSecret],
             ],
         ]
         let data = try JSONSerialization.data(withJSONObject: root,

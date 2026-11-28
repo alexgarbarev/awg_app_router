@@ -235,6 +235,25 @@ final class Supervisor {
         return ControlKey.matches(stored: disk, offered: token)
     }
 
+    /// Секрет clash_api (MAJ-2): свой, случайный, сгенерирован при первом boot;
+    /// храним root:wheel 0600. Публичный захардкоженный секрет позволял любому
+    /// локальному процессу крутить селекторы трафика через 127.0.0.1:39080.
+    private func apiSecretFile() -> String {
+        if let s = (try? String(contentsOfFile: Paths.apiSecret, encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines), s.count >= 32 {
+            return s
+        }
+        let s = ControlKey.generate()
+        // атомарно + 0600 (файл в 0700 каталоге, но права явны — defense in depth)
+        if let data = s.data(using: .utf8) {
+            try? data.write(to: URL(fileURLWithPath: Paths.apiSecret), options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600],
+                                                   ofItemAtPath: Paths.apiSecret)
+        }
+        NSLog("awgapprouterd: сгенерирован новый секрет clash_api")
+        return s
+    }
+
     func version() -> String { appRouterProtocolVersion }
 
     // MARK: - применение намерения (единственная точка, под applyQ)
@@ -415,7 +434,8 @@ final class Supervisor {
         }
         var apps = loadApps()
         let gw = Gateway.current() ?? "192.168.1.1"
-        let builder = ConfigBuilder(servers: endpoints, apps: apps, gateway: gw)
+        let builder = ConfigBuilder(servers: endpoints, apps: apps, gateway: gw,
+                                    apiSecret: apiSecretFile())
         computeDesiredLocked(builder: builder, apps: apps)
         let json = try builder.buildJSON()
         // валидация ядром во УНИКАЛЬНОМ tmp (параллельные генерации не дерутся),
@@ -825,7 +845,7 @@ final class Supervisor {
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         let bodyData = body.map { Data($0.utf8) }
         var req = "\(method) \(path) HTTP/1.1\r\nHost: 127.0.0.1\r\n"
-            + "Authorization: Bearer \(ConfigBuilder.clashSecret)\r\nConnection: close\r\n"
+            + "Authorization: Bearer \(apiSecretFile())\r\nConnection: close\r\n"
         if let b = bodyData {
             req += "Content-Type: application/json\r\nContent-Length: \(b.count)\r\n\r\n"
         } else {

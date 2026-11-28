@@ -24,6 +24,10 @@ public enum Paths {
     /// Явное «Выключить» (тюрьма: 0 серверов) СТАРАЕТ этот флаг — тюрьма
     /// не должна тихо отменяться автоподключением после reboot.
     public static let autoConnect = "/etc/awgapprouter/autoconnect"
+    /// секрет clash_api (MAJ-2): генерируется демоном при первом boot, 0600 root.
+    /// Захардкоженный секрет позволял любому локальному процессу крутить
+    /// селекторы трафика через TCP-петлю 127.0.0.1:39080.
+    public static let apiSecret = "/etc/awgapprouter/api.secret"
 
     public static let boxLog = "/var/log/awgapprouter-box.log"
     public static let daemonLog = "/var/log/awgapprouter-daemon.log"
