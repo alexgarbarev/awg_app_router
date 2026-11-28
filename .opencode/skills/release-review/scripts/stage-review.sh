@@ -23,6 +23,7 @@ FILES=(
   Sources/AWGAppRouterKit/ControlKey.swift
   Sources/AWGAppRouterKit/Paths.swift
   Sources/AWGAppRouterKit/ConfigBuilder.swift
+  Sources/AWGAppRouterKit/RestartGovernor.swift
   Sources/AWGAppRouter/DaemonClient.swift
   Sources/AWGAppRouter/Store.swift
   Sources/AWGAppRouter/MainViewController.swift

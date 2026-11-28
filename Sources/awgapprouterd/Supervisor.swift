@@ -103,6 +103,11 @@ final class Supervisor {
             NSLog("awgapprouterd: boot, режим %@ — старт ядра", mode.rawValue)
             startBoxIfDead()
             scheduleSelections(attempt: 0)
+        } else if runningBoxPid() != 0 {
+            // NEW-C (ревью раунда 4): «Выключить» пережил bootout — осиротевшее
+            // ядро крутит tun вопреки явному выключению. Убить.
+            NSLog("awgapprouterd: boot в .off — осиротевшее ядро глушится")
+            terminateBox()
         }
         // блок в ядре пережил рестарт демона (флаг в памяти новый, ruleset — старый):
         // если tun стоит — блок не нужен, снять немедленно
@@ -370,11 +375,21 @@ final class Supervisor {
         refreshClashCache(force: true)
         guard clashOK else { return }
         var changed = false
+        var attempted = 0, rejected = 0
         for (tag, target) in desired where clashNow[tag] != target {
+            attempted += 1
             if clashRequest("PUT", "/proxies/" + tag, "{\"name\":\"\(target)\"}") != nil {
                 clashNow[tag] = target
                 changed = true
+            } else {
+                rejected += 1
             }
+        }
+        // NEW-D (ревью раунда 4): отказ PUT был невидим — hot-select рапортовал
+        // «туннель поднимается» при 100% 401. Теперь честная запись в lastError
+        // (bounce-страховки всё равно свои, но пользователь видит правду сразу).
+        if attempted > 0, rejected == attempted {
+            lastError = "ядро не приняло переключение селекторов (отказ API)"
         }
         if changed {
             // смена маршрута обязана порвать старую путь: DELETE /connections
@@ -418,6 +433,10 @@ final class Supervisor {
                 if attempt >= 10, attempt % 10 == 0 {
                     self.applyQ.async {
                         guard self.mode != .off, self.runningBoxPid() != 0,
+                            // NEW-E: своё ядро, запущенное <8 с назад, не трогать —
+                            // API может биндиться медленно на холодную; bounce-ить
+                            // становящееся ядро бессмысленно, цепочка сама дождётся
+                            Date().timeIntervalSince(self.lastStart) >= 8,
                             self.governor.bounceAllowed(at: Date()) else { return }
                         self.governor.bounceFired(at: Date())
                         self.appliedStruct = ""   // structural-галочка не должна спасать
@@ -847,12 +866,17 @@ final class Supervisor {
             apiReject = 0
         } else if runningBoxPid() != 0, tunUp() {
             apiReject += 1
-            if apiReject >= 10, governor.bounceAllowed(at: Date()) {
-                apiReject = 0
-                governor.bounceFired(at: Date())
-                NSLog("awgapprouterd: ядро не признаёт секрет clash_api — перезапускаю ядро (bounce)")
+            // guard/fire — ВНУТРИ applyQ (NEW-A ревью раунда 4): на tick-потоке
+            // он гоняет с applyQ-версией из scheduleSelections — ровно один bounce
+            // на два вотчдога должен пройти, не два (иначе двойное убийство ядра)
+            if apiReject >= 10 {
                 applyQ.async {
+                    guard self.mode != .off, self.runningBoxPid() != 0,
+                        self.governor.bounceAllowed(at: Date()) else { return }
+                    self.governor.bounceFired(at: Date())
+                    self.apiReject = 0
                     self.appliedStruct = ""
+                    NSLog("awgapprouterd: ядро не признаёт секрет clash_api — перезапускаю ядро (bounce)")
                     _ = self.applyIntentLocked("bounce: ядро не признаёт секрет")
                 }
             }
