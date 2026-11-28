@@ -729,13 +729,26 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
         // При .off демон просто сохранит — ядро поднимать не станет.
         guard DaemonClient.shared.daemonInstalled() else { return }
         syncing = true
-        DaemonClient.shared.sync(servers: store.servers, apps: store.apps,
-                                  mode: status?.mode ?? .running) { [weak self] ok, msg in
-            self?.syncing = false
-            // правка списка, не доехавшая до демона, — это дыра в защите:
-            // молча глотать ошибку нельзя, пользователь решит что «применилось»
-            if !ok { self?.warnIfNeeded(ok, msg) }
-            self?.refreshStatus()
+        // F-7 (ревью 28.11): mode НЕ угадываем: при status == nil (снимок ещё
+        // не пришёл) дефолт .running тихо поднимал ядро off→running без клика.
+        // Нет снимка — сначала дешёвый pull, пуш только с настоящим mode.
+        let doPush: (TunnelMode) -> Void = { [weak self] mode in
+            DaemonClient.shared.sync(servers: self?.store.servers ?? [],
+                                     apps: self?.store.apps ?? [],
+                                     mode: mode) { [weak self] ok, msg in
+                self?.syncing = false
+                // правка списка, не доехавшая до демона, — это дыра в защите:
+                // молча глотать ошибку нельзя, пользователь решит что «применилось»
+                if !ok { self?.warnIfNeeded(ok, msg) }
+                self?.refreshStatus()
+            }
+        }
+        if let m = status?.mode {
+            doPush(m)
+        } else {
+            DaemonClient.shared.status { snap in
+                doPush(snap?.mode ?? .off)   // демон молчит → ничего не поднимаем
+            }
         }
     }
 
