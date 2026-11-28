@@ -21,16 +21,24 @@ FILES=(
   Sources/AWGAppRouterKit/DaemonState.swift
   Sources/AWGAppRouterKit/XPCProtocol.swift
   Sources/AWGAppRouterKit/ControlKey.swift
+  Sources/AWGAppRouterKit/Paths.swift
+  Sources/AWGAppRouterKit/ConfigBuilder.swift
   Sources/AWGAppRouter/DaemonClient.swift
+  Sources/AWGAppRouter/Store.swift
   Sources/AWGAppRouter/MainViewController.swift
+  Sources/AWGAppRouter/SettingsWindow.swift
   Sources/awgapprouterd/main.swift
   Sources/awgapprouterd/DaemonXPC.swift
   Sources/awgapprouterd/Supervisor.swift
+  Sources/awgapprouterd/PFFirewall.swift
   scripts/release.sh
   scripts/build-app.sh
   scripts/fetch-vendor.sh
   CHANGELOG.md
 )
+# F-12 (ревью): ядро чек-листа + ВСЁ изменённое в диапазоне (структурная полнота)
+while IFS= read -r f; do FILES+=("$f"); done < <(
+    git diff --name-only "$RANGE" | grep -E '\.(swift|sh|plist|md)$' || true)
 for f in "${FILES[@]}"; do
   mkdir -p "$OUT/files/$(dirname "$f")"
   if git cat-file -e "$REF:$f" 2>/dev/null; then

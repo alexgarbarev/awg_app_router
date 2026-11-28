@@ -176,7 +176,9 @@ launchctl print system/com.awgapprouter.daemon >/dev/null 2>&1 \
     || FAIL="$FAIL launchd:сервис-не-загружен"
 DAEMON_VER="$(/usr/local/lib/awgapprouter/awgapprouterd --version 2>/dev/null)" \
     || FAIL="$FAIL daemon:--version-не-отвечает"
-BUNDLE_VER="$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist" 2>/dev/null)"
+BUNDLE_VER="$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist" 2>/dev/null)" \
+    || BUNDLE_VER=""
+[ -n "$BUNDLE_VER" ] || FAIL="$FAIL версия:бандл-нечитается"
 if [ -n "$DAEMON_VER" ]; then
     case "$DAEMON_VER" in
         *"app=$BUNDLE_VER"*) ;;

@@ -15,6 +15,20 @@ DAEMON_CHANGED=no
 [[ "$VERSION" =~ '^[0-9]+\.[0-9]+\.[0-9]+$' ]] || {
     echo "использование: scripts/release.sh X.Y.Z [--daemon]"; exit 1
 }
+# F-6 (ревью 28.11): защита от человеческой ошибки — если с прошлого тега
+# менялись демон или общий контракт/GUI-клиент, а --daemon не передан,
+# живой старый демон не обновится и разойдётся с GUI по протоколу (v15 гейт).
+if [ "$DAEMON_CHANGED" != yes ]; then
+    LAST_TAG="$(git describe --tags --abbrev=0 HEAD 2>/dev/null || true)"
+    if [ -n "$LAST_TAG" ]; then
+        if git diff --name-only "$LAST_TAG"..HEAD \
+             | grep -qE '^Sources/(awgapprouterd|AWGAppRouterKit)/'; then
+            echo "ОШИБКА: с $LAST_TAG менялись демон/контракт (Sources/awgapprouterd, AWGAppRouterKit) —"
+            echo "нужен релиз с --daemon, иначе установленные демоны останутся без обновления."
+            exit 1
+        fi
+    fi
+fi
 command -v gh >/dev/null 2>&1 || { echo "нужен gh: brew install gh"; exit 1; }
 gh auth status >/dev/null 2>&1 || { echo "сначала: gh auth login"; exit 1; }
 # Без секции в CHANGELOG релиз выходит с пустым «Что нового» — не молчим:
@@ -41,7 +55,9 @@ if [ "$DAEMON_CHANGED" = yes ]; then
     sed -i '' -E "s/^(public let minDaemonVersion = \")[^\"]*\"/\1$VERSION\"/" Sources/AWGAppRouterKit/Version.swift
 fi
 git add Resources/Info.plist Sources/AWGAppRouterKit/Version.swift
-git commit -m "release: v$VERSION" --quiet
+# F-13 (ревью): повтор релиза после упавшей сборки — файл версии уже проставлен,
+# коммит пустой, а set -e вешал скрипт на «nothing to commit»
+git commit -m "release: v$VERSION" --quiet --allow-empty
 
 scripts/build-core.sh
 scripts/build-app.sh
