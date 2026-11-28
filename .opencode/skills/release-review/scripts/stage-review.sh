@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Готовит материалы для въедливого ревьюера: дифф + ПОЛНЫЕ копии ключевых
+# файлов на указанный ref + машинные проверки обязательных операций.
+# Использование: stage-review.sh [diff-range] [ref-для-файлов]
+# По умолчанию: range=v<prev-tag>..HEAD, ref=HEAD. Результат: spike/review/<ts>/
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+PREV="$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo HEAD~1)"
+RANGE="${1:-$PREV..HEAD}"
+REF="${2:-HEAD}"
+OUT="spike/review/$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$OUT/files"
+
+git diff "$RANGE" > "$OUT/diff.patch"
+
+FILES=(
+  Resources/install-privileged.sh
+  Resources/com.awgapprouter.daemon.plist
+  Sources/AWGAppRouterKit/Version.swift
+  Sources/AWGAppRouterKit/DaemonState.swift
+  Sources/AWGAppRouter/DaemonClient.swift
+  Sources/AWGAppRouter/MainViewController.swift
+  Sources/awgapprouterd/Supervisor.swift
+  scripts/release.sh
+  scripts/build-app.sh
+  CHANGELOG.md
+)
+for f in "${FILES[@]}"; do
+  mkdir -p "$OUT/files/$(dirname "$f")"
+  if git cat-file -e "$REF:$f" 2>/dev/null; then
+    git show "$REF:$f" > "$OUT/files/$f"
+  else
+    echo "MISSING in $REF" > "$OUT/files/$f.missing"
+  fi
+done
+
+C="$OUT/machine-checks.txt"
+chk() { # chk <что> <файл-в-снапшоте> <ERE> <мин-кол-во>
+  local n
+  n=$(grep -cE "$3" "$OUT/files/$2" 2>/dev/null) || true
+  if [ "${n:-0}" -ge "$4" ]; then
+    echo "PASS  $1"
+  else
+    echo "FAIL  $1 (найдено ${n:-0}, нужно ≥$4)"
+  fi
+}
+{
+  echo "== машинные проверки обязательных операций (ref: $REF) =="
+  chk "установщик копирует awgapprouterd"  Resources/install-privileged.sh 'install -m 0755 .*/awgapprouterd\b'      1
+  chk "установщик копирует awgapprouter-box" Resources/install-privileged.sh 'install -m 0755 .*/awgapprouter-box\b'   1
+  chk "установщик ставит plist"             Resources/install-privileged.sh 'com\.awgapprouter\.daemon\.plist'          1
+  chk "установщик снимает карантин"         Resources/install-privileged.sh 'com\.apple\.quarantine'                    1
+  chk "установщик делает bootout"           Resources/install-privileged.sh 'launchctl bootout'                           1
+  chk "установщик делает bootstrap"         Resources/install-privileged.sh 'launchctl bootstrap'                         1
+  chk "установщик: strict mode"             Resources/install-privileged.sh 'set -euo pipefail'                           1
+  chk "установщик сверяет подпись (verify)" Resources/install-privileged.sh 'codesign --verify'                           2
+  chk "демон штампует версию"               Sources/awgapprouterd/Supervisor.swift  'daemonVersion:'                          1
+  chk "Version.swift: три версии"           Sources/AWGAppRouterKit/Version.swift   '^public let (appReleaseVersion|daemonVersion|minDaemonVersion)' 3
+  chk "GUI: порог minDaemonVersion"       Sources/AWGAppRouter/DaemonClient.swift   'daemonVersionOlderThan\('              1
+  chk "release.sh: флаг --daemon"          scripts/release.sh                        '\-\-daemon'                            1
+} > "$C"
+
+# REVIEW-PROMPT: то, что основной агент передаёт субагенту одним куском
+cat > "$OUT/REVIEW-PROMPT.txt" <<EOF
+Проведи въедливый ревью по снапшоту каталога $OUT (файлы — полная версия на ref $REF).
+Диапазон диффа: $RANGE. Чек-лист риск-зон: .opencode/skills/release-review/references/checklist.md
+(пройтись по всем разделам). Дифф: $OUT/diff.patch. Машинные-чеки (подсказка): $OUT/machine-checks.txt
+Формат ответа — по твоей системе: чек-лист PASS/FAIL, таблица находок, «чего я не увидел».
+EOF
+
+echo "снапшот: $OUT"
+echo "диапазон: $RANGE (файлы на $REF)"
+grep -c '^FAIL' "$C" | xargs -I{} echo "машинные-чеки FAIL: {} (детали: $C)"
