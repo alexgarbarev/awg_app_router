@@ -74,9 +74,10 @@ final class Supervisor {
 
     func boot() {
         migrateLegacyFiles()
-        // F-9 (ревью): счищаем валидационные .check-*, осиротевшие после kill -9
+        // F-9/N-3 (ревью): счищаем осиротевшие временные файлы — и валидационные
+        // .check-*, и скрытые temp атомарной записи .config.json.* (в обоих секрет)
         for name in (try? FileManager.default.contentsOfDirectory(atPath: Paths.etcDir)) ?? []
-        where name.contains(".check-") {
+        where name.contains(".check-") || name.hasPrefix(".config.json") {
             try? FileManager.default.removeItem(atPath: Paths.etcDir + "/" + name)
         }
         mode = readModeFile() ?? .running

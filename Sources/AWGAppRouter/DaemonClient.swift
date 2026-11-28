@@ -262,12 +262,11 @@ final class DaemonClient {
             return
         }
         DispatchQueue.global(qos: .userInitiated).async {
-            // shell-quoting: апостроф в пути экранируем, чтобы не разваливало команду
-            func shq(_ p: String) -> String {
-                "'" + p.replacingOccurrences(of: "'", with: "'\\''") + "'"
-            }
-            let appQuoted = shq(Bundle.main.bundlePath)
-            let resQuoted = shq(resDir)
+            // shell-quoting путей; весь cmd затем проходит asq (AppleScript-слой,
+            // N-1): без него путь с апострофом = невалидный escape и установка
+            // не компилируется никогда
+            let appQuoted = AppleScriptCmd.shq(Bundle.main.bundlePath)
+            let resQuoted = AppleScriptCmd.shq(resDir)
             let stage = "/var/root/awgapprouter-install-\(UUID().uuidString).sh"
             // 1) строгая проверка бандла (resource seal ловит подмену скрипта);
             // 2) root копирует скрипт себе в /var/root (0700 root — пользователь
@@ -275,7 +274,7 @@ final class DaemonClient {
             let cmd = "codesign --verify --strict \(appQuoted) || exit 1; "
                 + "install -m 0700 \(resQuoted)/install-privileged.sh \(stage) || exit 1; "
                 + "AWG_RES=\(resQuoted) sh \(stage) 2>&1; rc=$?; rm -f \(stage); exit $rc"
-            let appleScript = NSAppleScript(source: "do shell script \"\(cmd)\" with administrator privileges")
+            let appleScript = NSAppleScript(source: AppleScriptCmd.shellScriptSource(cmd))
             var errDict: NSDictionary?
             _ = appleScript?.executeAndReturnError(&errDict)
             // настоящая причина падения: ключи NSAppleScript-ошибки —

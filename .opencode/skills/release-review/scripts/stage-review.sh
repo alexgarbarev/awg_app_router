@@ -88,6 +88,15 @@ chk_abs() { # chk_abs <что> <файл-в-снапшоте> <ERE-анти-па
   chk "демон: post-checks"                 Resources/install-privileged.sh          'post-check|ПОСТ-ПРОВЕРКА'            1
 } > "$C"
 
+# N-5 (ревью): поведенческая проверка — python-блок сидов установщика должен
+# компилироваться (ast.parse). Присутствие строк ещё ничего не значит.
+SEED_PY="$(awk "/<<'PY'/{f=1;next} /^PY\$/{f=0} f" Resources/install-privileged.sh)"
+if [ -n "$SEED_PY" ] && printf '%s' "$SEED_PY" | python3 -c 'import ast,sys; ast.parse(sys.stdin.read())' 2>/dev/null; then
+  echo "PASS  python-сид: компилируется (ast.parse)" >> "$C"
+else
+  echo "FAIL  python-сид: не компилируется или блок не найден" >> "$C"
+fi
+
 # REVIEW-PROMPT: то, что основной агент передаёт субагенту одним куском
 cat > "$OUT/REVIEW-PROMPT.txt" <<EOF
 Проведи въедливый ревью по снапшоту каталога $OUT (файлы — полная версия на ref $REF).
