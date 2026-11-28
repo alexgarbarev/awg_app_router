@@ -320,6 +320,11 @@ final class Supervisor {
         let booting = running && Date().timeIntervalSince(lastStart) < 8
         if newStruct == appliedStruct, running, tunUp() || booting {
             applySelectionsLocked()   // тумбла: перетыкаем selector'ы, ядро не трогаем
+            // NEW-D(a) (раунд 5): мёртвый GET (боевой зомби со старым секретом) —
+            // attempted==0 и счётчики молчат; без этой строки hot-select рапортовал
+            // «туннель поднимается» при 100% 401. В booting-API может биндиться
+            // медленно — там ложная паника не нужна.
+            if !clashOK, !booting { lastError = "ядро не отвечает на управляющий API" }
             NSLog("awgapprouterd: hot-select (\(reason))")
             publishNow()
             let n = loadServers().filter(\.enabled).count
@@ -374,6 +379,11 @@ final class Supervisor {
     private func applySelectionsLocked() {
         refreshClashCache(force: true)
         guard clashOK else { return }
+        // NEW-F (регресс, раунд 5): как только API ожил — снимаем свои
+        // API-ошибки (в т.ч. «не отвечает» из hot-select). Чужие не трогаем.
+        if lastError.hasPrefix("ядро не приня") || lastError.hasPrefix("ядро не отвечает") {
+            lastError = ""
+        }
         var changed = false
         var attempted = 0, rejected = 0
         for (tag, target) in desired where clashNow[tag] != target {
@@ -388,8 +398,11 @@ final class Supervisor {
         // NEW-D (ревью раунда 4): отказ PUT был невидим — hot-select рапортовал
         // «туннель поднимается» при 100% 401. Теперь честная запись в lastError
         // (bounce-страховки всё равно свои, но пользователь видит правду сразу).
-        if attempted > 0, rejected == attempted {
-            lastError = "ядро не приняло переключение селекторов (отказ API)"
+        // Сброс — выше по clashOK (NEW-F).
+        if attempted > 0, rejected > 0 {
+            lastError = rejected == attempted
+                ? "ядро не приняло переключение селекторов (отказ API)"
+                : "ядро приняло не все селекторы (\(attempted - rejected)/\(attempted))"
         }
         if changed {
             // смена маршрута обязана порвать старую путь: DELETE /connections
