@@ -238,10 +238,12 @@ final class DaemonClient {
     }
 
     /// Установка/обновление демона: один admin-промпт, дальше скрипт делает всё.
-    /// Скрипт НЕ исполняется из бандла напрямую: свежескачанный бандл в карантине
-    /// и/или в App Translocation — exec внутреннего скрипта молча блокируется.
-    /// Читаем содержимое и исполняем свою копию из /tmp: файлы, созданные нашим
-    /// процессом, карантина не несут.
+    /// Скрипт НЕ исполняется из бандла напрямую и НЕ из пользовательского каталога:
+    /// свежескачанный бандл в карантине/Translocation — exec внутреннего блокируется,
+    /// а файл в пользовательском TMPDIR — это root-RCE-окно для same-user малвари
+    /// (F-2 ревью 28.11). Вместо этого: привилегированный шаг САМ проверяет бандл
+    /// (codesign --strict) и копирует скрипт в /var/root (root-owned 0700) —
+    /// root исполняет только root-принадлежащий файл.
     /// knownVersion — только что декодированный снимок вызывающего (наш кэш
     /// может быть на поколение старее после обновления демона).
     func installDaemon(force: Bool = false, knownVersion: String? = nil,
@@ -260,26 +262,19 @@ final class DaemonClient {
             return
         }
         DispatchQueue.global(qos: .userInitiated).async {
-            // MIN-1: не общий /tmp (at symlink/symlink — плюс тривиальный race на
-            // controllable path) — приватный TMPDIR пользователя (каталог 0700),
-            // путь так же стабилен для osascript, file 0700 (root читает всегда)
-            let tmp = (NSTemporaryDirectory() as NSString)
-                .appendingPathComponent("awgapprouter-install-\(ProcessInfo.processInfo.processIdentifier).sh")
-            do {
-                let data = try Data(contentsOf: URL(fileURLWithPath: script))
-                try data.write(to: URL(fileURLWithPath: tmp))
-                try FileManager.default.setAttributes([.posixPermissions: 0o700],
-                                                      ofItemAtPath: tmp)
-            } catch {
-                DispatchQueue.main.async {
-                    completion(false, "не удалось подготовить скрипт установки: \(error.localizedDescription)")
-                }
-                return
+            // shell-quoting: апостроф в пути экранируем, чтобы не разваливало команду
+            func shq(_ p: String) -> String {
+                "'" + p.replacingOccurrences(of: "'", with: "'\\''") + "'"
             }
-            // одиночные кавычки для AWG_RES (путь бандла с пробелом); апостроф
-            // в пути экранируем по rules shell-quoting, чтобы не разваливало команду
-            let resQuoted = "'" + resDir.replacingOccurrences(of: "'", with: "'\\''") + "'"
-            let cmd = "AWG_RES=\(resQuoted) sh \(tmp) 2>&1; rc=$?; rm -f \(tmp); exit $rc"
+            let appQuoted = shq(Bundle.main.bundlePath)
+            let resQuoted = shq(resDir)
+            let stage = "/var/root/awgapprouter-install-\(UUID().uuidString).sh"
+            // 1) строгая проверка бандла (resource seal ловит подмену скрипта);
+            // 2) root копирует скрипт себе в /var/root (0700 root — пользователь
+            //    переписать не сможет); 3) исполняется только root-копия.
+            let cmd = "codesign --verify --strict \(appQuoted) || exit 1; "
+                + "install -m 0700 \(resQuoted)/install-privileged.sh \(stage) || exit 1; "
+                + "AWG_RES=\(resQuoted) sh \(stage) 2>&1; rc=$?; rm -f \(stage); exit $rc"
             let appleScript = NSAppleScript(source: "do shell script \"\(cmd)\" with administrator privileges")
             var errDict: NSDictionary?
             _ = appleScript?.executeAndReturnError(&errDict)
