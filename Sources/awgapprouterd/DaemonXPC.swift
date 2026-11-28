@@ -5,11 +5,18 @@ import AWGAppRouterKit
 /// пушится каждому клиенту, экспортирующему AWGAppRouterObserver (GUI).
 /// Транспорт — mach-сервис NSXPC: события доставляются через ядро асинхронно,
 /// без пайпов и общей памяти; сорванный клиент отваливается по errorHandler.
-final class DaemonXPC: NSObject, NSXPCListenerDelegate, AWGAppRouterDaemon {
+///
+/// v15 (MAJ-1): mach-сервис доступен ЛЮБОМУ локальному процессу, а публичного
+/// API «uid пира» у NSXPC нет (bitcast на xpc_connection_t не мостится — креш,
+/// проверено). Поэтому на каждое соединение — свой exported-объект (ConnAgent)
+/// с флагом авторизации: методы, кроме version, работают только после
+/// успешного handshake(controlKey). Пуш снимков — тоже только авторизованным
+/// (иначе любой юзер читает конфиги/эндпоинты из эфира stateChanged).
+final class DaemonXPC: NSObject, NSXPCListenerDelegate {
     static let shared = DaemonXPC()
 
     private let clientsLock = NSLock()
-    private var clients: [NSXPCConnection] = []
+    private var clients: [(agent: ConnAgent, conn: NSXPCConnection)] = []
 
     private override init() {
         super.init()
@@ -19,13 +26,21 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate, AWGAppRouterDaemon {
         }
     }
 
+    private func register(_ agent: ConnAgent, _ conn: NSXPCConnection) {
+        clientsLock.lock(); clients.append((agent, conn)); clientsLock.unlock()
+    }
+
+    private func remove(_ conn: NSXPCConnection) {
+        clientsLock.lock(); clients.removeAll { $0.conn === conn }; clientsLock.unlock()
+    }
+
     private func broadcast(_ state: DaemonState) {
         guard let data = try? JSONEncoder().encode(state),
               let json = String(data: data, encoding: .utf8) else { return }
         clientsLock.lock()
         let targets = clients
         clientsLock.unlock()
-        for conn in targets {
+        for (agent, conn) in targets where agent.authenticated {
             let observer = conn.remoteObjectProxyWithErrorHandler { [weak self] _ in
                 self?.remove(conn)
             } as? AWGAppRouterObserver
@@ -33,14 +48,14 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate, AWGAppRouterDaemon {
         }
     }
 
-    private func remove(_ conn: NSXPCConnection) {
-        clientsLock.lock(); clients.removeAll { $0 === conn }; clientsLock.unlock()
-    }
-
     // NSXPCListenerDelegate
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection newConnection: NSXPCConnection) -> Bool {
+        // exported-объект НА СОЕДИНЕНИЕ: у методов NSXPC нет параметра
+        // «кто звонит», так что флаг авторизации живёт у агента этого conn
+        let agent = ConnAgent()
+        agent.connection = newConnection
         newConnection.exportedInterface = NSXPCInterface(with: AWGAppRouterDaemon.self)
-        newConnection.exportedObject = self
+        newConnection.exportedObject = agent
         newConnection.invalidationHandler = { [weak self] in
             // GUI умер — демон и не заметил: состояние живёт в /etc/awgapprouter
             self?.remove(newConnection)
@@ -48,62 +63,97 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate, AWGAppRouterDaemon {
         newConnection.interruptionHandler = { [weak self] in
             self?.remove(newConnection)
         }
-        clientsLock.lock(); clients.append(newConnection); clientsLock.unlock()
         newConnection.resume()
-        // новичку — текущий снимок сразу, чтобы UI не стартовал «вслепую»
-        let s = Supervisor.shared.lastState
-        if let data = try? JSONEncoder().encode(s),
-           let json = String(data: data, encoding: .utf8) {
-            let observer = newConnection.remoteObjectProxyWithErrorHandler { _ in }
-                as? AWGAppRouterObserver
-            observer?.stateChanged(json)
-        }
+        // регистрируем сразу, но broadcast фильтрует по agent.authenticated —
+        // неавторизованное соединение не получает ни пушей, ни методов
+        register(agent, newConnection)
         return true
     }
 
-    // MARK: - AWGAppRouterDaemon (XPC)
+    // MARK: - exported-объект на соединение
 
-    func sync(_ serversJSON: String, appsJSON: String, mode: String,
-              reply: @escaping (Bool, String) -> Void) {
-        DispatchQueue.global(qos: .userInitiated).async {
-            guard let m = TunnelMode(rawValue: mode) else {
-                reply(false, "неизвестный режим: \(mode)")
-                return
+    final class ConnAgent: NSObject, AWGAppRouterDaemon {
+        fileprivate(set) var authenticated = false
+        weak var connection: NSXPCConnection?   // ставит listener при accept
+
+        private func deny(_ reply: (Bool, String) -> Void) {
+            reply(false, "не авторизовано: нужен handshake контрольного ключа")
+        }
+
+        func handshake(_ token: String, reply: @escaping (Bool, String) -> Void) {
+            DispatchQueue.global(qos: .userInitiated).async {
+                let ok = Supervisor.shared.verifyControlToken(token)
+                self.authenticated = ok
+                NSLog("awgapprouterd: handshake %@", ok ? "OK" : "ОТКЛОНЁН (ключ не совпал)")
+                if ok {
+                    // снимок новичку — только после авторизации (в нем конфиги)
+                    if let conn = self.connection,
+                       let data = try? JSONEncoder().encode(Supervisor.shared.lastState),
+                       let json = String(data: data, encoding: .utf8) {
+                        let observer = conn.remoteObjectProxyWithErrorHandler { _ in }
+                            as? AWGAppRouterObserver
+                        observer?.stateChanged(json)
+                    }
+                }
+                reply(ok, ok ? "ok" : "контрольный ключ не совпал")
             }
-            let msg = Supervisor.shared.sync(serversJSON: serversJSON, appsJSON: appsJSON,
-                                              newMode: m)
-            reply(true, msg)
         }
-    }
 
-    func setServer(_ id: String, enabled: Bool, reply: @escaping (Bool, String) -> Void) {
-        DispatchQueue.global(qos: .userInitiated).async {
-            let msg = Supervisor.shared.setServer(id: id, enabled: enabled)
-            reply(true, msg)
+        func sync(_ serversJSON: String, appsJSON: String, mode: String,
+                  reply: @escaping (Bool, String) -> Void) {
+            guard authenticated else { deny(reply); return }
+            DispatchQueue.global(qos: .userInitiated).async {
+                guard let m = TunnelMode(rawValue: mode) else {
+                    reply(false, "неизвестный режим: \(mode)")
+                    return
+                }
+                // MAJ-1b: перевод running→off (снятие защиты) только с off-ack
+                // токеном от osascript-admin — как powerOff
+                if m == .off, Supervisor.shared.mode != .off,
+                   !FileManager.default.fileExists(atPath: Paths.offToken) {
+                    reply(false, "выключение ядра требует подтверждения паролем администратора")
+                    return
+                }
+                let msg = Supervisor.shared.sync(serversJSON: serversJSON, appsJSON: appsJSON,
+                                                  newMode: m)
+                reply(true, msg)
+            }
         }
-    }
 
-    func setAutoConnect(_ on: Bool, reply: @escaping (Bool, String) -> Void) {
-        DispatchQueue.global(qos: .userInitiated).async {
-            let msg = Supervisor.shared.setAutoConnect(on: on)
-            reply(true, msg)
+        func setServer(_ id: String, enabled: Bool, reply: @escaping (Bool, String) -> Void) {
+            guard authenticated else { deny(reply); return }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let msg = Supervisor.shared.setServer(id: id, enabled: enabled)
+                reply(true, msg)
+            }
         }
-    }
 
-    func powerOff(_ reply: @escaping (Bool, String) -> Void) {
-        DispatchQueue.global(qos: .userInitiated).async {
-            let msg = Supervisor.shared.powerOff()
-            reply(msg == "ok", msg)
+        func setAutoConnect(_ on: Bool, reply: @escaping (Bool, String) -> Void) {
+            guard authenticated else { deny(reply); return }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let msg = Supervisor.shared.setAutoConnect(on: on)
+                reply(true, msg)
+            }
         }
-    }
 
-    func status(_ reply: @escaping (String) -> Void) {
-        let s = Supervisor.shared.status()
-        let data = (try? JSONEncoder().encode(s)) ?? Data()
-        reply(String(data: data, encoding: .utf8) ?? "{}")
-    }
+        func powerOff(_ reply: @escaping (Bool, String) -> Void) {
+            guard authenticated else { deny(reply); return }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let msg = Supervisor.shared.powerOff()
+                reply(msg == "ok", msg)
+            }
+        }
 
-    func version(_ reply: @escaping (String) -> Void) {
-        reply(Supervisor.shared.version())
+        func status(_ reply: @escaping (String) -> Void) {
+            guard authenticated else { reply("{}"); return }
+            let s = Supervisor.shared.status()
+            let data = (try? JSONEncoder().encode(s)) ?? Data()
+            reply(String(data: data, encoding: .utf8) ?? "{}")
+        }
+
+        /// версия открыта: установщик и диагностика сверяют контракт до handshake
+        func version(_ reply: @escaping (String) -> Void) {
+            reply(Supervisor.shared.version())
+        }
     }
 }

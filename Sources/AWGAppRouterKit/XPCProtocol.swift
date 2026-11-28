@@ -5,10 +5,11 @@ public enum TunnelMode: String, Codable {
     case running    // ядро живёт; какие серверы подключать — решает servers.json
 }
 
-/// Версия контракта/демона. GUI показывает «Обновить демон», пока на диске
-/// демон более старой версии (сверка по md5 бинарника).
+/// Версия контракта/демона.
+/// v15: handshake(ctl.key) + гейт методов (MAJ-1: доступ только авторизованного GUI);
+///      sync(running→off) требует off-ack токен.
 /// v14: снимок + autostartConnect, метод setAutoConnect (Настройки).
-public let appRouterProtocolVersion = "14"
+public let appRouterProtocolVersion = "15"
 
 /// Пуш-канал демон → GUI. Клиент экспортирует этот интерфейс при подключении;
 /// демон дергает stateChanged при каждом изменении снимка (generation растёт).
@@ -27,6 +28,10 @@ public let appRouterProtocolVersion = "14"
 /// БЕЗ рестарта ядра (clash selector), рестарт только при смене состава
 /// эндпоинтов/приложений или IP. Статус — DaemonState + push.
 @objc public protocol AWGAppRouterDaemon {
+    /// Рукопожатие: GUI предъявляет контрольный ключ (ctl.key из своего 0700
+    /// каталога). Демон сверяет сhome владельца /dev/console; без успешного
+    /// handshake все остальные методы, кроме version, — deny (MAJ-1).
+    func handshake(_ token: String, reply: @escaping (Bool, String) -> Void)
     /// Полная синхронизация состояния и применение.
     /// serversJSON: [ServerSpec], appsJSON: [AppRule], mode: "running"|"off".
     func sync(_ serversJSON: String, appsJSON: String, mode: String,

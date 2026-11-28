@@ -8,8 +8,9 @@ import AWGAppRouterKit
 
 setvbuf(stdout, nil, _IONBF, 0)
 
-// MVP: подключения принимает любой локальный пользователь (однопользовательский Mac).
-// Ужесточение (audit-token по UID разработчика) — в roadmap.
+// Доступ: mach-сервис принимает любое локальное соединение (NSXPC публичного
+// «uid пира» не отдаёт), но с v15 все методы, кроме version/handshake,
+// заперты до handshake контрольного ключа (ctl.key из 0700-каталога GUI).
 let listener = NSXPCListener(machServiceName: Paths.machService)
 listener.delegate = DaemonXPC.shared
 // boot ДО resume: XPC-команды GUI не должны прилететь в неполностью

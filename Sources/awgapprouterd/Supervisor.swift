@@ -223,6 +223,18 @@ final class Supervisor {
         return lastState
     }
 
+    /// Проверка контрольного ключа GUI (MAJ-1): читаем ctl.key из home
+    /// владельца /dev/console (мы root — можем), сверяем за пост. время.
+    func verifyControlToken(_ token: String) -> Bool {
+        guard let path = ControlKey.consoleKeyPath(),
+              let disk = (try? String(contentsOfFile: path, encoding: .utf8))?
+                .trimmingCharacters(in: .whitespacesAndNewlines) else {
+            NSLog("awgapprouterd: ctl.key не найден (консольный пользователь?)")
+            return false
+        }
+        return ControlKey.matches(stored: disk, offered: token)
+    }
+
     func version() -> String { appRouterProtocolVersion }
 
     // MARK: - применение намерения (единственная точка, под applyQ)

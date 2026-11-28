@@ -45,7 +45,25 @@ final class DaemonClient {
         c.interruptionHandler = { [weak self] in self?.connection = nil }
         c.resume()
         connection = c
+        handshake(c)
         return c
+    }
+
+    /// v15 (MAJ-1): предъявить контрольный ключ. Вызываем ВСЕГДА первым на
+    /// свежем соединении: XPC доставляет вызовы одного соединения по порядку,
+    /// поэтому последующие status/sync придут уже авторизованными.
+    /// Старый демон без handshake — вызов молча не дойдёт (селектора нет в
+    /// его интерфейсе), но старый демон и так принимает всё — совместимость.
+    private func handshake(_ c: NSXPCConnection) {
+        let url = Paths.appSupport.appendingPathComponent(ControlKey.fileName)
+        guard let token = ControlKey.loadOrCreate(at: url) else {
+            NSLog("AWGAppRouter: контрольный ключ не создан — демон отклонит команды")
+            return
+        }
+        let proxy = c.remoteObjectProxyWithErrorHandler { _ in } as? AWGAppRouterDaemon
+        proxy?.handshake(token) { ok, msg in
+            if !ok { NSLog("AWGAppRouter: handshake отклонён демоном: %@", msg) }
+        }
     }
 
     /// ошибка XPC — соединение протухло: сбросить кэш
