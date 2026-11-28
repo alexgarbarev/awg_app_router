@@ -127,6 +127,7 @@ final class Supervisor {
         if let data = serversJSON.data(using: .utf8),
            let servers = try? JSONDecoder().decode([ServerSpec].self, from: data) {
             try? writeServers(servers)
+            if newMode != .off { clearAutoConnectIfImprisoned(servers) }
         }
         mode = newMode
         writeMode(newMode)
@@ -151,11 +152,24 @@ final class Supervisor {
         }
         servers[i].enabled = enabled
         try? writeServers(servers)
+        if mode != .off { clearAutoConnectIfImprisoned(servers) }
         if enabled, (try? servers[i].profile()) == nil {
             return "внимание: conf сервера битый — он не будет подключён"
         }
         guard mode != .off else { return "ядро выключено — сервер сохранён, но не подключён" }
         return applyQ.sync { applyIntentLocked("сервер \(id) → \(enabled ? "вкл" : "выкл")") }
+    }
+
+    /// Явная тюрьма (0 включённых серверов при active-режиме) сильнее старой
+    /// настройки: стираем флаг автоподключения, иначе после reboot
+    /// autoConnectApply молча отменит «Выключить» (иначе тюрьма не переживёт reboot).
+    private func clearAutoConnectIfImprisoned(_ servers: [ServerSpec]) {
+        guard autoConnectOn, !servers.isEmpty,
+              !servers.contains(where: \.enabled) else { return }
+        autoConnectOn = false
+        try? FileManager.default.removeItem(atPath: Paths.autoConnect)
+        NSLog("awgapprouterd: тюрьма — флаг автоподключения снят (явное «Выключить» приоритетнее настройки)")
+        publishNow()
     }
 
     /// Рубильник из «Настроек»: подключить нужные серверы при старте системы.

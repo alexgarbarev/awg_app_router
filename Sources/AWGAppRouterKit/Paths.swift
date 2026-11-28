@@ -20,7 +20,9 @@ public enum Paths {
     /// одноразовый токен, создаваемый через osascript with administrator privileges
     public static let offToken = "/etc/awgapprouter/off-ack"
     /// рубильник «автоподключение при старте» (Настройки): файл есть = включено;
-    /// демон на boot включает нужные серверы до подъёма ядра
+    /// демон на boot включает нужные серверы до подъёма ядра.
+    /// Явное «Выключить» (тюрьма: 0 серверов) СТАРАЕТ этот флаг — тюрьма
+    /// не должна тихо отменяться автоподключением после reboot.
     public static let autoConnect = "/etc/awgapprouter/autoconnect"
 
     public static let boxLog = "/var/log/awgapprouter-box.log"
