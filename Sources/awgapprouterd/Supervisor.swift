@@ -215,11 +215,23 @@ final class Supervisor {
               reason, names.joined(separator: ", "))
     }
 
+    /// одноразовый off-ack токен с TTL (F-5 ревью 28.11): «подтвердил пароль»
+    /// не может быть накопленным правоюликом — если XPC-вызов сорвался после
+    /// osascript, старый токен не должен снимать защиту через часы без пароля.
+    /// true = токен был, свежий (≤60 с) и теперь потреблён.
+    func consumeOffToken(maxAge: TimeInterval = 60) -> Bool {
+        let fm = FileManager.default
+        guard let attrs = try? fm.attributesOfItem(atPath: Paths.offToken),
+              let mtime = attrs[.modificationDate] as? Date,
+              Date().timeIntervalSince(mtime) <= maxAge else { return false }
+        do { try fm.removeItem(atPath: Paths.offToken) } catch { return false }
+        return true
+    }
+
     func powerOff() -> String {
-        guard FileManager.default.fileExists(atPath: Paths.offToken) else {
+        guard consumeOffToken() else {
             return "нужно подтверждение паролем администратора"
         }
-        try? FileManager.default.removeItem(atPath: Paths.offToken)
         _ = sync(serversJSON: serversJSONText(), appsJSON: appsJSONText(), newMode: .off)
         return "ok"
     }

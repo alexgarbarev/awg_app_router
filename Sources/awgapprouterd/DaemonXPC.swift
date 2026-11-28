@@ -105,10 +105,10 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate {
                     reply(false, "неизвестный режим: \(mode)")
                     return
                 }
-                // MAJ-1b: перевод running→off (снятие защиты) только с off-ack
-                // токеном от osascript-admin — как powerOff
+                // MAJ-1b+F-5: перевод running→off (снятие защиты) только со
+                // СВЕЖИМ (≤60 с) одноразовым off-ack токеном от osascript-admin
                 if m == .off, Supervisor.shared.mode != .off,
-                   !FileManager.default.fileExists(atPath: Paths.offToken) {
+                   !Supervisor.shared.consumeOffToken() {
                     reply(false, "выключение ядра требует подтверждения паролем администратора")
                     return
                 }
