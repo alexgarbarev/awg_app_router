@@ -8,6 +8,13 @@ import AWGAppRouterKit
 
 setvbuf(stdout, nil, _IONBF, 0)
 
+// --version: CLI-флаг для пост-проверок установщика (без XPC, без файлов,
+// без listener — напечатать и выйти)
+if CommandLine.arguments.contains("--version") {
+    print("app=\(appReleaseVersion) daemon=\(daemonVersion) proto=\(appRouterProtocolVersion)")
+    exit(0)
+}
+
 // Доступ: mach-сервис принимает любое локальное соединение (NSXPC публичного
 // «uid пира» не отдаёт), но с v15 все методы, кроме version/handshake,
 // заперты до handshake контрольного ключа (ctl.key из 0700-каталога GUI).

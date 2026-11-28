@@ -153,3 +153,30 @@ if [ "$AUTO" = yes ]; then
 else
     echo "демон установлен и запущен (режим: ${MODE}, серверы выключены = защита)"
 fi
+
+# --- пост-проверки: не верим «exit 0», проверяем факты ---
+# Тишина после osascript больше не значит «всё хорошо»: каждый артефакт
+# проверяется на месте, при провале — exit 1 (GUI покажет причину).
+FAIL=""
+for BIN in /usr/local/lib/awgapprouter/awgapprouterd /usr/local/lib/awgapprouter/awgapprouter-box; do
+    [ -x "$BIN" ] || FAIL="$FAIL exec:$BIN"
+    codesign --verify --strict "$BIN" 2>/dev/null || FAIL="$FAIL sign:$BIN"
+done
+launchctl print system/com.awgapprouter.daemon >/dev/null 2>&1 \
+    || FAIL="$FAIL launchd:сервис-не-загружен"
+DAEMON_VER="$(/usr/local/lib/awgapprouter/awgapprouterd --version 2>/dev/null)" \
+    || FAIL="$FAIL daemon:--version-не-отвечает"
+BUNDLE_VER="$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist" 2>/dev/null)"
+if [ -n "$DAEMON_VER" ]; then
+    case "$DAEMON_VER" in
+        *"app=$BUNDLE_VER"*) ;;
+        *) FAIL="$FAIL версия:демон($DAEMON_VER)!=бандл($BUNDLE_VER)" ;;
+    esac
+fi
+if [ -n "$FAIL" ]; then
+    echo "ПОСТ-ПРОВЕРКА ПРОВАЛЕНА:$FAIL"
+    echo "--- daemon log ---"
+    tail -8 /var/log/awgapprouter-daemon.log 2>/dev/null || true
+    exit 1
+fi
+echo "пост-проверки: OK ($DAEMON_VER)"
