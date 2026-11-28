@@ -19,11 +19,16 @@ FILES=(
   Resources/com.awgapprouter.daemon.plist
   Sources/AWGAppRouterKit/Version.swift
   Sources/AWGAppRouterKit/DaemonState.swift
+  Sources/AWGAppRouterKit/XPCProtocol.swift
+  Sources/AWGAppRouterKit/ControlKey.swift
   Sources/AWGAppRouter/DaemonClient.swift
   Sources/AWGAppRouter/MainViewController.swift
+  Sources/awgapprouterd/main.swift
+  Sources/awgapprouterd/DaemonXPC.swift
   Sources/awgapprouterd/Supervisor.swift
   scripts/release.sh
   scripts/build-app.sh
+  scripts/fetch-vendor.sh
   CHANGELOG.md
 )
 for f in "${FILES[@]}"; do
@@ -45,6 +50,15 @@ chk() { # chk <что> <файл-в-снапшоте> <ERE> <мин-кол-во>
     echo "FAIL  $1 (найдено ${n:-0}, нужно ≥$4)"
   fi
 }
+chk_abs() { # chk_abs <что> <файл-в-снапшоте> <ERE-анти-паттерн> — PASS если 0 вхождений
+  local n
+  n=$(grep -cE "$3" "$OUT/files/$2" 2>/dev/null) || true
+  if [ "${n:-0}" -eq 0 ]; then
+    echo "PASS  $1"
+  else
+    echo "FAIL  $1 (найдено $n, нужно 0)"
+  fi
+}
 {
   echo "== машинные проверки обязательных операций (ref: $REF) =="
   chk "установщик копирует awgapprouterd"  Resources/install-privileged.sh 'install -m 0755 .*/awgapprouterd\b'      1
@@ -59,6 +73,11 @@ chk() { # chk <что> <файл-в-снапшоте> <ERE> <мин-кол-во>
   chk "Version.swift: три версии"           Sources/AWGAppRouterKit/Version.swift   '^public let (appReleaseVersion|daemonVersion|minDaemonVersion)' 3
   chk "GUI: порог minDaemonVersion"       Sources/AWGAppRouter/DaemonClient.swift   'daemonVersionOlderThan\('              1
   chk "release.sh: флаг --daemon"          scripts/release.sh                        '\-\-daemon'                            1
+  # anti-patterns: плохое отсутствие обязательно (0 вхождений)
+  chk_abs "staging НЕ в общий /tmp"        Sources/AWGAppRouter/DaemonClient.swift '"/tmp/awgapprouter-install'
+  chk "fetch-vendor: пины по SHA"          scripts/fetch-vendor.sh                 '_PIN=[0-9a-f]{40}'                     2
+  chk "DaemonXPC: гейт authenticated"      Sources/awgapprouterd/DaemonXPC.swift   'guard authenticated'                   4
+  chk "демон: post-checks"                 Resources/install-privileged.sh          'post-check|ПОСТ-ПРОВЕРКА'            1
 } > "$C"
 
 # REVIEW-PROMPT: то, что основной агент передаёт субагенту одним куском
