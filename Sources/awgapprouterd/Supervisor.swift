@@ -175,6 +175,14 @@ final class Supervisor {
     /// Рубильник из «Настроек»: подключить нужные серверы при старте системы.
     /// Применяется не сейчас, а на следующем boot демона — флаг только храним.
     func setAutoConnect(on: Bool) -> String {
+        // F-3 (ревью 28.11): в тюрьме флаг не включаем — иначе порядок кликов
+        // (тюрьма → Настройки → ребут) обходит MAJ-4: boot тихо поднимет серверы.
+        if on {
+            let servers = loadServers()
+            if mode != .off, !servers.isEmpty, !servers.contains(where: \.enabled) {
+                return "включить нельзя: сейчас тюрьма (все серверы выключены) — сначала включите сервер"
+            }
+        }
         autoConnectOn = on
         if on {
             try? Data("1".utf8).write(to: URL(fileURLWithPath: Paths.autoConnect))

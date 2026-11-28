@@ -110,10 +110,20 @@ try:
     open("/etc/awgapprouter/apps.json", "w").write(json.dumps(apps))
     open("/etc/awgapprouter/servers.json", "w").write(json.dumps(servers))
     os.chmod("/etc/awgapprouter/servers.json", 0o600)
-    # «автоподключение при старте» из Настроек: демон сам прочтёт флаг на boot
-    if s.get("autoConnect"):
+    # «автоподключение при старте» из Настроек: демон сам прочтёт флаг на boot.
+    # F-1 (ревью 28.11): в ТЮРЬМЕ (все серверы выключены) флаг НЕ сеем и
+    # сдуваем старый — иначе reinstall+reboot молча поднимает туннель вопреки
+    # явному «Выключить» (store хранит autoConnect:true как прежний умысел).
+    if s.get("autoConnect") and any(sv.get("enabled") for sv in servers):
         open("/etc/awgapprouter/autoconnect", "w").write("1")
-    print("seed: apps=%d servers=%d autoconnect=%s" % (len(apps), len(servers), bool(s.get("autoConnect"))))
+    else:
+        try:
+            os.remove("/etc/awgapprouter/autoconnect")
+        except OSError:
+            pass
+    print("seed: apps=%d servers=%d autoconnect=%s" % (
+        len(apps), len(servers),
+        bool(s.get("autoConnect")) and any(sv.get("enabled") for sv in servers)))
 except Exception as e:
     print("seed skip:", e)
 PY

@@ -183,13 +183,20 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
                 Store.shared.setAutostartConnect(wantOn)   // зеркало на случай offline
                 self.refresh()
             } else {
-                // демон не установлен/не отвечает: помним намерение локально —
-                // установщик засеет флаг из store при первом install
-                Store.shared.setAutostartConnect(wantOn)
-                self.autoConnectCheck.state = wantOn ? .on : .off
-                self.autoConnectHint.stringValue =
-                    "Демон пока не принял (\(msg)). Намерение сохранено — "
-                    + "применится при установке/перезагрузке."
+                if DaemonClient.shared.daemonInstalled() {
+                    // демон жив, но ОТКАЗАЛ (например, тюрьма) — намерение не
+                    // сохраняем: явное «Выключить» приоритетнее рубильника
+                    self.refresh()
+                    self.autoConnectHint.stringValue = msg
+                } else {
+                    // демон не установлен: помним намерение локально —
+                    // установщик засеет флаг из store при первом install
+                    Store.shared.setAutostartConnect(wantOn)
+                    self.autoConnectCheck.state = wantOn ? .on : .off
+                    self.autoConnectHint.stringValue =
+                        "Демон пока не принял (\(msg)). Намерение сохранено — "
+                        + "применится при установке/перезагрузке."
+                }
             }
         }
     }

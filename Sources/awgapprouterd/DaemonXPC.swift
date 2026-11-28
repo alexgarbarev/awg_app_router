@@ -130,7 +130,10 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate {
             guard authenticated else { deny(reply); return }
             DispatchQueue.global(qos: .userInitiated).async {
                 let msg = Supervisor.shared.setAutoConnect(on: on)
-                reply(true, msg)
+                // ok = флаг на диске действительно в состоянии on (отказ в тюрьме
+                // даёт msg без записи флага → ok=false, GUI не должен его сохранять)
+                let applied = FileManager.default.fileExists(atPath: Paths.autoConnect) == on
+                reply(applied, msg)
             }
         }
 
