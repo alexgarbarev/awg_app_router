@@ -260,11 +260,15 @@ final class DaemonClient {
             return
         }
         DispatchQueue.global(qos: .userInitiated).async {
-            let tmp = "/tmp/awgapprouter-install-\(ProcessInfo.processInfo.processIdentifier).sh"
+            // MIN-1: не общий /tmp (at symlink/symlink — плюс тривиальный race на
+            // controllable path) — приватный TMPDIR пользователя (каталог 0700),
+            // путь так же стабилен для osascript, file 0700 (root читает всегда)
+            let tmp = (NSTemporaryDirectory() as NSString)
+                .appendingPathComponent("awgapprouter-install-\(ProcessInfo.processInfo.processIdentifier).sh")
             do {
                 let data = try Data(contentsOf: URL(fileURLWithPath: script))
                 try data.write(to: URL(fileURLWithPath: tmp))
-                try FileManager.default.setAttributes([.posixPermissions: 0o755],
+                try FileManager.default.setAttributes([.posixPermissions: 0o700],
                                                       ofItemAtPath: tmp)
             } catch {
                 DispatchQueue.main.async {
