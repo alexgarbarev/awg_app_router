@@ -74,6 +74,11 @@ final class Supervisor {
 
     func boot() {
         migrateLegacyFiles()
+        // F-9 (ревью): счищаем валидационные .check-*, осиротевшие после kill -9
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: Paths.etcDir)) ?? []
+        where name.contains(".check-") {
+            try? FileManager.default.removeItem(atPath: Paths.etcDir + "/" + name)
+        }
         mode = readModeFile() ?? .running
         writeMode(mode)
         autoConnectOn = FileManager.default.fileExists(atPath: Paths.autoConnect)
@@ -258,17 +263,25 @@ final class Supervisor {
     /// Секрет clash_api (MAJ-2): свой, случайный, сгенерирован при первом boot;
     /// храним root:wheel 0600. Публичный захардкоженный секрет позволял любому
     /// локальному процессу крутить селекторы трафика через 127.0.0.1:39080.
+    /// F-8 (ревью 28.11): значение КЭШИРУЕМ — при сбое записи не перегенерируем
+    /// на каждый вызов (иначе structuralHash разъезжается → флэп рестартов + 401).
+    private var apiSecretCache: String?
     private func apiSecretFile() -> String {
+        if let s = apiSecretCache { return s }
         if let s = (try? String(contentsOfFile: Paths.apiSecret, encoding: .utf8))?
             .trimmingCharacters(in: .whitespacesAndNewlines), s.count >= 32 {
+            apiSecretCache = s
             return s
         }
         let s = ControlKey.generate()
+        apiSecretCache = s   // записалось или нет — в этом процессе секрет один
         // атомарно + 0600 (файл в 0700 каталоге, но права явны — defense in depth)
         if let data = s.data(using: .utf8) {
             try? data.write(to: URL(fileURLWithPath: Paths.apiSecret), options: .atomic)
             try? FileManager.default.setAttributes([.posixPermissions: 0o600],
                                                    ofItemAtPath: Paths.apiSecret)
+        } else {
+            NSLog("awgapprouterd: ВНИМАНИЕ: секрет api.secret не записан (диск/права)")
         }
         NSLog("awgapprouterd: сгенерирован новый секрет clash_api")
         return s
@@ -463,6 +476,9 @@ final class Supervisor {
         // рабочего окна «нет конфига» не существует в principle
         let tmp = Paths.configJSON + ".check-\(UUID().uuidString)"
         try json.write(toFile: tmp, atomically: true, encoding: .utf8)
+        // F-9: валидационный tmp тоже содержит секрет — 0600; осиротевшие
+        // .check-* (kill до defer) счищаются на boot
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tmp)
         defer { try? FileManager.default.removeItem(atPath: tmp) }
         let check = Process()
         check.executableURL = URL(fileURLWithPath: Paths.boxBinary)
@@ -488,6 +504,10 @@ final class Supervisor {
                           userInfo: [NSLocalizedDescriptionKey: "ядро отвергло конфиг: \(checkOut.prefix(400))"])
         }
         try json.write(toFile: Paths.configJSON, atomically: true, encoding: .utf8)
+        // F-9 (ревью): config.json содержит секрет clash_api — явные 0600,
+        // не полагаясь на umask/каталог
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600],
+                                               ofItemAtPath: Paths.configJSON)
         try builder.pfEmergencyRules().write(toFile: Paths.pfEmergency, atomically: true, encoding: .utf8)
         emergencyRules = builder.pfEmergencyRules()
         NSLog("awgapprouterd: конфиг перегенерирован (endpoints: \(endpoints.count), apps: \(apps.count))")

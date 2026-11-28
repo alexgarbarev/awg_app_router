@@ -48,7 +48,7 @@ final class Store {
         servers.append(spec)
         // копия в своё хранилище — quarantine на Desktop потом не помеха
         let dir = Paths.appSupport.appendingPathComponent("profiles", isDirectory: true)
-        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        ensurePrivateDir(dir)
         try text.write(to: dir.appendingPathComponent(spec.id + ".conf"), atomically: true, encoding: .utf8)
         save()
         return spec
@@ -164,8 +164,16 @@ final class Store {
         }
     }
 
+    /// каталог стора — 0700: там state.json (эндпоинты/конфы серверов) и ctl.key.
+    /// createDirectory(withIntermediateDirectories:) не chmod-ит уже существующий —
+    /// поэтому права выставляем явно всегда (F-10 ревью 28.11)
+    private func ensurePrivateDir(_ url: URL) {
+        try? fm.createDirectory(at: url, withIntermediateDirectories: true)
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+    }
+
     private func save() {
-        try? fm.createDirectory(at: Paths.appSupport, withIntermediateDirectories: true)
+        ensurePrivateDir(Paths.appSupport)
         // legacy v1-поля сохраняем, пока своих серверов нет (данные не теряем)
         var legacyName: String?
         var legacyText: String?
