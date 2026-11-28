@@ -81,22 +81,20 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate {
         }
 
         func handshake(_ token: String, reply: @escaping (Bool, String) -> Void) {
-            DispatchQueue.global(qos: .userInitiated).async {
-                let ok = Supervisor.shared.verifyControlToken(token)
-                self.authenticated = ok
-                NSLog("awgapprouterd: handshake %@", ok ? "OK" : "ОТКЛОНЁН (ключ не совпал)")
-                if ok {
-                    // снимок новичку — только после авторизации (в нем конфиги)
-                    if let conn = self.connection,
-                       let data = try? JSONEncoder().encode(Supervisor.shared.lastState),
-                       let json = String(data: data, encoding: .utf8) {
-                        let observer = conn.remoteObjectProxyWithErrorHandler { _ in }
-                            as? AWGAppRouterObserver
-                        observer?.stateChanged(json)
-                    }
-                }
-                reply(ok, ok ? "ok" : "контрольный ключ не совпал")
+            // СИНХРОННО на очереди соединения: если убежать в global-очередь,
+            // следующий за handshake status() может выполниться раньше, чем
+            // встанет authenticated, — GUI получит пустой снимок (гонка).
+            let ok = Supervisor.shared.verifyControlToken(token)
+            authenticated = ok
+            NSLog("awgapprouterd: handshake %@", ok ? "OK" : "ОТКЛОНЁН (ключ не совпал)")
+            if ok, let conn = connection,
+               let data = try? JSONEncoder().encode(Supervisor.shared.lastState),
+               let json = String(data: data, encoding: .utf8) {
+                let observer = conn.remoteObjectProxyWithErrorHandler { _ in }
+                    as? AWGAppRouterObserver
+                observer?.stateChanged(json)
             }
+            reply(ok, ok ? "ok" : "контрольный ключ не совпал")
         }
 
         func sync(_ serversJSON: String, appsJSON: String, mode: String,
