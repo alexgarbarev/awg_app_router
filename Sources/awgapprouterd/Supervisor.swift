@@ -469,10 +469,18 @@ final class Supervisor {
         check.arguments = ["check", "-c", tmp]
         let pipe = Pipe(); check.standardError = pipe; check.standardOutput = pipe
         try check.run()
+        // F-4 (ревью 28.11): читаем ДО waitUntilExit — при выводе >64 KB ребёнок
+        // блокируется на записи, wait не вернётся никогда, applyQ вешает демона.
+        // Watchdog 8с как в capture(): зависшее check убивается, applyQ не виснет
+        let watchdog = DispatchWorkItem { [weak check] in
+            if let c = check, c.isRunning { c.terminate() }
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 8, execute: watchdog)
+        let checkOut = String(
+            data: (try? pipe.fileHandleForReading.readDataToEndOfFile()) ?? Data(),
+            encoding: .utf8) ?? ""
+        watchdog.cancel()
         check.waitUntilExit()
-        // читаем всегда (успешный путь тоже держал оба конца мёртвым грузом)
-        let checkOut = String(data: (try? pipe.fileHandleForReading.readToEnd()) ?? Data(),
-                              encoding: .utf8) ?? ""
         try? pipe.fileHandleForReading.close()
         try? pipe.fileHandleForWriting.close()
         guard check.terminationStatus == 0 else {
