@@ -37,6 +37,8 @@ final class Supervisor {
     private var usedIPs: [String: String] = [:]
     private var dnsCheckTime = Date.distantPast
     private var tunMismatch = 0
+    /// подряд тиков с живым ядром, но отвергнутым clash_api (watchdog секрета)
+    private var apiReject = 0
     private var lastTunUp = false        // ребра tun up/down для pf state flush
     private var connCounts: [String: (direct: Int, tun: Int)] = [:]  // tag → сокеты
     private var lastConnCheck = Date.distantPast
@@ -405,7 +407,26 @@ final class Supervisor {
                 PFFirewall.killStates()
             }
             self.publishIfChanged()
-            if !ok { self.scheduleSelections(attempt: attempt + 1) }
+            if !ok {
+                // Апгрейд поверх живого демона (залатано в v1.0.7): boot подбирает
+                // осиротевшее ядро СТАРОЙ версии — оно крутится со старым секретом
+                // clash_api, и весь контроль нового демона упирается в 401 навсегда
+                // (селекторы не переключаются, туннель «не поднимается»). Молча
+                // колотиться 20 попыток — ок; после ~7 с упорного отказа — bounce:
+                // убиваем чужое ядро, поднимаем своё со своим секретом.
+                // Троттлит governor (10→300 с), шторм из-за битого конфига не он.
+                if attempt >= 10, attempt % 10 == 0 {
+                    self.applyQ.async {
+                        guard self.mode != .off, self.runningBoxPid() != 0,
+                            self.governor.bounceAllowed(at: Date()) else { return }
+                        self.governor.bounceFired(at: Date())
+                        self.appliedStruct = ""   // structural-галочка не должна спасать
+                        NSLog("awgapprouterd: clash API не отвечает >7с — перезапускаю ядро (bounce)")
+                        _ = self.applyIntentLocked("bounce: API ядра молчит/не признаёт секрет")
+                    }
+                }
+                self.scheduleSelections(attempt: attempt + 1)
+            }
         }
     }
 
@@ -817,6 +838,25 @@ final class Supervisor {
             restartIfThrottled()
         }
         refreshClashCache(force: Date() < clashUrgentUntil)
+        // watchdog «ядро-зомби по секрету» (v1.0.7): ядро живо, tun стоит, а
+        // clash_api упорно не принимает наш секрет (типично: ядро v1.0.5 с
+        // публичным секретом пережило апгрейд демона на v1.0.6 со случайным).
+        // ~10 тиков (~20 с) подряд → bounce с троттлением governor. Без этого
+        // такое состояние стабильно вечно: трафик по-старому, команды — впустую.
+        if clashOK {
+            apiReject = 0
+        } else if runningBoxPid() != 0, tunUp() {
+            apiReject += 1
+            if apiReject >= 10, governor.bounceAllowed(at: Date()) {
+                apiReject = 0
+                governor.bounceFired(at: Date())
+                NSLog("awgapprouterd: ядро не признаёт секрет clash_api — перезапускаю ядро (bounce)")
+                applyQ.async {
+                    self.appliedStruct = ""
+                    _ = self.applyIntentLocked("bounce: ядро не признаёт секрет")
+                }
+            }
+        }
         publishIfChanged()
     }
 
