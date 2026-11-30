@@ -78,7 +78,9 @@ public final class MainViewController: NSViewController {
         statusLabel.font = .systemFont(ofSize: 11)
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.lineBreakMode = .byTruncatingTail
-        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // сжимается ПОСЛЕДНОЙ, но по первому требованию ряда: «…» лучше,
+        // чем вылезший за inset ряд с прилипшими к краю кнопками (30.11)
+        statusLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         updateNotice.font = .systemFont(ofSize: 11, weight: .semibold)
         updateNotice.textColor = .systemOrange
         updateNotice.isHidden = true
@@ -88,10 +90,31 @@ public final class MainViewController: NSViewController {
             iv.controlSize = .small
             iv.isDisplayedWhenStopped = false
         }
-        let topBar = NSStackView(views: [segment, NSView(), statusLabel])
-        topBar.orientation = .horizontal
-        topBar.spacing = 8
+        // верхняя строка — РУЧНЫЕ пины, не стек: NSStackView оставлял у
+        // лейбла 2pt «клетки» за правым краем ряда, и при длинном статусе
+        // всё в строке прилипало к краю окна (ручной тест 30.11). Здесь
+        // правый край статуса приколот намертво — обрезать «…» дешевле,
+        // чем сдвигать соседей
+        statusLabel.identifier = NSUserInterfaceItemIdentifier("status")
+        statusLabel.translatesAutoresizingMaskIntoConstraints = false
+        let topBar = NSView()
         topBar.translatesAutoresizingMaskIntoConstraints = false
+        topBar.addSubview(segment)
+        topBar.addSubview(statusLabel)
+        NSLayoutConstraint.activate([
+            segment.leadingAnchor.constraint(equalTo: topBar.leadingAnchor),
+            segment.topAnchor.constraint(equalTo: topBar.topAnchor),
+            segment.bottomAnchor.constraint(equalTo: topBar.bottomAnchor),
+            // правый край статуса приколот с компенсацией 2pt: NSTextField-
+            // метка имеет ячейку-«клетку», выступающую на 2pt за bounds
+            // (видно в дампе: NSTextFieldSimpleLabel.minX == -2 required),
+            // без компенсации обрезанный «…» вставал вплотную к краю окна
+            statusLabel.trailingAnchor.constraint(equalTo: topBar.trailingAnchor,
+                                                  constant: -2),
+            statusLabel.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+            statusLabel.leadingAnchor.constraint(greaterThanOrEqualTo: segment.trailingAnchor,
+                                                 constant: 8),
+        ])
 
         // ---- вкладка приложений ----
         let addButton = NSButton(title: "＋ Приложение", target: self, action: #selector(addApp))
@@ -298,6 +321,15 @@ public final class MainViewController: NSViewController {
             outer.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             outer.bottomAnchor.constraint(equalTo: root.bottomAnchor),
         ])
+        // REQUIRED-ширина и посадка строк: NSStackView выравнивает их по
+        // ширине приоритетом 75, и при длинном статусе строка «выпирала»
+        // за правый inset — кнопки прилипали к краю окна (ручной тест 30.11;
+        // NarrowWindowTests). Теперь за шириной ряда обязан успеть обжаться
+        // статус (у него сопротивление сжатию низкое — уходит в «…»)
+        for row in [topBar, container, bottomStack] {
+            row.widthAnchor.constraint(equalTo: outer.widthAnchor, constant: -24).isActive = true
+            row.leadingAnchor.constraint(equalTo: outer.leadingAnchor, constant: 12).isActive = true
+        }
         view = root
     }
 

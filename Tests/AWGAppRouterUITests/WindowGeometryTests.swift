@@ -21,8 +21,7 @@ final class WindowGeometryTests: XCTestCase {
         win.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         win.setContentSize(NSSize(width: 640, height: 520))
         // фиксируем текст статуса: его длина влияет на intrinsic widths
-        if let top = (win.contentView?.subviews.first as? NSStackView)?.arrangedSubviews.first as? NSStackView,
-           let label = top.arrangedSubviews.compactMap({ $0 as? NSTextField }).last {
+        if let label = win.contentView?.descendantMarked("status") as? NSTextField {
             label.stringValue = Self.fixedStatusText
         }
         win.contentView?.layoutSubtreeIfNeeded()
