@@ -80,7 +80,7 @@ chk_abs() { # chk_abs <что> <файл-в-снапшоте> <ERE-анти-па
   chk "установщик сверяет подпись (verify)" Resources/install-privileged.sh 'codesign --verify'                           2
   chk "демон штампует версию"               Sources/awgapprouterd/Supervisor.swift  'daemonVersion:'                          1
   chk "Version.swift: три версии"           Sources/AWGAppRouterKit/Version.swift   '^public let (appReleaseVersion|daemonVersion|minDaemonVersion)' 3
-  chk "GUI: порог minDaemonVersion"       Sources/AWGAppRouter/DaemonClient.swift   'daemonVersionOlderThan\('              1
+  chk "GUI: порог minDaemonVersion"       Sources/AWGAppRouterUI/DaemonClient.swift 'daemonVersionOlderThan\('              1
   chk "release.sh: флаг --daemon"          scripts/release.sh                        '\-\-daemon'                            1
   # anti-patterns: плохое отсутствие обязательно (0 вхождений)
   chk_abs "staging НЕ в общий /tmp"        Sources/AWGAppRouter/DaemonClient.swift '"/tmp/awgapprouter-install'
