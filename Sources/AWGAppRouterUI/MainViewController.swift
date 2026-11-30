@@ -14,7 +14,7 @@ public final class MainViewController: NSViewController {
     }
     required init?(coder: NSCoder) { super.init(coder: coder) }
 
-    private let segment = NSSegmentedControl(labels: ["Приложения", "Серверы"],
+    private let segment = NSSegmentedControl(labels: ["Приложения", "Серверы", "Списки"],
                                               trackingMode: .selectOne, target: nil, action: nil)
     private let statusLabel = NSTextField(labelWithString: "—")
 
@@ -24,6 +24,9 @@ public final class MainViewController: NSViewController {
     // таблица серверов
     private let serversTable = NSTableView()
     private let serversStack = NSStackView()
+    // таблица списков (домены/CIDR -> маршрут)
+    private let listsTable = NSTableView()
+    private let listsStack = NSStackView()
     // «остальной трафик» (sel-global): выбор + честная подсказка на вкладке «Серверы»
     private let globalPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let globalHint = NSTextField(wrappingLabelWithString: "")
@@ -237,6 +240,54 @@ public final class MainViewController: NSViewController {
         appsStack.addArrangedSubview(globalHint)
         serversStack.addArrangedSubview(srvScroll)
 
+        // ---- вкладка списков ----
+        let addListButton = NSButton(title: "＋ Список…", target: self,
+                                     action: #selector(addList))
+        let editListButton = NSButton(title: "✎ Изменить…", target: self,
+                                      action: #selector(editSelectedList))
+        let delListButton = NSButton(title: "−", target: self,
+                                     action: #selector(removeSelectedList))
+        let listsBar = NSStackView(views: [addListButton, editListButton, delListButton,
+                                             NSView()])
+        listsBar.orientation = .horizontal
+        listsBar.spacing = 8
+
+        for (id, title, width) in [("lname", "Список", CGFloat(140)),
+                                    ("lentries", "Записи", CGFloat(150)),
+                                    ("lroute", "Куда", CGFloat(190))] {
+            let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
+            col.title = title
+            col.width = width
+            listsTable.addTableColumn(col)
+        }
+        listsTable.dataSource = self
+        listsTable.delegate = self
+        listsTable.rowSizeStyle = .small
+        listsTable.doubleAction = #selector(editSelectedList)
+        listsTable.target = self
+        let listMenu = NSMenu()
+        listMenu.addItem(withTitle: "Изменить", action: #selector(editSelectedList),
+                         keyEquivalent: "")
+        listMenu.addItem(.separator())
+        listMenu.addItem(withTitle: "Удалить", action: #selector(removeSelectedList),
+                         keyEquivalent: "")
+        listMenu.items.forEach { $0.target = self }
+        listsTable.menu = listMenu
+        let listsScroll = wrapping(listsTable)
+
+        listsStack.orientation = .vertical
+        listsStack.alignment = .width
+        listsStack.spacing = 8
+        listsStack.isHidden = true
+        listsStack.translatesAutoresizingMaskIntoConstraints = false
+        listsScroll.setContentHuggingPriority(.defaultLow, for: .vertical)
+        listsScroll.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        listsScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 90).isActive = true
+        listsBar.setContentCompressionResistancePriority(.required, for: .vertical)
+        listsBar.setContentHuggingPriority(.required, for: .vertical)
+        listsStack.addArrangedSubview(listsBar)
+        listsStack.addArrangedSubview(listsScroll)
+
         // ---- низ ----
         primaryButton.target = self
         primaryButton.action = #selector(primaryAction)
@@ -269,6 +320,7 @@ public final class MainViewController: NSViewController {
 
         appsStack.distribution = .fill
         serversStack.distribution = .fill
+        listsStack.distribution = .fill
         topBar.setContentCompressionResistancePriority(.required, for: .vertical)
         bottomBar.setContentCompressionResistancePriority(.required, for: .vertical)
         bottomBar.setContentHuggingPriority(.required, for: .vertical)
@@ -280,6 +332,7 @@ public final class MainViewController: NSViewController {
         container.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(appsStack)
         container.addSubview(serversStack)
+        container.addSubview(listsStack)
         NSLayoutConstraint.activate([
             appsStack.topAnchor.constraint(equalTo: container.topAnchor),
             appsStack.bottomAnchor.constraint(equalTo: container.bottomAnchor),
@@ -289,6 +342,10 @@ public final class MainViewController: NSViewController {
             serversStack.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             serversStack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             serversStack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            listsStack.topAnchor.constraint(equalTo: container.topAnchor),
+            listsStack.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            listsStack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            listsStack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
         ])
 
         // ОДИН внешний стек вместо ручной цепочки пинов — нижний бар всегда видим.
@@ -306,7 +363,7 @@ public final class MainViewController: NSViewController {
         // сжатия хватает, а обычный NSView и вложенные стеки сжимались до
         // intrinsic кнопки-бара и прижимались ВПРАВО — «таблица уехала вправо»
         // из ручного теста 30.11. Словил WindowGeometryTests на широком окне.
-        for row in [topBar, container, bottomStack, appsStack, serversStack] {
+        for row in [topBar, container, bottomStack, appsStack, serversStack, listsStack] {
             row.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         }
         // То же на уровень ниже: NSStackView/label по горизонтали hugging 750,
@@ -314,7 +371,7 @@ public final class MainViewController: NSViewController {
         // bottomStack сжимался до них и уезжал вправо («перекосило экран»,
         // ручной тест 30.11; поймал GlobalRowTests с заполненным Store)
         for child in [bottomBar, updateNotice, versionLabel, appsBar, appsScroll,
-                      srvBar, gRow, globalHint, srvScroll] {
+                      srvBar, gRow, globalHint, srvScroll, listsBar, listsScroll] {
             child.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         }
         root.addSubview(outer)
@@ -413,6 +470,7 @@ public final class MainViewController: NSViewController {
             self.applyStatus(s)
             self.reloadAppsIfNeeded(force: true)    // ручной ⟳ — рисуй заново всё
             self.reloadServersIfNeeded(force: true)
+            self.reloadListsIfNeeded(force: true)
             guard self.pollTimer == nil else { return }   // параллельно идёт ожидание
             self.refreshIndicators.forEach { $0.stopAnimation(nil) }
             self.refreshButtons.forEach { $0.isEnabled = true }
@@ -493,10 +551,11 @@ public final class MainViewController: NSViewController {
     }
 
     @objc private func switchTab() {
-        let apps = segment.selectedSegment == 0
-        appsStack.isHidden = !apps
-        serversStack.isHidden = apps
-        (apps ? appsTable : serversTable).reloadData()
+        let tab = segment.selectedSegment
+        appsStack.isHidden = tab != 0
+        serversStack.isHidden = tab != 1
+        listsStack.isHidden = tab != 2
+        [appsTable, serversTable, listsTable][tab].reloadData()
     }
 
     // MARK: - статус
@@ -563,6 +622,7 @@ public final class MainViewController: NSViewController {
         maybeInitialSync()   // первый снимок ⟹ один полный sync GUI → демон
         if !editing { reloadServersIfNeeded() }
         if !editing { reloadAppsIfNeeded() }   // бейджи «Трафик» без этого залипали
+        if !editing { reloadListsIfNeeded() }
         refreshGlobalRow()
         updateControls()
         // трей показывает ровно то же, что в правом верхнем угла окна —
@@ -603,6 +663,26 @@ public final class MainViewController: NSViewController {
         if force || sig != serversSig {
             serversSig = sig
             serversTable.reloadData()
+        }
+    }
+
+    /// списки — та же дисциплина: reloadData только при реальном изменении
+    /// (имена/маршрут из снимка/состав серверов для подписей попапа)
+    private var listsSig = ""
+    private func reloadListsIfNeeded(force: Bool = false) {
+        if view.window?.firstResponder is NSText { return }
+        let sig = store.lists.enumerated().map { (i, l) in
+            let r = status?.listRoutes.first {
+                $0.selector == ConfigBuilder.listSelectorTag(listIndex: i)
+            }
+            return "\(l.name)|\(l.domains.count)/\(l.cidrs.count)|\(l.serverID)"
+                + "|\(r?.desired ?? "")·\(r?.actual ?? "")·\(r?.carrying == true ? 1 : 0)"
+        }.joined(separator: ";")
+            + "||" + store.servers.map { "\($0.id):\($0.name):\($0.enabled)" }
+                .joined(separator: ",")
+        if force || sig != listsSig {
+            listsSig = sig
+            listsTable.reloadData()
         }
     }
 
@@ -958,6 +1038,9 @@ public final class MainViewController: NSViewController {
         switch menuItem.action {
         case #selector(removeAppMenuAction):
             return appsTable.clickedRow >= 0 || appsTable.selectedRow >= 0
+        case #selector(editSelectedList), #selector(removeSelectedList):
+            let r = listsTable.clickedRow >= 0 ? listsTable.clickedRow : listsTable.selectedRow
+            return store.lists.indices.contains(r)
         default:
             return true
         }
@@ -992,6 +1075,81 @@ public final class MainViewController: NSViewController {
         guard appsTable.numberOfRows > 0, row < store.apps.count,
               let id = sender.selectedItem?.identifier?.rawValue else { return }
         store.setAppServer(id, at: row)
+        syncNow()
+    }
+
+    // MARK: - списки
+
+    private static func routeColor(_ c: ListsUI.RouteColor) -> NSColor {
+        switch c {
+        case .gray:   return .secondaryLabelColor
+        case .orange: return .systemOrange
+        case .green:  return .systemGreen
+        case .red:    return .systemRed
+        }
+    }
+
+    private func listCell(id: String, row: Int) -> NSView? {
+        guard store.lists.indices.contains(row) else { return nil }
+        let list = store.lists[row]
+        switch id {
+        case "lname":
+            let tf = NSTextField(labelWithString: list.name)
+            tf.lineBreakMode = .byTruncatingTail
+            return cell(tf)
+        case "lentries":
+            // сводка ПОСЛЕ нормализации — «что реально уедет», а не «что
+            // напечатано»; битые/дубли не молчат: оранжевый + тултип (F-3)
+            let tf = NSTextField(labelWithString: ListsUI.countSummary(list))
+            tf.font = .systemFont(ofSize: 10)
+            let note = ListsUI.honestNote(list)
+            if note.isEmpty {
+                tf.textColor = .secondaryLabelColor
+            } else {
+                tf.textColor = .systemOrange
+                tf.toolTip = note + "\n" + (ListsUI.droppedDomains(list) +
+                    ListsUI.droppedCIDRs(list)).prefix(10).joined(separator: "\n")
+            }
+            return cell(tf, inset: 2)
+        case "lroute":
+            let items = ListsUI.popupItems(servers: store.servers)
+            let tag = ConfigBuilder.listSelectorTag(listIndex: row)
+            let st = status?.listRoutes.first { $0.selector == tag }
+            let r = ListsUI.routeText(list: list, state: st, items: items)
+            let tf = NSTextField(labelWithString: r.text + (r.apply ? " · применяю…" : ""))
+            tf.font = .systemFont(ofSize: 10)
+            tf.textColor = Self.routeColor(r.color)
+            tf.lineBreakMode = .byTruncatingTail
+            tf.toolTip = r.toolTip
+            return cell(tf, inset: 2)
+        default:
+            return nil
+        }
+    }
+
+    @objc private func addList() {
+        guard let rule = ListEditor.present(initial: nil, servers: store.servers) else { return }
+        store.addList(rule)
+        listsTable.reloadData()
+        syncNow()
+    }
+
+    /// двойной клик и контекстное меню: clickedRow важнее выделения
+    @objc private func editSelectedList() {
+        let row = listsTable.clickedRow >= 0 ? listsTable.clickedRow : listsTable.selectedRow
+        guard store.lists.indices.contains(row) else { return }
+        guard let rule = ListEditor.present(initial: store.lists[row],
+                                            servers: store.servers) else { return }
+        store.replaceList(at: row, rule)
+        listsTable.reloadData()
+        syncNow()
+    }
+
+    @objc private func removeSelectedList() {
+        let row = listsTable.clickedRow >= 0 ? listsTable.clickedRow : listsTable.selectedRow
+        guard store.lists.indices.contains(row) else { return }
+        store.removeList(at: row)
+        listsTable.reloadData()
         syncNow()
     }
 
@@ -1260,7 +1418,9 @@ public final class MainViewController: NSViewController {
     // MARK: - таблица
 
     public func numberOfRows(in tableView: NSTableView) -> Int {
-        tableView == appsTable ? store.apps.count : store.servers.count
+        if tableView == appsTable { return store.apps.count }
+        if tableView == listsTable { return store.lists.count }
+        return store.servers.count
     }
 
     // MARK: - бейджи колонки «Приложение»
@@ -1321,6 +1481,7 @@ public final class MainViewController: NSViewController {
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?,
                   row: Int) -> NSView? {
         let id = tableColumn?.identifier.rawValue ?? ""
+        if tableView == listsTable { return listCell(id: id, row: row) }
         if tableView == appsTable {
             let app = store.apps[row]
             switch id {
