@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 /// Строка «список» модели v2 (шаг 1.2.0-④): домены и/или CIDR, которые едут
 /// на выбранный маршрут (сервер или direct — «белые списки» в обход туннеля).
@@ -47,8 +48,35 @@ public struct AddressRule: Codable, Equatable, Identifiable {
         }.filter { !$0.isEmpty }
     }
 
+    /// CIDR проходит только если адрес — v4/v6-литерал, а маска в диапазоне.
+    /// Битый ip_cidr роняет ядро FATAL на старте (netip.ParsePrefix в parse
+    /// rule) — тот же класс, что hostname в DNS= (F-7): мусор = «нет записи»,
+    /// честнее потерять строку списка, чем весь туннель. GUI покажет честно.
+    static func validCIDR(_ s: String) -> Bool {
+        let parts = s.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2, let len = Int(parts[1]) else { return false }
+        let addr = String(parts[0])
+        if IPv4Address(addr) != nil {
+            // Network принимает сокращённые формы (10.0.0 -> 10.0.0.0), а Go
+            // netip — нет (FATAL). Строго: 4 октета по 0...255 без лидирующих нулей.
+            let oct = addr.split(separator: ".")
+            guard oct.count == 4, oct.allSatisfy({ o in
+                guard let n = Int(o), (0...255).contains(n) else { return false }
+                return o.count == 1 || o.first != "0"
+            }) else { return false }
+            return (0...32).contains(len)
+        }
+        if IPv6Address(addr) != nil {
+            // зоны (fe80::1%en0) проходит и Network, и netip — не трогаем:
+            // фильтр строго про то, что роняет ядро, а не про вкусовщину
+            return (0...128).contains(len)
+        }
+        return false
+    }
+
     public var normalizedCIDRs: [String] {
-        cidrs.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        cidrs.map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { Self.validCIDR($0) }
     }
 
     /// sing-box route rule на outbound маршрута списка. Ключи только

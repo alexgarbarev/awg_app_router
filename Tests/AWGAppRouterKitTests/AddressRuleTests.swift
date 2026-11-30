@@ -145,6 +145,32 @@ final class AddressRuleTests: XCTestCase {
             "block", "выключенный сервер -> block")
     }
 
+    /// Битый CIDR роняет ядро FATAL на старте (netip.ParsePrefix в parse rule) —
+    /// тот же класс, что hostname в DNS= (F-7). Мусор = «нет записи»: честнее
+    /// потерять строку списка, чем весь туннель.
+    func testInvalidCIDRsAreDropped() throws {
+        let l = AddressRule(name: "L", domains: [],
+                            cidrs: ["10.0.0/8", "nnn", "192.168.0.0/33", "::/129",
+                                    " 198.51.100.0/24 ", "fd00::/8", "::/0", "",
+                                    "010.1.1.1/8", "256.0.0.1/8"],
+                            serverID: "srv-1")
+        XCTAssertEqual(l.normalizedCIDRs, ["198.51.100.0/24", "fd00::/8", "::/0"],
+                       "зону fe80::1%en0/64 не выбрасываем — её принимает ядро")
+        // только мусорные CIDR без доменов -> список пуст, ничего не эмитим
+        let junk = AddressRule(name: "G", cidrs: ["10.0/8", "n/a"])
+        XCTAssertTrue(junk.isEmpty)
+        // смешанный: маршрут остаётся доменным, ip_cidr-ключа нет
+        let mixed = AddressRule(name: "M", domains: ["a.com"], cidrs: ["10.0/8"],
+                                serverID: "srv-1")
+        let b = ConfigBuilder(servers: try twoServers(), apps: [], lists: [mixed],
+                              gateway: "192.168.1.1")
+        let route = ((try root(b)["route"] as? [String: Any])?["rules"]
+                     as? [[String: Any]]) ?? []
+        let r = route.first { ($0["outbound"] as? String) == "list-0" }
+        XCTAssertNotNil(r)
+        XCTAssertNil(r?["ip_cidr"], "выживший после фильтра пустой список ключа не даёт")
+    }
+
     func testEmptyListEmitsNothing() throws {
         let b = ConfigBuilder(servers: try twoServers(), apps: [],
                               lists: [AddressRule(name: "пустой", serverID: "srv-1")],

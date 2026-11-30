@@ -93,11 +93,12 @@ final class ConfigCoreCheckTests: XCTestCase {
             ("мусорный DNS=hostname", ConfigBuilder(servers: junkDNS, apps: [],
                                                     gateway: "192.168.1.1",
                                                     globalChoice: "srv-1")),
-            // шаг ④: списки (домены+cidr на сервер, cidr на direct, мёртвый пин)
+            // шаг ④: списки (домены+cidr на сервер, cidr на direct, мёртвый пин);
+            // мусор в cidr/домене — ядро обязан принять (фильтр обязателен)
             ("списки", ConfigBuilder(servers: both, apps: apps,
                                      lists: [AddressRule(name: "L1",
-                                                         domains: ["*.openai.example", "corp.example"],
-                                                         cidrs: ["198.51.100.0/24"],
+                                                         domains: ["*.openai.example", "Corp.Example", " *.bad.example "],
+                                                         cidrs: ["198.51.100.0/24", "10.0/8", "nnn"],
                                                          serverID: "srv-1"),
                                              AddressRule(name: "L2", domains: [],
                                                          cidrs: ["203.0.113.128/25"],
