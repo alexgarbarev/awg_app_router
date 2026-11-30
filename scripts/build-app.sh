@@ -13,7 +13,7 @@ cp .build/release/awgapprouterd "$APP/Contents/Resources/awgapprouterd"
 cp bin/awgapprouter-box "$APP/Contents/Resources/awgapprouter-box"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 if [ -f Resources/AppIcon.icns ]; then cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"; fi
-# иконки трея: PNG 18/@2x (template); -full — контроль, не в бандл;
+# иконки трея: PNG 24×18/@2x/@3x (template); -full — контроль, не в бандл;
 # предыдущее содержимое вычищается (следы старых конвейеров: pdf и пр.)
 rm -f "$APP/Contents/Resources"/tray-*(N)
 for f in Resources/tray/*.png(N); do

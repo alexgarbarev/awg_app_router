@@ -7,30 +7,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var statusItem: NSStatusItem!
     private var window: NSWindow!
     private let mainVC = MainViewController()
-    /// template-иконки трея (ручная рисовка в GIMP → tray-import.swift → PNG 18/@2x):
-    /// open — туннель открыт, closed — портал закрыт, off — только прямая дорога
+    /// template-иконки трея (GIMP → tray-import-new.swift → PNG 24×18/@2x/@3x):
+    /// две «дороги»: верхняя ветка — приложения (⊖/✕), нижняя линия — остальной
+    /// трафик (сплошная=direct, ⊖=через сервер, разрыв с ✕=не работает)
     private var trayImgs: [String: NSImage] = [:]
 
     private func trayImage(_ name: String) -> NSImage {
         if let c = trayImgs[name] { return c }
         let img: NSImage
-        // PNG-пара 18/36 из Resources/tray (рисуются в GIMP, кладёт tray-import.swift)
-        if let u1 = Bundle.main.url(forResource: name, withExtension: "png"),
-           let d1 = try? Data(contentsOf: u1), let r1 = NSBitmapImageRep(data: d1) {
-            img = NSImage()
-            r1.size = NSSize(width: 18, height: 18)
-            img.addRepresentation(r1)
-            if let u2 = Bundle.main.url(forResource: name + "@2x", withExtension: "png"),
-               let d2 = try? Data(contentsOf: u2), let r2 = NSBitmapImageRep(data: d2) {
-                r2.size = NSSize(width: 18, height: 18)   // 36px на retina-пиксели
-                img.addRepresentation(r2)
-            }
-        } else {
-            img = NSImage(systemSymbolName: "network", accessibilityDescription: "AWG App Router")
+        // loose PNG из Resources (NSImage(named:) тут не работает — каталога нет;
+        // @2x/@3x резолвим вручную, size ставим в пунктах)
+        let pts = NSSize(width: 24, height: 18)
+        img = NSImage()
+        var added = false
+        for suffix in ["", "@2x", "@3x"] {
+            guard let u = Bundle.main.url(forResource: name + suffix, withExtension: "png"),
+                  let d = try? Data(contentsOf: u), let r = NSBitmapImageRep(data: d) else { continue }
+            r.size = pts
+            img.addRepresentation(r)
+            added = true
+        }
+        if !added {
+            let fallback = NSImage(systemSymbolName: "network", accessibilityDescription: "AWG App Router")
                 ?? NSImage(named: NSImage.networkName)!
+            fallback.size = pts
+            trayImgs[name] = fallback
+            return fallback
         }
         img.isTemplate = true   // меню-бар перекрасит сам под светлую/тёмную тему
-        img.size = NSSize(width: 18, height: 18)
+        img.size = pts
         trayImgs[name] = img
         return img
     }
@@ -50,7 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         mainVC.onStatusUpdate = { [weak self] text, connected in
             self?.miStatus?.title = text
             self?.miConnect?.title = connected ? "Отключиться" : "Подключиться"
-            self?.refreshIndicator(connected: connected)
+            self?.refreshIndicator()
         }
 
         window = NSWindow(contentViewController: mainVC)
@@ -146,30 +151,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         SettingsWindow.shared.show()
     }
 
-    /// Цветик на иконке: зелёный — есть live-туннель, оранжевый — тюрьма (защита без
-    /// сервера), красный — ядро хочет работать, но tun мёртв/запечатано, серый — выкл.
-    private func refreshIndicator(connected: Bool? = nil) {
+    /// Иконка рисует РЕЖИМ двух дорог (верх — приложения, низ — остальной
+    /// трафик), состояние — из чистой таблицы TrayIcon.pick (Kit, тесты).
+    private func refreshIndicator() {
         DaemonClient.shared.status { [weak self] s in
             guard let self else { return }
-            let icon: String
-            switch s?.mode ?? .off {
-            case .running:
-                let anyEnabled = s?.servers.contains { $0.enabled } ?? false
-                let anyAlive = s?.servers.contains { $0.enabled && $0.alive == true } ?? false
-                if (connected ?? (anyAlive && (s?.tunUp ?? false)))
-                    && (s?.tunUp ?? false) && !(s?.sealed ?? false) {
-                    icon = "tray-open"      // туннель открыт, трафик идёт
-                } else if !anyEnabled {
-                    icon = "tray-closed"    // защита стоит, серверов нет
-                } else {
-                    icon = "tray-closed"    // портал закрыт: мёртв/поднимается/запечатан
-                }
-            case .off:
-                icon = "tray-off"           // ядро выключено — только прямая дорога
-            }
+            let icon = TrayIcon.pick(s).assetName
             // template-иконка: НЕ ставим contentTintColor — тогда меню-бар сам
-            // перекрасит её под тему (белая на тёмной, чёрная на светлой).
-            // Состояние различается формой (open/closed/off), цвет не нужен.
+            // перекрасит её под тему (белая на тёмной, чёрная на светлую).
+            // Состояние различается формой, цвет не нужен.
             self.statusItem.button?.image = self.trayImage(icon)
             self.statusItem.button?.contentTintColor = nil
         }
