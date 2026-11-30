@@ -172,6 +172,16 @@ public struct ConfigBuilder {
 
     /// selector-тег i-го приложения (порядок = apps!)
     public static func selectorTag(appIndex: Int) -> String { "app-\(appIndex)" }
+    /// Куда реально «привязаны» сущности для автоподключения на boot демона:
+    /// «авто» ("") и "direct" привязкой не считаются — иначе bound
+    /// наполняется пустой строкой, фолбэк «включить первый сервер» глушится,
+    /// и после рестарта машины туннель не поднимается вовсе (ревью L-3)
+    public static func autoConnectBoundServerIDs(apps: [AppRule],
+                                                 lists: [AddressRule]) -> Set<String> {
+        Set((apps.map(\.serverID) + lists.map(\.serverID))
+            .filter { !$0.isEmpty && $0 != "direct" })
+    }
+
     /// selector-тег i-го списка (порядок = lists; пустые списки индекс тоже
     /// занимает — правило не эмитится, но нумерация стабильна)
     public static func listSelectorTag(listIndex: Int) -> String { "list-\(listIndex)" }

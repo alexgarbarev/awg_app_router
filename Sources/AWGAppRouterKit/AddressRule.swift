@@ -48,16 +48,38 @@ public struct AddressRule: Codable, Equatable, Identifiable {
     /// ("a b.com", "http://x/") ядро принимает и молча никогда не матчит —
     /// честный показ таких строк — задача GUI, не фильтровать молча больше,
     /// чем требует ядро.
+    private static func normDomain(_ d: String) -> String? {
+        var t = d.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if t.hasPrefix("*.") { t = String(t.dropFirst(2)) }
+        else if t.hasPrefix(".") { t = String(t.dropFirst()) }
+        guard !t.isEmpty else { return nil }
+        return t
+    }
+
     public var normalizedDomains: [String] {
         var seen = Set<String>()
         return domains.compactMap { d in
-            var t = d.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if t.hasPrefix("*.") { t = String(t.dropFirst(2)) }
-            else if t.hasPrefix(".") { t = String(t.dropFirst()) }
-            guard !t.isEmpty, !seen.contains(t) else { return nil }
+            guard let t = Self.normDomain(d), !seen.contains(t) else { return nil }
             seen.insert(t)
             return t
         }
+    }
+
+    /// сырые строки, которые НЕ уедут в конфиг (пустые после нормализации или
+    /// дубликаты, схлопнутые в первый) — GUI показывает их честно (ревью ④
+    /// F-3: пользователь вставил текст и обязан видеть, что проигнорировано)
+    public var droppedDomains: [String] {
+        var seen = Set<String>()
+        return domains.filter { d in
+            guard let t = Self.normDomain(d), !seen.contains(t) else { return true }
+            seen.insert(t)
+            return false
+        }
+    }
+
+    /// CIDR-строки, не прошедшие validCIDR (битые — ядро упало бы на них)
+    public var droppedCIDRs: [String] {
+        cidrs.filter { !Self.validCIDR($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
     }
 
     /// CIDR проходит только если адрес — v4/v6-литерал, а маска в диапазоне.

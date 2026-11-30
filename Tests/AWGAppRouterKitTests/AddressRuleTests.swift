@@ -201,6 +201,25 @@ final class AddressRuleTests: XCTestCase {
         }
     }
 
+    /// автоподключение на boot: «авто» ("") и direct НЕ считаются привязкой.
+    /// Иначе список/приложение на «Авто» наполняет bound пустой строкой,
+    /// фолбэк «включить первый» глушится, и после рестарта не включается
+    /// ничего (ревью lists L-3)
+    func testAutoConnectBoundIgnoresAutoAndDirect() {
+        let apps = [AppRule(name: "a", path: "/a", serverID: ""),
+                    AppRule(name: "b", path: "/b", serverID: "srv-2"),
+                    AppRule(name: "c", path: "/c", isCLI: true, serverID: "direct")]
+        let lists = [AddressRule(name: "L1", domains: ["a.com"], serverID: ""),
+                     AddressRule(name: "L2", domains: ["b.com"], serverID: "srv-1"),
+                     AddressRule(name: "L3", domains: ["c.com"], serverID: "direct")]
+        XCTAssertEqual(ConfigBuilder.autoConnectBoundServerIDs(apps: apps, lists: lists),
+                       ["srv-1", "srv-2"])
+        // одни «авто» -> пустое множество -> фолбэк «первый сервер» жив
+        XCTAssertTrue(ConfigBuilder.autoConnectBoundServerIDs(
+            apps: [AppRule(name: "a", path: "/a", serverID: "")],
+            lists: [AddressRule(name: "L", domains: ["a.com"])]).isEmpty)
+    }
+
     func testEmptyListEmitsNothing() throws {
         let b = ConfigBuilder(servers: try twoServers(), apps: [],
                               lists: [AddressRule(name: "пустой", serverID: "srv-1")],

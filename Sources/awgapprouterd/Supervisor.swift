@@ -151,8 +151,22 @@ final class Supervisor {
 
     // MARK: - XPC-вызываемые операции (сериализованы на applyQ)
 
-    func sync(serversJSON: String, appsJSON: String, newMode: TunnelMode) -> ApplyResult {
+    func sync(serversJSON: String, appsJSON: String, listsJSON: String,
+              newMode: TunnelMode) -> ApplyResult {
         try? appsJSON.write(toFile: Paths.appsJSON, atomically: true, encoding: .utf8)
+        // списки (v17): пишем только то, что реально декодилось списком
+        // AddressRule — битый JSON из GUI не должен стирать рабочий lists.json
+        if listsJSON.data(using: .utf8).flatMap({ try? JSONDecoder().decode([AddressRule].self, from: $0) }) != nil {
+            try? listsJSON.write(toFile: Paths.listsJSON, atomically: true, encoding: .utf8)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600],
+                                                   ofItemAtPath: Paths.listsJSON)
+        } else {
+            // L-2 (ревью): молчаливый пропуск — честный след в логе: apply
+            // пройдёт со СТАРЫМИ списками, вызывающий должен иметь чем
+            // догадаться, почему снимок не изменился
+            NSLog("awgapprouterd: lists.json НЕ переписан: прислан невалидный JSON "
+                  + "(apply пойдёт со старыми списками)")
+        }
         if let data = serversJSON.data(using: .utf8),
            let servers = try? JSONDecoder().decode([ServerSpec].self, from: data) {
             try? writeServers(servers)
@@ -271,12 +285,17 @@ final class Supervisor {
     }
 
     /// «как кнопка Подключиться», но на boot демона: включить серверы, к которым
-    /// привязаны приложения (если к такому никто не привязан — первый сервер).
-    /// Вызывается до генерации конфига и старта ядра — туннель сразу правильный.
+    /// привязаны приложения или списки (если к такому никто не привязан — первый
+    /// сервер). Вызывается до генерации конфига и старта ядра — туннель сразу
+    /// правильный.
     private func autoConnectApply(_ reason: String) {
         var servers = loadServers()
         guard !servers.isEmpty else { return }
-        let bound = Set(loadApps().map(\.serverID))
+        // «авто» ("") и direct привязкой не считаются (Kit-хелпер, тест в
+        // AddressRuleTests): раньше "" попадал в bound, фолбэк «первый
+        // сервер» глох и после reboot не включалось ничего (ревью L-3)
+        let bound = ConfigBuilder.autoConnectBoundServerIDs(apps: loadApps(),
+                                                            lists: loadLists())
         var names: [String] = []
         for i in servers.indices where !servers[i].enabled {
             if bound.contains(servers[i].id) || (bound.isEmpty && i == 0) {
@@ -307,7 +326,8 @@ final class Supervisor {
         guard consumeOffToken() else {
             return "нужно подтверждение паролем администратора"
         }
-        _ = sync(serversJSON: serversJSONText(), appsJSON: appsJSONText(), newMode: .off)
+        _ = sync(serversJSON: serversJSONText(), appsJSON: appsJSONText(),
+                 listsJSON: listsJSONText(), newMode: .off)
         return "ok"
     }
 
@@ -458,10 +478,16 @@ final class Supervisor {
 
     /// desired = жёлтая дорожка того, что должно быть: app-<i> → srv или block.
     /// Считается из servers.json/apps.json тем же порядком, что и конфиг.
-    private func computeDesiredLocked(builder: ConfigBuilder, apps: [AppRule]) {
+    private func computeDesiredLocked(builder: ConfigBuilder, apps: [AppRule],
+                                      lists: [AddressRule] = []) {
         var d: [String: String] = [:]
         for (i, app) in apps.enumerated() {
             d[ConfigBuilder.selectorTag(appIndex: i)] = builder.selection(for: app)
+        }
+        // селекторы list-<i> существуют только у непустых списков (тот же
+        // фильтр, что и в генерации) — desired строго по реально существующим
+        for (i, list) in lists.enumerated() where !list.isEmpty {
+            d[ConfigBuilder.listSelectorTag(listIndex: i)] = builder.selectionForList(list)
         }
         d[ConfigBuilder.aiSelector] = builder.enabledTags.first ?? "block"
         d[ConfigBuilder.globalSelector] = builder.globalSelection()
@@ -570,6 +596,14 @@ final class Supervisor {
         (try? String(contentsOfFile: Paths.appsJSON, encoding: .utf8)) ?? "[]"
     }
 
+    /// Текущий lists.json как текст (для v16-shima sync в DaemonXPC: старый
+    /// GUI про списки не знает, демон обязан передать свои, а не «[]»)
+    func currentListsJSON() -> String { listsJSONText() }
+
+    private func listsJSONText() -> String {
+        (try? String(contentsOfFile: Paths.listsJSON, encoding: .utf8)) ?? "[]"
+    }
+
     private func writeServers(_ servers: [ServerSpec]) throws {
         let data = try JSONEncoder().encode(servers)
         try data.write(to: URL(fileURLWithPath: Paths.serversJSON), options: .atomic)
@@ -587,6 +621,12 @@ final class Supervisor {
         guard let data = appsJSONText().data(using: .utf8),
               let apps = try? JSONDecoder().decode([AppRule].self, from: data) else { return [] }
         return apps
+    }
+
+    private func loadLists() -> [AddressRule] {
+        guard let data = listsJSONText().data(using: .utf8),
+              let lists = try? JSONDecoder().decode([AddressRule].self, from: data) else { return [] }
+        return lists
     }
 
 
@@ -626,11 +666,13 @@ final class Supervisor {
             lastError = ""
         }
         var apps = loadApps()
+        let lists = loadLists()
         let gw = Gateway.current() ?? "192.168.1.1"
-        let builder = ConfigBuilder(servers: endpoints, apps: apps, gateway: gw,
+        let builder = ConfigBuilder(servers: endpoints, apps: apps, lists: lists,
+                                    gateway: gw,
                                     apiSecret: apiSecretFile(),
                                     globalChoice: globalChoice)
-        computeDesiredLocked(builder: builder, apps: apps)
+        computeDesiredLocked(builder: builder, apps: apps, lists: lists)
         let json = try builder.buildJSON()
         // валидация ядром во УНИКАЛЬНОМ tmp (параллельные генерации не дерутся),
         // затем атомарная замена рабочего файла: .atomic = temp+rename внутри,
@@ -718,9 +760,23 @@ final class Supervisor {
                                  actual: actual, carrying: carrying,
                                  directConns: c.direct, tunConns: c.tun)
         }
+        // списки: своих сокетов не считаем (нет процесса-владельца), только
+        // desired/actual/carrying — «куда едет список сейчас»
+        let listsForState = loadLists()
+        let lroutes: [ListRouteState] = listsForState.enumerated().compactMap { (i, list) in
+            guard !list.isEmpty else { return nil }   // селектора нет
+            let tag = ConfigBuilder.listSelectorTag(listIndex: i)
+            let actual = clashOK ? (clashNow[tag] ?? "") : ""
+            let carrying = !actual.isEmpty && actual != "block"
+                && !(clashNow[actual] ?? "").isEmpty
+            return ListRouteState(name: list.name, selector: tag,
+                                  desired: desired[tag] ?? "block",
+                                  actual: actual, carrying: carrying)
+        }
         return DaemonState(generation: gen, bootID: bootID, mode: mode,
                            boxRunning: running, tunUp: tun, sealed: sealed,
                            lastError: lastError, servers: states, appRoutes: routes,
+                           listRoutes: lroutes,
                            autostartConnect: autoConnectOn,
                            daemonVersion: daemonVersion,
                            globalChoice: globalChoice,

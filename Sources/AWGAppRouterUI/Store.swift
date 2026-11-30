@@ -8,6 +8,9 @@ final class Store {
 
     private(set) var apps: [AppRule] = []
     private(set) var servers: [ServerSpec] = []
+    /// списки-сущности (модель v2): домены/CIDR → маршрут. Персист в том же
+    /// state.json; демону уезжает списком в sync(listsJSON:)
+    private(set) var lists: [AddressRule] = []
     /// «подключать нужные серверы при старте системы» — зеркало флага демона
     /// (актуальное берём из снимка статуса; это — кэш, когда демон недоступен)
     private(set) var autostartConnect = false
@@ -73,6 +76,7 @@ final class Store {
     func removeServer(id: String) {
         servers.removeAll { $0.id == id }
         for i in apps.indices where apps[i].serverID == id { apps[i].serverID = "" }
+        for i in lists.indices where lists[i].serverID == id { lists[i].serverID = "" }
         save()
     }
 
@@ -122,10 +126,51 @@ final class Store {
         save()
     }
 
-    /// сохранить зеркало флага автоподключения (истина — на диске у демона)
+    // MARK: списки
+
+    /// пустой список матчил бы весь трафик — не заводим (ядро таких правил не
+    /// генерирует, а строка-обманка во UI только врёт)
+    func addList(_ rule: AddressRule) {
+        guard !rule.isEmpty else { return }
+        lists.append(rule)
+        save()
+    }
+
+    func replaceList(at index: Int, _ rule: AddressRule) {
+        guard lists.indices.contains(index), !rule.isEmpty else { return }
+        lists[index] = rule
+        save()
+    }
+
+    func removeList(at index: Int) {
+        guard lists.indices.contains(index) else { return }
+        lists.remove(at: index)
+        save()
+    }
+
+    /// снять зеркало флага автоподключения (истина — на диске у демона)
     func setAutostartConnect(_ value: Bool) {
         autostartConnect = value
         save()
+    }
+
+    /// JSON списков ровно в том виде, в каком его принимает демон
+    /// ([AddressRule]) — пустой список = «[]», не «null»
+    var listsJSONText: String {
+        String(data: (try? JSONEncoder().encode(lists)) ?? Data("[]".utf8),
+               encoding: .utf8) ?? "[]"
+    }
+
+    /// перезагрузить state.json (тесты + будущий мульти-процессный GUI).
+    /// Начинаем с чистых полей: исчезнувший/битый файл читается как «пусто»,
+    /// а не «то, что было в памяти»
+    func reload() {
+        apps = []
+        servers = []
+        lists = []
+        autostartConnect = false
+        globalChoice = "direct"
+        load()
     }
 
     /// «Остальной трафик»: "direct" | id сервера. Хозяин — демон (файл в /etc);
@@ -142,23 +187,32 @@ final class Store {
     private struct State: Codable {
         var apps: [AppRule]
         var servers: [ServerSpec]
+        var lists: [AddressRule]?    // v2-модель; в старых файлах ключа нет
         var profileName: String?    // legacy v1
         var profileText: String?    // legacy v1
         var autoConnect: Bool?      // «подключать нужные серверы при старте»
         var globalChoice: String?   // зеркало выбора «остального трафика» (хозяин — демон)
 
-        init(apps: [AppRule], servers: [ServerSpec], profileName: String?,
+        init(apps: [AppRule], servers: [ServerSpec], lists: [AddressRule],
+             profileName: String?,
              profileText: String?, autoConnect: Bool?, globalChoice: String?) {
-            self.apps = apps; self.servers = servers
+            self.apps = apps; self.servers = servers; self.lists = lists
             self.profileName = profileName; self.profileText = profileText
             self.autoConnect = autoConnect; self.globalChoice = globalChoice
         }
 
+        enum CodingKeys: String, CodingKey {
+            case apps, servers, lists, profileName, profileText, autoConnect, globalChoice
+        }
+
         /// Толерантный decode: v1-файлы вообще не знают ключей servers/paid.
+        /// lists ("строка", битый элемент) — пустой список, остальное живёт
+        /// (тот же принцип, что у адресного AddressRule.init).
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             apps = (try? c.decode([AppRule].self, forKey: .apps)) ?? []
             servers = (try? c.decode([ServerSpec].self, forKey: .servers)) ?? []
+            lists = (try? c.decode([AddressRule].self, forKey: .lists)) ?? []
             profileName = try? c.decode(String.self, forKey: .profileName)
             profileText = try? c.decode(String.self, forKey: .profileText)
             autoConnect = try? c.decode(Bool.self, forKey: .autoConnect)
@@ -173,6 +227,7 @@ final class Store {
               let s = try? JSONDecoder().decode(State.self, from: data) else { return }
         apps = s.apps
         servers = s.servers
+        lists = s.lists ?? []
         autostartConnect = s.autoConnect ?? false
         globalChoice = s.globalChoice ?? "direct"
         // миграция v1: один профиль -> srv-1. enabled=false (тюрьма): разрешение
@@ -211,7 +266,7 @@ final class Store {
             legacyName = obj["profileName"] as? String
             legacyText = obj["profileText"] as? String
         }
-        let s = State(apps: apps, servers: servers,
+        let s = State(apps: apps, servers: servers, lists: lists,
                       profileName: legacyName, profileText: legacyText,
                       autoConnect: autostartConnect, globalChoice: globalChoice)
         if let data = try? JSONEncoder().encode(s) {

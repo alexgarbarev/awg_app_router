@@ -114,6 +114,40 @@ public struct AppRouteState: Codable {
     }
 }
 
+/// Куда РЕАЛЬНО ходит список сейчас (фактический выбор селектора list-<i>).
+/// У списка нет lsof-соединений (нет своего процесса) — только desired/actual
+/// + carrying (actual не block и сервер live). actual == "" — ядро молчит
+/// (не опросилось), это «применяется», а не маршрут.
+public struct ListRouteState: Codable {
+    public let name: String
+    public let selector: String       // "list-0"
+    public let desired: String        // "srv-1" | "direct" | "block"
+    public let actual: String         // тоже или "" — ядро молчит
+    public let carrying: Bool
+
+    public init(name: String, selector: String, desired: String,
+                actual: String, carrying: Bool) {
+        self.name = name; self.selector = selector
+        self.desired = desired; self.actual = actual; self.carrying = carrying
+    }
+
+    /// «применяется»: желаемое ещё не долетело до ядра (или оно молчит)
+    public var pending: Bool { desired != actual }
+
+    enum CodingKeys: String, CodingKey {
+        case name, selector, desired, actual, carrying
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = (try? c.decode(String.self, forKey: .name)) ?? ""
+        selector = (try? c.decode(String.self, forKey: .selector)) ?? ""
+        desired = (try? c.decode(String.self, forKey: .desired)) ?? "block"
+        actual = (try? c.decode(String.self, forKey: .actual)) ?? ""
+        carrying = (try? c.decode(Bool.self, forKey: .carrying)) ?? false
+    }
+}
+
 /// Полный снимок состояния демона.
 public struct DaemonState: Codable {
     public let generation: Int        // растёт на каждый publish; GUI игнорирует старые
@@ -127,6 +161,8 @@ public struct DaemonState: Codable {
     public let lastError: String
     public let servers: [ServerState]
     public let appRoutes: [AppRouteState]
+    /// фактические маршруты списков (v17); старый демон — пусто
+    public let listRoutes: [ListRouteState]
     /// рубильник «подключать нужные серверы при старте демона» (Настройки)
     public let autostartConnect: Bool
     /// релизная версия демона (зашита в бинарь; публикует DaemonXPC.status).
@@ -140,12 +176,14 @@ public struct DaemonState: Codable {
     public init(generation: Int = 0, bootID: String = "", mode: TunnelMode = .running,
                 boxRunning: Bool = false, tunUp: Bool = false, sealed: Bool = false,
                 lastError: String = "", servers: [ServerState] = [],
-                appRoutes: [AppRouteState] = [], autostartConnect: Bool = false,
+                appRoutes: [AppRouteState] = [], listRoutes: [ListRouteState] = [],
+                autostartConnect: Bool = false,
                 daemonVersion: String = "", globalChoice: String = "direct",
                 globalActual: String = "") {
         self.generation = generation; self.bootID = bootID; self.mode = mode
         self.boxRunning = boxRunning; self.tunUp = tunUp; self.sealed = sealed
         self.lastError = lastError; self.servers = servers; self.appRoutes = appRoutes
+        self.listRoutes = listRoutes
         self.autostartConnect = autostartConnect; self.daemonVersion = daemonVersion
         self.globalChoice = globalChoice; self.globalActual = globalActual
     }
@@ -154,6 +192,7 @@ public struct DaemonState: Codable {
 
     enum CodingKeys: String, CodingKey {
         case generation, bootID, mode, boxRunning, tunUp, sealed, lastError, servers, appRoutes
+        case listRoutes
         case autostartConnect, daemonVersion, globalChoice, globalActual
     }
 
@@ -169,6 +208,7 @@ public struct DaemonState: Codable {
         lastError = (try? c.decode(String.self, forKey: .lastError)) ?? ""
         servers = (try? c.decode([ServerState].self, forKey: .servers)) ?? []
         appRoutes = (try? c.decode([AppRouteState].self, forKey: .appRoutes)) ?? []
+        listRoutes = (try? c.decode([ListRouteState].self, forKey: .listRoutes)) ?? []
         autostartConnect = (try? c.decode(Bool.self, forKey: .autostartConnect)) ?? false
         daemonVersion = (try? c.decode(String.self, forKey: .daemonVersion)) ?? ""
         globalChoice = (try? c.decode(String.self, forKey: .globalChoice)) ?? "direct"
@@ -179,6 +219,7 @@ public struct DaemonState: Codable {
     public var fingerprint: String {
         servers.map { "\($0.id):\($0.phase.rawValue)" }.joined(separator: ",")
             + "|" + appRoutes.map { "\($0.selector)>\($0.actual)/d\($0.directConns)t\($0.tunConns)" }.joined(separator: ",")
+            + "|" + listRoutes.map { "\($0.selector)>\($0.actual)" }.joined(separator: ",")
             + "|\(mode.rawValue)|tun=\(tunUp)|sealed=\(sealed)|err=\(lastError)"
             + "|glob=\(globalChoice)>\(globalActual)"
     }

@@ -18,6 +18,8 @@ public enum Paths {
     public static let pfReset = "/etc/awgapprouter/pf-reset.rules"
     public static let enabledFlag = "/etc/awgapprouter/enabled"
     public static let appsJSON = "/etc/awgapprouter/apps.json"
+    /// списки-сущности (шаг v17): [AddressRule]
+    public static let listsJSON = "/etc/awgapprouter/lists.json"
     public static let serversJSON = "/etc/awgapprouter/servers.json"
     public static let profileConf = "/etc/awgapprouter/profile.conf"
     public static let modeFile = "/etc/awgapprouter/mode"

@@ -6,12 +6,17 @@ public enum TunnelMode: String, Codable {
 }
 
 /// Версия контракта/демона.
+/// v17: списки-сущности: sync(+listsJSON), снимок listRoutes. Оба селектора
+///      sync живут в протоколе: v16 GUI → новый демон через шим (списки
+///      сохраняются); новый GUI → старый демон не шлёт sync вовсе, пока по
+///      снимку видит демон ниже minDaemonVersion (гейт blocksV17Sync) —
+///      иначе unrecognized selector роняет процесс демона (ревью L-1).
 /// v16: глобальный туннель — setGlobalTunnel(choice) + поля globalChoice/
 ///      globalActual в снимке (GUI стареет: minDaemonVersion).
 /// v15: handshake(ctl.key) + гейт методов (MAJ-1: доступ только авторизованного GUI);
 ///      sync(running→off) требует off-ack токен.
 /// v14: снимок + autostartConnect, метод setAutoConnect (Настройки).
-public let appRouterProtocolVersion = "16"
+public let appRouterProtocolVersion = "17"
 
 /// Пуш-канал демон → GUI. Клиент экспортирует этот интерфейс при подключении;
 /// демон дергает stateChanged при каждом изменении снимка (generation растёт).
@@ -35,7 +40,16 @@ public let appRouterProtocolVersion = "16"
     /// handshake все остальные методы, кроме version, — deny (MAJ-1).
     func handshake(_ token: String, reply: @escaping (Bool, String) -> Void)
     /// Полная синхронизация состояния и применение.
-    /// serversJSON: [ServerSpec], appsJSON: [AppRule], mode: "running"|"off".
+    /// serversJSON: [ServerSpec], appsJSON: [AppRule], listsJSON: [AddressRule]
+    /// (v17), mode: "running"|"off".
+    func sync(_ serversJSON: String, appsJSON: String, listsJSON: String, mode: String,
+              reply: @escaping (Bool, String) -> Void)
+    /// v16-шим: трёхаргументный sync старого GUI. Селектор обязан совпадать
+    /// с v16 («sync:appsJSON:mode:reply:», сверено компилятором) — NSXPC
+    /// сверяет входящий selector с exported-интерфейсом, и без этого метода
+    /// v16 GUI глушит новый демон (ревью lists L-1). Демон при таком sync
+    /// списки НЕ трогает: старый GUI про них не знает, стирать их «пустым»
+    /// sync — вандализм.
     func sync(_ serversJSON: String, appsJSON: String, mode: String,
               reply: @escaping (Bool, String) -> Void)
     /// Подключить/отключить один сервер (id) — применяется на лету.
