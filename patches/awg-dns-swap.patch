@@ -11,7 +11,7 @@
 # При апгрейде пина: git -C vendor/amnezia-box apply --check ../../patches/awg-dns-swap.patch
 # — конфликты значит апстрим изменил clashapi/dns.go|server.go — см. скилл core-upgrade.
 diff --git a/experimental/clashapi/dns.go b/experimental/clashapi/dns.go
-index 4f850f8..9fad3e7 100644
+index 4f850f8..c517e4c 100644
 --- a/experimental/clashapi/dns.go
 +++ b/experimental/clashapi/dns.go
 @@ -2,20 +2,25 @@ package clashapi
@@ -41,7 +41,7 @@ index 4f850f8..9fad3e7 100644
  	return r
  }
  
-@@ -80,3 +85,86 @@ func queryDNS(router adapter.DNSRouter) func(w http.ResponseWriter, r *http.Requ
+@@ -80,3 +85,89 @@ func queryDNS(router adapter.DNSRouter) func(w http.ResponseWriter, r *http.Requ
  		render.JSON(w, r, responseData)
  	}
  }
@@ -52,8 +52,11 @@ index 4f850f8..9fad3e7 100644
 +// нужен); fakeip не трогаем; после успеха обязателен ClearCache — кэш без
 +// independent_cache ключуется только вопросом и иначе отдаст старый ответ.
 +// Create() стартап-путём: новый транспорт стартует ДО замены старого, при
-+// ошибке старый не тронут (атомарность). Детour/outbound резолвится по
-+// rootCtx (service-провайдеры), а не по http-контексту.
++// ошибке создания/старта старый не тронут. Если упадёт сам close старого
++// (для udp/https на практике не бывало) — тег останется на закрытом
++// старом: лечится повторным свапом (Create идемпотентен по тегу).
++// Detour/outbound резолвится по rootCtx (service-провайдеры), а не по
++// http-контексту.
 +type swapDNSServerSchema struct {
 +	Tag  string `json:"tag"`
 +	Type string `json:"type"`

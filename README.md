@@ -150,8 +150,9 @@ with_clash_api,with_dhcp,with_wireguard`.
 | [amneziawg-go](https://github.com/amnezia-vpn/amneziawg-go) | `08fe3d33bbb116be09a6183d02609311b8b0c9e8` | — |
 
 `fetch-vendor.sh && build-core.sh` на чистой машине собирает бинарь, байт-в-байт
-совпадающий с раздаваемым в релизах — это и «complete corresponding source»
-для GPL-3.0 (см. THIRD-PARTY-NOTICES.txt).
+совпадающий с раздаваемым в релизах (при том же Go-тулчейне — пин указан в
+build-core.sh, несовпадение он печатает предупреждением) — это и «complete
+corresponding source» для GPL-3.0 (см. THIRD-PARTY-NOTICES.txt).
 
 ## Безопасность и секреты
 

@@ -23,6 +23,13 @@ for PATCH in ../../patches/amnezia-box-tun-dns.patch ../../patches/awg-dns-swap.
         exit 1
     fi
 done
+# F-8 (ревью): побайтовая воспроизводимость (обещание README + GPL CSS)
+# держится только на том же Go: GOTOOLCHAIN=local запрещает авто-скачивание,
+# но версию не сверяет. Пин тут — предупреждение, не блок (собирать другим Go
+# можно, просто sha не совпадёт с релизным).
+GO_PIN=go1.27.4
+go version | grep -q "$GO_PIN " || \
+    echo "ПРЕДУПРЕЖДЕНИЕ: Go не $GO_PIN — побайтовая сходимость с релизным бинарём не гарантирована" >&2
 GOTOOLCHAIN=local GOWORK=off go build \
   -tags "with_gvisor,with_awg,with_quic,with_utls,with_clash_api,with_dhcp,with_wireguard" \
   -o ../../bin/awgapprouter-box ./cmd/sing-box

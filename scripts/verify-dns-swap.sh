@@ -9,8 +9,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 API_PORT="${API_PORT:-39781}"          # не конфликтует с боевым 39080
-DNS_A_PORT="${DNS_A_PORT:-53541}"      # резолвер А: 10.53.0.1
-DNS_B_PORT="${DNS_B_PORT:-53542}"      # резолвер Б: 10.53.0.2
+# F-6 (ревью): порты ниже net.inet.ip.portrange.first (49152) — вне ephemeral-
+# пула ядра, иначе рандомный сокет может украсть порт и харнес упадёт флэйком.
+DNS_A_PORT="${DNS_A_PORT:-45354}"      # резолвер А: 10.53.0.1
+DNS_B_PORT="${DNS_B_PORT:-45355}"      # резолвер Б: 10.53.0.2
 IP_A=10.53.0.1
 IP_B=10.53.0.2
 API="http://127.0.0.1:${API_PORT}"
@@ -24,6 +26,10 @@ cleanup() {
     for p in "${PIDS[@]}" ; do kill "$p" 2>/dev/null || true ; done
     rm -rf "$WORK"
 }
+# F-5 (ревью): при внешнем SIGTERM/INT голый trap EXIT не срабатывает —
+# остаются живой python/ядро и $WORK. Выход по сигналу → cleanup в EXIT-ловушке.
+trap 'exit 143' TERM
+trap 'exit 130' INT
 trap cleanup EXIT
 
 # --- фейковый UDP DNS: на A-запрос отдаёт фиксированный IP ---------------
@@ -101,9 +107,12 @@ query_is() {  # $1=name $2=ожидаемый-ip
 }
 
 # PUT /dns/swap <json> — печатает http-код, тело в $WORK/resp.json
+# F-4 (ревью): при curl-таймауте -w печатает «000» И exit!=0 цепляет echo 000 —
+# склеивался «000\n000», сравнение не срабатывало; head -n1 — страховка.
 swap() {
-    curl -sS -m 5 -o "$WORK/resp.json" -w '%{http_code}' \
-         -X PUT -H 'Content-Type: application/json' -d "$1" "$API/dns/swap" 2>/dev/null || echo 000
+    { curl -sS -m 5 -o "$WORK/resp.json" -w '%{http_code}' \
+        -X PUT -H 'Content-Type: application/json' -d "$1" "$API/dns/swap" 2>/dev/null \
+      || echo 000; } | head -n1
 }
 
 # ждём API
