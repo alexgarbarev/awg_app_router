@@ -24,10 +24,12 @@ FILES=(
   Sources/AWGAppRouterKit/Paths.swift
   Sources/AWGAppRouterKit/ConfigBuilder.swift
   Sources/AWGAppRouterKit/RestartGovernor.swift
-  Sources/AWGAppRouter/DaemonClient.swift
-  Sources/AWGAppRouter/Store.swift
-  Sources/AWGAppRouter/MainViewController.swift
-  Sources/AWGAppRouter/SettingsWindow.swift
+  Sources/AWGAppRouter/AppDelegate.swift
+  Sources/AWGAppRouterUI/DaemonClient.swift
+  Sources/AWGAppRouterUI/Store.swift
+  Sources/AWGAppRouterUI/MainViewController.swift
+  Sources/AWGAppRouterUI/SettingsWindow.swift
+  Sources/AWGAppRouterUI/DiagnosticsWindow.swift
   Sources/awgapprouterd/main.swift
   Sources/awgapprouterd/DaemonXPC.swift
   Sources/awgapprouterd/Supervisor.swift
@@ -83,7 +85,7 @@ chk_abs() { # chk_abs <что> <файл-в-снапшоте> <ERE-анти-па
   chk "GUI: порог minDaemonVersion"       Sources/AWGAppRouterUI/DaemonClient.swift 'daemonVersionOlderThan\('              1
   chk "release.sh: флаг --daemon"          scripts/release.sh                        '\-\-daemon'                            1
   # anti-patterns: плохое отсутствие обязательно (0 вхождений)
-  chk_abs "staging НЕ в общий /tmp"        Sources/AWGAppRouter/DaemonClient.swift '"/tmp/awgapprouter-install'
+  chk_abs "staging НЕ в общий /tmp"        Sources/AWGAppRouterUI/DaemonClient.swift '"/tmp/awgapprouter-install'
   chk "fetch-vendor: пины по SHA"          scripts/fetch-vendor.sh                 '_PIN=[0-9a-f]{40}'                     2
   chk "DaemonXPC: гейт authenticated"      Sources/awgapprouterd/DaemonXPC.swift   'guard authenticated'                   4
   chk "демон: post-checks"                 Resources/install-privileged.sh          'post-check|ПОСТ-ПРОВЕРКА'            1
