@@ -184,6 +184,23 @@ final class AddressRuleTests: XCTestCase {
         XCTAssertNil(r?["ip_cidr"], "выживший после фильтра пустой список ключа не даёт")
     }
 
+    /// embedded dotted-v4 внутри IPv6: Darwin IPv6Address принимает ведущие
+    /// нули октетов (::ffff:01.2.3.4), а netip ядра FATAL-ит (revью CIDR F-1,
+    /// эмпирика box run rc=1 на 11 вариантах) — фильтр обязан дропать
+    func testEmbeddedIPv4LeadingZerosDropped() {
+        for bad in ["::ffff:01.2.3.4/120", "::01.2.3.4/127", "64:ff9b::01.2.3.4/96",
+                    "1:2:3:4:5:6:07.8.9.10/64", "::ffff:1.02.3.4/120",
+                    "::ffff:00.1.2.3/120", "::ffff:01.2.3.4%en0/120"] {
+            XCTAssertFalse(AddressRule.validCIDR(bad), bad)
+        }
+        // контроль: то же без нулей живёт; зона проходит — AWG-форк срезает
+        // %... до парсинга (box check rc=0), чистый netip с Go 1.21 отвергает
+        for good in ["::ffff:1.2.3.4/120", "::1.2.3.4/127", "64:ff9b::1.2.3.4/96",
+                     "::ffff:1.2.3.4%en0/120", "::ffff:1.2.3.4%zz/120"] {
+            XCTAssertTrue(AddressRule.validCIDR(good), good)
+        }
+    }
+
     func testEmptyListEmitsNothing() throws {
         let b = ConfigBuilder(servers: try twoServers(), apps: [],
                               lists: [AddressRule(name: "пустой", serverID: "srv-1")],

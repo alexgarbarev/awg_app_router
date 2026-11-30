@@ -100,19 +100,39 @@ public struct AddressRule: Codable, Equatable, Identifiable {
         if IPv4Address(addr) != nil {
             // Network принимает сокращённые формы (10.0.0 -> 10.0.0.0), а Go
             // netip — нет (FATAL). Строго: 4 октета по 0...255 без лидирующих нулей.
-            let oct = addr.split(separator: ".")
-            guard oct.count == 4, oct.allSatisfy({ o in
-                guard let n = Int(o), (0...255).contains(n) else { return false }
-                return o.count == 1 || o.first != "0"
-            }) else { return false }
+            guard Self.strictIPv4Octets(addr) else { return false }
             return (0...32).contains(len)
         }
         if IPv6Address(addr) != nil {
-            // зоны (fe80::1%en0) проходит и Network, и netip — не трогаем:
-            // фильтр строго про то, что роняет ядро, а не про вкусовщину
+            // embedded dotted-v4 хвост: Darwin IPv6Address принимает ведущие
+            // нули октетов (::ffff:01.2.3.4), netip parseIPv4Fields — FATAL
+            // (revью CIDR F-1, живой box run). IPv6Address уже гарантировал,
+            // что точки стоят только в последнем компоненте.
+            let host = addr.split(separator: "%", maxSplits: 1).first.map(String.init) ?? addr
+            if host.contains(".") {
+                let tail = host.split(separator: ":").last.map(String.init) ?? host
+                guard Self.strictIPv4Octets(tail) else { return false }
+            }
+            // зоны: чистый netipReject'ит их с Go 1.21 (go.dev/issue/51899),
+            // но AWG-форк срезает %... до парсинга — паритет держим с ФОРКОМ
+            // (живой box check rc=0, go1.27.4; revью CIDR F-3). Если форк
+            // синхронизируют с ванильным sing-box — здесь же и дропать '%'.
             return (0...128).contains(len)
         }
         return false
+    }
+
+    /// ровно 4 ASCII-октета 0...255 без ведущих нулей — правило netip
+    /// parseIPv4Fields (banned leading zeros); Int() в Swift принимает
+    /// «08»/«٠٩» — проверяем посимвольно (revью ④ F-1 + revью CIDR F-1)
+    private static func strictIPv4Octets(_ s: String) -> Bool {
+        let oct = s.split(separator: ".")
+        guard oct.count == 4 else { return false }
+        return oct.allSatisfy { o in
+            guard o.allSatisfy({ $0.isASCII && $0.isNumber }),
+                  let n = Int(o), (0...255).contains(n) else { return false }
+            return o.count == 1 || o.first != "0"
+        }
     }
 
     public var normalizedCIDRs: [String] {
