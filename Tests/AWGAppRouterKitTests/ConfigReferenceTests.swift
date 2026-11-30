@@ -54,12 +54,23 @@ final class ConfigReferenceTests: XCTestCase {
             ("два-микс", [try endpoint(1, dns: "172.29.172.254", enabled: true),
                           try endpoint(2, dns: nil, enabled: false)]),
         ]
+        // шаг ④: списки — доменные/CIDR/direct/мёртвый-пин
+        let listSets: [(String, [AddressRule])] = [
+            ("без-списков", []),
+            ("домен-srv1", [AddressRule(name: "L", domains: ["*.a.com", "b.net"],
+                                        serverID: "srv-1")]),
+            ("cidr-direct", [AddressRule(name: "W", domains: [], cidrs: ["198.51.100.0/24"],
+                                         serverID: "direct")]),
+            ("мёртвый-пин", [AddressRule(name: "D", domains: ["c.io"], serverID: "srv-9")]),
+        ]
         for (sn, eps) in serverSets {
             for (an, apps) in appsSets {
-                for g in ["", "direct", "srv-1", "srv-2", "srv-9"] {
-                    builders.append(("\(sn)/\(an)/g=\(g)",
-                                     ConfigBuilder(servers: eps, apps: apps,
-                                                   gateway: "192.168.1.1", globalChoice: g)))
+                for (ln, lists) in listSets {
+                    for g in ["", "direct", "srv-1", "srv-2", "srv-9"] {
+                        builders.append(("\(sn)/\(an)/\(ln)/g=\(g)",
+                                         ConfigBuilder(servers: eps, apps: apps, lists: lists,
+                                                       gateway: "192.168.1.1", globalChoice: g)))
+                    }
                 }
             }
         }
