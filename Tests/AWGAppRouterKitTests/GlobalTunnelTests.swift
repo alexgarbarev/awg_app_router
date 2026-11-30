@@ -277,10 +277,9 @@ final class GlobalTunnelTests: XCTestCase {
     }
 
     func testGlobalDropdownFlipIsHotAfterRoles() throws {
-        // модель v2: direct↔туннель — hot (PUT селектора + свап role-final).
-        // ДО шага ⑥ демон форсит рестарт стражем appliedRoles (тест
-        // testRolesHashGuardsUntilSwapWired ниже) — здесь контрактуется
-        // структурный срез, а не фактическое поведение демона сегодня
+        // модель v2: direct↔туннель — hot-пара (свап role-final → PUT
+        // sel-global; hotApplyLocked в демоне). Здесь контрактуется
+        // структурный срез: хэш не должен дёргаться на смену desired
         let h1 = ConfigBuilder.structuralHash(of: try builder(["srv-1"]).buildJSON())
         let h2 = ConfigBuilder.structuralHash(
             of: try builder(["srv-1"], globalChoice: "srv-1").buildJSON())
@@ -303,8 +302,8 @@ final class GlobalTunnelTests: XCTestCase {
         let h2 = ConfigBuilder.structuralHash(
             of: try ConfigBuilder(servers: eps, apps: [appB], gateway: "192.168.1.1").buildJSON())
         XCTAssertEqual(h1, h2, "перетыкание приложения между серверами = hot")
-        // (шаг ③: dns-правила теперь ссылаются на role-app, и страж appliedRoles
-        // их видит — перетык до свапа снова рестарт; см. testRolesHashNowGuardsAppRoles)
+        // (шаг ⑥: тело role-app-0 при этом меняется — демон дотягивает его
+        // PUT /dns/swap перед PUT app-0, см. DNSRoleSwapPlanTests)
     }
 
     func testServerDNSSettingsChangeIsStructural() throws {
@@ -334,24 +333,24 @@ final class GlobalTunnelTests: XCTestCase {
                        ConfigBuilder.structuralHash(of: try same2.buildJSON()))
     }
 
-    // MARK: rolesHash — страж демона до шага ⑥ (PUT /dns/swap ещё не подключён)
+    // MARK: hot-DNS план (шаг ⑥: PUT /dns/swap вместо стража рестарта)
 
-    func testRolesHashGuardsUntilSwapWired() throws {
-        // flip меняет тело role-final → rolesHash различается: демон до
-        // проводки свапа отправит такой flip на рестарт (трафик и DNS не
-        // разъедутся); со свапом страж снимут и flip станет hot
+    func testRoleBodyFlipPlannedAsHotSwap() throws {
+        // flip меняет тело role-final → план hot (свап), а не рестарт;
+        // тот же desired повторно → unchanged (стабильность diff)
         let direct = ConfigBuilder.structuralHash(
             of: try builder(["srv-1"]).buildJSON())
         let tunnel = ConfigBuilder.structuralHash(
             of: try builder(["srv-1"], globalChoice: "srv-1").buildJSON())
         XCTAssertEqual(direct, tunnel, "structural-состав одинаковый")
-        let r1 = ConfigBuilder.rolesHash(of: try builder(["srv-1"]).buildJSON())
-        let r2 = ConfigBuilder.rolesHash(of: try builder(["srv-1"], globalChoice: "srv-1").buildJSON())
-        XCTAssertNotNil(r1)
-        XCTAssertNotEqual(r1, r2, "роли поменялись — страж должен это увидеть")
-        // стабильность: один и тот же desired → один и тот же hash
-        let r3 = ConfigBuilder.rolesHash(of: try builder(["srv-1"], globalChoice: "srv-1").buildJSON())
-        XCTAssertEqual(r2, r3)
+        let applied = try builder(["srv-1"]).buildJSON()
+        let fresh = try builder(["srv-1"], globalChoice: "srv-1").buildJSON()
+        guard case .hot(let toTunnel, _) = ConfigBuilder.roleSwapPlan(appliedJSON: applied,
+                                                                      newJSON: fresh)
+        else { return XCTFail("flip должен планиться свапом") }
+        XCTAssertTrue(toTunnel.contains { $0.tag == ConfigBuilder.dnsRoleFinal })
+        XCTAssertEqual(ConfigBuilder.roleSwapPlan(appliedJSON: fresh, newJSON: fresh),
+                       .unchanged, "тот же desired — свапать нечего")
     }
 
     func testDefaultGlobalChoiceKeepsLegacyBehaviorHashCompatible() throws {

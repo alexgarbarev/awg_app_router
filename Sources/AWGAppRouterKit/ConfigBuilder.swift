@@ -307,7 +307,7 @@ public struct ConfigBuilder {
         // роли списков (шаг ④): direct-роль = роутерский резолвер (roleBody
         // сам даёт gateway), серверная — резолвер сервера через его туннель.
         // CIDR-only спискам роли НЕ эмитим: dns-правила у них нет, висящий
-        // тег только шумит в rolesHash (ревью ④ F-5)
+        // тег только шумел бы в hot-DNS плане (roleSwapPlan) — свапать нечего
         for (i, list) in lists.enumerated()
         where !list.isEmpty && !list.normalizedDomains.isEmpty {
             dnsServers.append(roleBody(tag: Self.dnsRoleList(listIndex: i),
@@ -410,23 +410,6 @@ public struct ConfigBuilder {
         }
         obj.removeValue(forKey: "log")
         guard let d = try? JSONSerialization.data(withJSONObject: obj,
-                                                  options: [.sortedKeys]) else { return nil }
-        return String(data: d, encoding: .utf8)
-    }
-
-    /// Хэш hot-DNS тел (ролей role-*). Отличается от structuralHash тем, что
-    /// ТЕЛА ролей сюда входят: пока демон не умеет PUT /dns/swap (шаг 1.2.0-⑥),
-    /// смена роли = структурный путь (перезапуск пекает роли заново — реальность
-    /// не врёт). С проводкой свапа этот страж снимается, и переключение станет hot.
-    public static func rolesHash(of json: String) -> String? {
-        guard let data = json.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let servers = (obj["dns"] as? [String: Any])?["servers"] as? [[String: Any]]
-        else { return nil }
-        let roles = servers
-            .filter { (($0["tag"] as? String) ?? "").hasPrefix("role-") }
-            .sorted { (($0["tag"] as? String) ?? "") < (($1["tag"] as? String) ?? "") }
-        guard let d = try? JSONSerialization.data(withJSONObject: roles,
                                                   options: [.sortedKeys]) else { return nil }
         return String(data: d, encoding: .utf8)
     }

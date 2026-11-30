@@ -106,7 +106,8 @@ chk_abs() { # chk_abs <что> <файл-в-снапшоте> <ERE-анти-па
   chk "ядро: сборка применяет патч"         scripts/build-core.sh                  'git apply'                   2
   chk "конфиг: страж ссылок на теги (F-2)"  Tests/AWGAppRouterKitTests/ConfigReferenceTests.swift 'висячий'      5
   chk "конфиг: independent_cache включён"   Sources/AWGAppRouterKit/ConfigBuilder.swift '"independent_cache": true' 1
-  chk "демон: страж appliedRoles (до ⑥)"    Sources/awgapprouterd/Supervisor.swift  'appliedRoles'               3
+  chk "демон: hot-пара свап→селектор (⑥)"     Sources/awgapprouterd/Supervisor.swift  'roleSwapPlan'             1
+  chk "демон: PUT /dns/swap вызывается"       Sources/awgapprouterd/Supervisor.swift  '/dns/swap'                  1
 } > "$C"
 
 # N-5 (ревью): поведенческая проверка — python-блок сидов установщика должен

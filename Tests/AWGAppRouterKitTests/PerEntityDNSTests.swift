@@ -118,24 +118,26 @@ final class PerEntityDNSTests: XCTestCase {
         XCTAssertNotEqual(try hash(serverID: ""), two)
     }
 
-    /// С ③ dns-правила ССЫЛАЮТСЯ на role-app — значит их тела перестают быть
-    /// мёртвым грузом, и страж appliedRoles обязан их видеть: до свапа (⑥)
-    /// перетык приложения = рестарт (иначе трафик уедет, DNS останется).
-    func testRolesHashNowGuardsAppRoles() throws {
+    /// С ③ dns-правила ССЫЛАЮТСЯ на role-app — перетык приложения меняет тело
+    /// role-app-<i>, и hot-план (шаг ⑥) обязан это увидеть: свап роли доезжает
+    /// раньше PUT app-селектора, «трафик уехал, DNS остался» невозможно.
+    func testAppRepinPlansRoleAppSwap() throws {
         let eps = [
             ConfigBuilder.Endpoint(id: "srv-1", profile: try profile(1), enabled: true),
             ConfigBuilder.Endpoint(id: "srv-2", profile: try profile(2, host: "203.0.113.2"),
                                    enabled: true),
         ]
-        func roles(serverID: String) throws -> String? {
-            ConfigBuilder.rolesHash(of: try ConfigBuilder(
-                servers: eps,
-                apps: [AppRule(name: "Claude", path: "/A/Claude.app/Contents/MacOS/Claude",
-                               bundlePath: "/A/Claude.app", serverID: serverID)],
-                gateway: "192.168.1.1").buildJSON())
+        func json(serverID: String) throws -> String {
+            try ConfigBuilder(servers: eps,
+                              apps: [AppRule(name: "Claude", path: "/A/Claude.app/Contents/MacOS/Claude",
+                                             bundlePath: "/A/Claude.app", serverID: serverID)],
+                              gateway: "192.168.1.1").buildJSON()
         }
-        XCTAssertNotEqual(try roles(serverID: "srv-1"), try roles(serverID: "srv-2"),
-                          "role-app теперь в страже: перетык без свапа = рестарт")
+        guard case .hot(let toTunnel, _) = ConfigBuilder.roleSwapPlan(appliedJSON: try json(serverID: "srv-1"),
+                                                                      newJSON: try json(serverID: "srv-2"))
+        else { return XCTFail("перетык приложения должен планиться hot") }
+        XCTAssertTrue(toTunnel.contains { $0.tag == ConfigBuilder.dnsRoleApp(appIndex: 0) },
+                      "role-app в hot-плане: свап роли перед селектором")
     }
 
     /// Глобальный direct + пин в сервер → dns-правило приложения резолвит через

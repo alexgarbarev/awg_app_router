@@ -56,10 +56,17 @@ final class Supervisor {
 
     // применение
     private var appliedStruct = ""                    // структурный хеш рабочего конфига
-    /// TODO(1.2.0-⑥): страж до появления PUT /dns/swap — смена тел DNS-ролей
-    /// (flip direct↔туннель, перетык приложения) идёт структурным путём,
-    /// чтобы трафик и DNS не разъезжались. Со свапом — убрать, станет hot.
-    private var appliedRoles = ""                     // хеш тел role-* (hot-DNS)
+    /// Правда о ядре: ТЕЛА role-*, которые живое ядро реально несет. Перепекается
+    /// на рестарте, на hot-пути дотягивается УСПЕШНЫМИ свапами (F-6-review:
+    /// хранить «полный конфиг ядра» было бы ложью — default'ы селекторов
+    /// hot-путём не доезжают; nil = не знаем — планировщик честно отправит
+    /// на структурный рестарт, а не на недо-свап).
+    private var appliedRoles: [String: DNSRoleSwapOp]?
+    /// Несделанный свап (частичный отказ API): фоновым тикам селекторов ходить
+    /// нельзя — они не знают про план и перетыкнули бы трафик вперёд DNS
+    /// (F-1-review). Снимается полным успешным применением или рестартом.
+    private var swapsPending = false
+    private var hotRetryScheduled = false
     private let governor = RestartGovernor(coalesce: 2)   // коалесинг составов,
     // backoff bounce tun и watchdog «box мёртв» — все паузы в одном месте
     private var desired: [String: String] = [:]     // selector tag -> target
@@ -103,22 +110,40 @@ final class Supervisor {
         if autoConnectOn && mode != .off {
             autoConnectApply("boot")
         }
+        // подобрать осиротевшее ядро от прежнего демона (единственный pgrep
+        // в горячем пути; bounded внутри) — ДО regenerateConfig: сирота крутит
+        // конфиг, загруженный при своём старте, и врать про его роли нельзя
+        // (F-4-review): доверяем срез на диске только если он байт-в-байт
+        // совпадает со свежесгенерённым, иначе первое применение — рестарт
+        trackedBoxPid = Self.pgrepBox().last.map(Int.init) ?? 0
+        let orphanDiskConfig = trackedBoxPid != 0
+            ? (try? String(contentsOfFile: Paths.configJSON, encoding: .utf8)) : nil
         do {
             let json = try regenerateConfig()
             appliedStruct = ConfigBuilder.structuralHash(of: json) ?? ""
-            appliedRoles = ConfigBuilder.rolesHash(of: json) ?? ""
+            appliedRoles = ConfigBuilder.roleBodies(of: json)
+            if trackedBoxPid != 0, orphanDiskConfig != json {
+                NSLog("awgapprouterd: boot: сирота pid %@ с чужим конфигом в памяти —"
+                      + " первое применение будет рестартом", "\(trackedBoxPid)")
+                appliedStruct = ""
+                appliedRoles = nil
+            }
         } catch {
             lastError = "конфиг: \((error as NSError).localizedDescription)"
         }
         expectedAddr = Self.tunAddressFromConfig()
         emergencyRules = try? String(contentsOfFile: Paths.pfEmergency, encoding: .utf8)
-        // подобрать осиротевшее ядро от прежнего демона (единственный pgrep
-        // в горячем пути; bounded внутри)
-        trackedBoxPid = Self.pgrepBox().last.map(Int.init) ?? 0
         if mode != .off {
             NSLog("awgapprouterd: boot, режим %@ — старт ядра", mode.rawValue)
             startBoxIfDead()
-            scheduleSelections(attempt: 0)
+            if appliedRoles == nil, trackedBoxPid != 0 {
+                // сирота с чужими ролями в памяти: гонять селекторы по нему
+                // нельзя (окно «трафик там, DNS старый», F-1 по boot-размеру) —
+                // немедленно доводим честным структурным применением
+                _ = applyQ.sync { applyIntentLocked("boot: сирота со старым конфигом") }
+            } else {
+                scheduleSelections(attempt: 0)
+            }
         } else if runningBoxPid() != 0 {
             // NEW-C (ревью раунда 4): «Выключить» пережил bootout — осиротевшее
             // ядро крутит tun вопреки явному выключению. Убить.
@@ -242,9 +267,8 @@ final class Supervisor {
 
     /// «Остальной трафик» (глобальный туннель): "direct" | id сервера.
     /// Сервер↔сервер — hot (default селектора sel-global). direct↔туннель с
-    /// DNS v2 (шаг ②) структурно hot (пул/роли статичны), но пока демон не
-    /// делает PUT /dns/swap, flip ловит страж appliedRoles = рестарт ядра
-    /// (роли пекутся по desired). Побег из «молчит WAN» намеренно дёшев:
+    /// DNS v2 — тоже hot-пара (шаг ⑥): PUT /dns/swap роли-final + PUT
+    /// sel-global, без рестарта ядра. Побег из «молчит WAN» намеренно дёшев:
     /// этот путь не проходит через bounce-backoff (тот гейтит только
     /// watchdog-рестарты), задержка — окно коалесинга ≤2 с.
     /// В тюрьме (mode=.off) выбор всё равно запоминается: ядро молчит, но
@@ -427,24 +451,9 @@ final class Supervisor {
         }
         let running = runningBoxPid() != 0
         let booting = running && Date().timeIntervalSince(lastStart) < 8
-        if newStruct == appliedStruct, (ConfigBuilder.rolesHash(of: json) ?? "") == appliedRoles,
-           running, tunUp() || booting {
-            applySelectionsLocked()   // тумбла: перетыкаем selector'ы, ядро не трогаем
-            // NEW-D(a) (раунд 5): мёртвый GET (боевой зомби со старым секретом) —
-            // attempted==0 и счётчики молчат; без этой строки hot-select рапортовал
-            // «туннель поднимается» при 100% 401. В booting-API может биндиться
-            // медленно — там ложная паника не нужна.
-            if !clashOK, !booting {
-                // zombie-ядро со старым секретом: PUT selector'а не исполнился —
-                // рапортовать ok нельзя (F-1, ревью 30.11)
-                lastError = "ядро не отвечает на управляющий API"
-                publishNow()
-                return .fail("ядро не отвечает на управляющий API — изменения могли не примениться")
-            }
-            NSLog("awgapprouterd: hot-select (\(reason))")
-            publishNow()
-            let n = loadServers().filter(\.enabled).count
-            return .ok(n > 0 ? "туннель(и) поднимаются" : "тюрьма активна (защита включена)")
+        if newStruct == appliedStruct, running, tunUp() || booting,
+           let hot = hotApplyLocked(json: json, reason: reason, booting: booting) {
+            return hot
         }
         // серия структурных команд за короткое окно = ОДИН рестарт: свежая
         // заявка переносится на конец окна (конфиг перегенерится и соберёт
@@ -458,7 +467,8 @@ final class Supervisor {
             return .ok("изменения применятся через мгновение")
         }
         appliedStruct = newStruct
-        appliedRoles = ConfigBuilder.rolesHash(of: json) ?? ""
+        appliedRoles = ConfigBuilder.roleBodies(of: json)
+        swapsPending = false   // рестарт пёк роли по desired — срез свежий, gate не нужен
         governor.structuralRestarted(at: nowD)
         // снять блок из ЯДРА, а не только флаг: флаг в памяти мог быть уже
         // сброшен, а правила pf — остаться (иначе WAN заблокирован навсегда)
@@ -474,6 +484,129 @@ final class Supervisor {
         NSLog("awgapprouterd: применено (\(reason)): серверов вкл \(n)/\(loadServers().count)")
         publishNow()
         return .ok(n > 0 ? "туннель(и) поднимаются" : "тюрьма активна (защита включена)")
+    }
+
+    /// Hot-путь шага ⑥ («всё hot») с НАПРАВЛЕННЫМ порядком (ревью ⑥ F-1/F-2/F-3):
+    /// 1) свапы ролей В ТУННЕЛЬ/БЛОК — до PUT селекторов (инвариант «DNS не
+    ///    отстаёт от трафика»; обе половины окна — туннельные резолверы или
+    ///    чёрная дыра, течь нечем);
+    /// 2) PUT селекторов;
+    /// 3) свапы ролей К ПРОВАЙДЕРУ (direct-тела) — ПОСЛЕ селекторов: иначе при
+    ///    отказе API залегало бы «трафик в туннеле, DNS у провайдера».
+    /// Частичный провал: appliedRoles := nil (следующий план честно уходит на
+    /// структурный рестарт — единственным источником правды о ролях),
+    /// swapsPending := true (фоновые тики селекторов gate'ятся: они не знают
+    /// про план и перетыкнули бы трафик вперёд DNS — F-1). nil = hot невозможен
+    /// (набор ролей разошёлся / applied nil / API мёртв) — структурный путь.
+    private func hotApplyLocked(json: String, reason: String, booting: Bool) -> ApplyResult? {
+        // своя же заявка имеет право довести свапы: флаг previous-провала
+        // чистим на входе, провалимся — взведём заново на fail-ветках
+        swapsPending = false
+        let plan = ConfigBuilder.roleSwapPlan(applied: appliedRoles, newJSON: json)
+        var toTunnel: [DNSRoleSwapOp] = []
+        var toProvider: [DNSRoleSwapOp] = []
+        switch plan {
+        case .hot(let a, let b): toTunnel = a; toProvider = b
+        case .requiresRestart: return nil
+        case .unchanged: break
+        }
+        if !toTunnel.isEmpty || !toProvider.isEmpty {
+            refreshClashCache(force: true)
+            guard clashOK else {
+                if booting {
+                    // ядро только стартовало, API ещё биндится: убивать его
+                    // структурным путём — бессмысленный churn (F-7). Отложенный
+                    // повтор всей пары; до него gate держит фоновые селекторы.
+                    swapsPending = true
+                    scheduleHotRetryLocked(reason)
+                    publishNow()
+                    return .ok("ядро стартует — переключение применётся автоматически")
+                }
+                return nil   // свап доставить нечем — печатай рестартом
+            }
+            let failed = performSwapsLocked(toTunnel)
+            if !failed.isEmpty {
+                // Селекторы не тронуты: трафик весь ещё на старых маршрутах,
+                // уехавшие роли — туннельные/блоковые (окно приватнее старых
+                // состояний). Но срез applied теперь врёт — гасим в nil.
+                appliedRoles = nil
+                swapsPending = true
+                lastError = "ядро не приняло свап DNS-ролей (\(failed.count) из \(toTunnel.count)):"
+                    + " \(failed.joined(separator: ", ")) — маршруты не переключены,"
+                    + " следующее применение выполнится рестартом"
+                NSLog("awgapprouterd: !! hot-DNS свап отвергнут (%@): %@", reason, lastError)
+                publishNow()
+                return .fail(lastError)
+            }
+            if !toTunnel.isEmpty, var s = appliedRoles {
+                for op in toTunnel { s[op.tag] = op }
+                appliedRoles = s
+            }
+        }
+        applySelectionsLocked()   // тумбла: перетыкаем selector'ы, ядро не трогаем
+        // NEW-D(a) (раунд 5): мёртвый GET (боевой зомби со старым секретом) —
+        // attempted==0 и счётчики молчат; без этой строки hot-select рапортовал
+        // «туннель поднимается» при 100% 401. В booting-API может биндиться
+        // медленно — там ложная паника не нужна.
+        if !clashOK, !booting {
+            // zombie-ядро со старым секретом: PUT selector'а не исполнился —
+            // рапортовать ok нельзя (F-1, ревью 30.11). Роль-срез при этом
+            // честный (stage-A уже влит), pending не нужен: недо-свапнутых
+            // provider-ролей direction-safe — DNS ещё в туннеле.
+            lastError = "ядро не отвечает на управляющий API"
+            publishNow()
+            return .fail("ядро не отвечает на управляющий API — изменения могли не примениться")
+        }
+        if !toProvider.isEmpty {
+            let failed = performSwapsLocked(toProvider)
+            if !failed.isEmpty {
+                // Селекторы уже перетыкнуты: traffic на цели (direct), DNS этих
+                // маршрутов ещё в туннеле — приватнее запрошенного, не leak.
+                appliedRoles = nil
+                swapsPending = true
+                lastError = "не все DNS-роли доехали до Direct: \(failed.joined(separator: ", "))"
+                    + " — трафик уже direct, их DNS ещё в туннеле,"
+                    + " следующее применение выполнится рестартом"
+                NSLog("awgapprouterd: !! hot-DNS provider-свап отвергнут (%@): %@",
+                      reason, lastError)
+                publishNow()
+                return .fail(lastError)
+            }
+            if var s = appliedRoles {
+                for op in toProvider { s[op.tag] = op }
+                appliedRoles = s
+            }
+        }
+        swapsPending = false
+        let swapped = toTunnel.count + toProvider.count
+        NSLog("awgapprouterd: hot-select (\(reason))"
+              + (swapped == 0 ? "" : " + свалено ролей \(swapped)"))
+        publishNow()
+        let n = loadServers().filter(\.enabled).count
+        return .ok(n > 0 ? "туннель(и) поднимаются" : "тюрьма активна (защита включена)")
+    }
+
+    /// PUT /dns/swap по списку; возвращает теги, которые ядро НЕ приняло.
+    /// Идемпотентность 204-пройденных — контракт verify-dns-swap.sh (S2/S9),
+    /// поэтому повторный план безопасно пересвапывает всё.
+    private func performSwapsLocked(_ ops: [DNSRoleSwapOp]) -> [String] {
+        var failed: [String] = []
+        for op in ops where clashRequest("PUT", "/dns/swap", op.payloadJSON) == nil {
+            failed.append(op.tag)
+        }
+        return failed
+    }
+
+    /// Очередная заявка поверх booting-ядра (F-7): одна отложенная попытка
+    /// полного hot-применения, не наслаиваясь.
+    private func scheduleHotRetryLocked(_ reason: String) {
+        guard !hotRetryScheduled else { return }
+        hotRetryScheduled = true
+        applyQ.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+            guard let self else { return }
+            self.hotRetryScheduled = false
+            _ = self.applyIntentLocked("\(reason) (после старта ядра)")
+        }
     }
 
     /// desired = жёлтая дорожка того, что должно быть: app-<i> → srv или block.
@@ -501,6 +634,10 @@ final class Supervisor {
     /// Если селектор ушёл block→туннель — плюс flush pf-состояний: сокеты,
     /// жившие до включения туннеля, Clash не видит (они вне tun), их рвёт только pf.
     private func applySelectionsLocked() {
+        // F-1-review: пока свап не доделан, селекторы не трогаем — фоновый тик
+        // не знает про план и перетыкнул бы трафик вперёд его DNS. applyIntent
+        // (декларативная заявка) перепланирует свапы и доведёт до конца.
+        guard !swapsPending else { return }
         refreshClashCache(force: true)
         guard clashOK else { return }
         // NEW-F (регресс, раунд 5): как только API ожил — снимаем свои
@@ -1120,8 +1257,16 @@ final class Supervisor {
         }
         clashOK = true
         for (tag, v) in proxies {
+            // srv-* (живость urltest), app-*/list-* (маршрут сущности),
+            // sel-ai/sel-global (страховка/остальной трафик). Раньше list-*
+            // и sel-global сюда не попадали — их actual в снимке был вечно
+            // "", GUI рисовал «ждём туннель…», а applySelectionsLocked
+            // перетыкал их PUT'ом на каждый проход (clashNow не совпадал
+            // никогда)
             guard tag.hasPrefix("srv-") || tag.hasPrefix("app-")
-                    || tag == ConfigBuilder.aiSelector else { continue }
+                    || tag.hasPrefix("list-")
+                    || tag == ConfigBuilder.aiSelector
+                    || tag == ConfigBuilder.globalSelector else { continue }
             // urltest/selector: now непустой = избрал участника (жив / выбран)
             if let d = v as? [String: Any], let now = d["now"] as? String {
                 clashNow[tag] = now

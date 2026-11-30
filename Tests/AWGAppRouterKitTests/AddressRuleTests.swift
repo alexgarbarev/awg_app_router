@@ -303,9 +303,12 @@ final class AddressRuleTests: XCTestCase {
         XCTAssertEqual(ConfigBuilder.structuralHash(of: try one.buildJSON()),
                        ConfigBuilder.structuralHash(of: try other.buildJSON()),
                        "смена сервера списка = hot (default селектора + тело роли)")
-        XCTAssertNotEqual(ConfigBuilder.rolesHash(of: try one.buildJSON()),
-                          ConfigBuilder.rolesHash(of: try other.buildJSON()),
-                          "role-list в страже: до ⑥ такой hot идёт рестартом")
+        guard case .hot(let toTunnel, let toProvider) = ConfigBuilder.roleSwapPlan(
+            appliedJSON: try one.buildJSON(), newJSON: try other.buildJSON())
+        else { return XCTFail("role-list должен попадать в hot-план свапов") }
+        XCTAssertTrue((toTunnel + toProvider).contains {
+            $0.tag == ConfigBuilder.dnsRoleList(listIndex: 0) },
+                      "смена сервера списка свалит роль role-list-0")
         let none = ConfigBuilder(servers: eps, apps: [], lists: [], gateway: "192.168.1.1")
         XCTAssertNotEqual(ConfigBuilder.structuralHash(of: try one.buildJSON()),
                           ConfigBuilder.structuralHash(of: try none.buildJSON()),
