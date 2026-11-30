@@ -1,0 +1,73 @@
+# Наш патч к amnezia-box (applies на пин из scripts/fetch-vendor.sh, git apply -p1).
+# Опция "dns" у awg-outbound: конфиг от нас содержит e["dns"] (ConfigBuilder),
+# но апстрем игнорирует это поле — gVisor-netstack TUN создавался с пустым
+# списком DNS-серверов. Патч пробрасывает dns в netstack.CreateNetTUN.
+# (c) 2026 Aleksey Garbarev — public domain / WTFPL; для GPL-совместимости
+# распространяется вместе с бинарём как часть complete corresponding source.
+# При апгрейде пина: `git -C vendor/amnezia-box apply --check ../../patches/amnezia-box-tun-dns.patch`
+# — конфликты значит апстрим изменил эти места (или добавил своё dns) — см. скилл core-upgrade.
+diff --git a/option/awg.go b/option/awg.go
+index 137beab..712b163 100644
+--- a/option/awg.go
++++ b/option/awg.go
+@@ -10,6 +10,7 @@ type AwgEndpointOptions struct {
+ 	UseIntegratedTun bool                             `json:"useIntegratedTun"`
+ 	PrivateKey       string                           `json:"private_key"`
+ 	Address          badoption.Listable[netip.Prefix] `json:"address"`
++	DNS              badoption.Listable[netip.Addr]   `json:"dns,omitempty"`
+ 	MTU              uint32                           `json:"mtu,omitempty"`
+ 	ListenPort       uint16                           `json:"listen_port,omitempty"`
+ 	Jc               int                              `json:"jc,omitempty"`
+diff --git a/protocol/awg/endpoint.go b/protocol/awg/endpoint.go
+index fac45d2..6e5954d 100644
+--- a/protocol/awg/endpoint.go
++++ b/protocol/awg/endpoint.go
+@@ -82,6 +82,7 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
+ 	dev, err := awg.NewDevice(ctx, logger, dial, ipc, awg.DeviceOpts{
+ 		UseIntegratedTun: options.UseIntegratedTun,
+ 		Address:          options.Address,
++		DNS:              options.DNS,
+ 		AllowedIps:       allowedIps.Prefixes(),
+ 		ExcludedIps:      excludedIps.Prefixes(),
+ 		MTU:              options.MTU,
+diff --git a/transport/awg/device.go b/transport/awg/device.go
+index 68f72ab..ebe048f 100644
+--- a/transport/awg/device.go
++++ b/transport/awg/device.go
+@@ -22,6 +22,7 @@ import (
+ type DeviceOpts struct {
+ 	UseIntegratedTun bool
+ 	Address          []netip.Prefix
++	DNS              []netip.Addr
+ 	AllowedIps       []netip.Prefix
+ 	ExcludedIps      []netip.Prefix
+ 	MTU              uint32
+@@ -50,7 +51,7 @@ func NewDevice(ctx context.Context, logger logger.ContextLogger, dial network.Di
+ 			return nil, exceptions.Cause(err, "create tunnel")
+ 		}
+ 	} else {
+-		tun, err = newNetworkTun(opts.Address, opts.MTU)
++		tun, err = newNetworkTun(opts.Address, opts.DNS, opts.MTU)
+ 		if err != nil {
+ 			return nil, err
+ 		}
+diff --git a/transport/awg/tun_network.go b/transport/awg/tun_network.go
+index 307707c..a5ad523 100644
+--- a/transport/awg/tun_network.go
++++ b/transport/awg/tun_network.go
+@@ -15,13 +15,13 @@ type networkTun struct {
+ 	conn *netstack.Net
+ }
+ 
+-func newNetworkTun(address []netip.Prefix, mtu uint32) (tunAdapter, error) {
++func newNetworkTun(address []netip.Prefix, dnsAddrs []netip.Addr, mtu uint32) (tunAdapter, error) {
+ 	var localAddresses []netip.Addr
+ 	for _, prefix := range address {
+ 		localAddresses = append(localAddresses, prefix.Addr())
+ 	}
+ 
+-	tun, conn, err := netstack.CreateNetTUN(localAddresses, []netip.Addr{}, int(mtu))
++	tun, conn, err := netstack.CreateNetTUN(localAddresses, dnsAddrs, int(mtu))
+ 	if err != nil {
+ 		return nil, err
+ 	}

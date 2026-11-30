@@ -9,9 +9,14 @@ the core binary `awgapprouter-box`.
    A fork of sing-box used as the tunnel core (TUN + AmneziaWG + Clash API).
    The compiled core binary is a derivative work of amnezia-box and is
    therefore distributed under the terms of GNU GPL version 3.
-   Complete corresponding source: clone this repository and run
-   `scripts/fetch-vendor.sh && scripts/build-core.sh`, or clone
-   amnezia-box upstream at the commit recorded by fetch-vendor.
+   This product includes local modifications by us, kept in this repository
+   as `patches/amnezia-box-tun-dns.patch` (adds a `dns` option to the awg
+   outbound, passed through to the gVisor netstack TUN).
+   Complete corresponding source (upstream commit + our patch + build
+   commands): clone this repository and run
+   `scripts/fetch-vendor.sh && scripts/build-core.sh`; the pinned upstream
+   commit is recorded in fetch-vendor.sh and README ("Pinned"). The rebuild
+   is byte-for-byte reproducible for the core binary.
 
 2. sing-box — GPL-3.0
    https://github.com/SagerNet/sing-box

@@ -139,6 +139,20 @@ open "dist/AWG App Router.app"   # первый запуск попросит п
 Ядро собирается go-тегами sing-box: `with_gvisor,with_awg,with_quic,with_utls,
 with_clash_api,with_dhcp,with_wireguard`.
 
+## Pinned: чужой код в нашей сборке
+
+Апстримы фиксируются коммитом — пин обновляется только вместе со смоук-тестом
+ядра (ритуал: скилл `core-upgrade`):
+
+| Компонент | Пин | Наш патч |
+|---|---|---|
+| [amnezia-box](https://github.com/amnezia-vpn/amnezia-box) | `16724484cfa00d9b2c14d8280dc055564e2e12ba` | `patches/amnezia-box-tun-dns.patch` — опция `dns` в awg-outbound (апстрим игнорит поле; без патча TUN от gVisor остаётся без DNS-серверов). `build-core.sh` применяет его идемпотентно и падает, если он не ложится |
+| [amneziawg-go](https://github.com/amnezia-vpn/amneziawg-go) | `08fe3d33bbb116be09a6183d02609311b8b0c9e8` | — |
+
+`fetch-vendor.sh && build-core.sh` на чистой машине собирает бинарь, байт-в-байт
+совпадающий с раздаваемым в релизах — это и «complete corresponding source»
+для GPL-3.0 (см. THIRD-PARTY-NOTICES.txt).
+
 ## Безопасность и секреты
 
 - Приватные ключи живут в `/etc/awgapprouter/servers.json` (root:wheel 600)

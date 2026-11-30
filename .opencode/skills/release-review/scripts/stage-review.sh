@@ -36,7 +36,9 @@ FILES=(
   Sources/awgapprouterd/PFFirewall.swift
   scripts/release.sh
   scripts/build-app.sh
+  scripts/build-core.sh
   scripts/fetch-vendor.sh
+  patches/amnezia-box-tun-dns.patch
   CHANGELOG.md
 )
 # F-12 (ревью): ядро чек-листа + ВСЁ изменённое в диапазоне (структурная полнота)
@@ -92,6 +94,11 @@ chk_abs() { # chk_abs <что> <файл-в-снапшоте> <ERE-анти-па
   # v1.0.7 (баг в бою 28.11): bounce осиротевшего ядра со старым секретом —
   # обе точки (chain-selection + tick-watchdog) обязаны быть
   chk "апгрейд: bounce ядра-зомби (2 точки)" Sources/awgapprouterd/Supervisor.swift 'bounce: API ядра|bounce: ядро не признаёт секрет' 2
+  # GPL-воспроизводимость: наш патч к ядру обязан лежать в репо и применяться
+  # сборкой (иначе «complete corresponding source» — вранье, а чистая сборка
+  # даёт бинарь с тихо сломанным DNS в TUN)
+  chk "ядро: наш патч в репо"               patches/amnezia-box-tun-dns.patch      '^diff --git'                 4
+  chk "ядро: сборка применяет патч"         scripts/build-core.sh                  'git apply'                   2
 } > "$C"
 
 # N-5 (ревью): поведенческая проверка — python-блок сидов установщика должен
