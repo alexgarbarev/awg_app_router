@@ -14,6 +14,10 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
     // таблица серверов
     private let serversTable = NSTableView()
     private let serversStack = NSStackView()
+    // «остальной трафик» (sel-global): выбор + честная подсказка на вкладке «Серверы»
+    private let globalPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let globalHint = NSTextField(wrappingLabelWithString: "")
+    private var globalSig = ""   // перерисовка только при РЕАЛЬНОМ изменении
 
     private let primaryButton = NSButton(title: "Запустить", target: nil, action: nil)
     private let powerButton = NSButton(title: "⏻ Выключить полностью…", target: nil, action: nil)
@@ -170,6 +174,24 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
         srvBar.setContentCompressionResistancePriority(.required, for: .vertical)
         srvBar.setContentHuggingPriority(.required, for: .vertical)
         serversStack.addArrangedSubview(srvBar)
+        // ---- «Остальной трафик» (режим sel-global) ----
+        globalPopup.target = self
+        globalPopup.action = #selector(globalPicked(_:))
+        globalPopup.controlSize = .small
+        globalPopup.font = .systemFont(ofSize: 11)
+        globalPopup.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let gTitle = NSTextField(labelWithString: "Остальной трафик:")
+        gTitle.font = .systemFont(ofSize: 11)
+        let gRow = NSStackView(views: [gTitle, globalPopup, NSView()])
+        gRow.orientation = .horizontal
+        gRow.spacing = 6
+        globalHint.font = .systemFont(ofSize: 10)
+        globalHint.textColor = .secondaryLabelColor
+        globalHint.lineBreakMode = .byWordWrapping
+        gRow.setContentCompressionResistancePriority(.required, for: .vertical)
+        globalHint.setContentCompressionResistancePriority(.required, for: .vertical)
+        serversStack.addArrangedSubview(gRow)
+        serversStack.addArrangedSubview(globalHint)
         serversStack.addArrangedSubview(srvScroll)
 
         // ---- низ ----
@@ -449,8 +471,14 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
             }
             if mirrored { serversSig = "" }   // зеркало → точки серверов тоже перерисуем
         }
+        // зеркало глобального выбора: демон хозяин (отказ «сервера нет» / выбор
+        // из другого экземпляра GUI должны отражаться у нас, а не залипать)
+        if !syncing, s.globalChoice != store.globalChoice {
+            store.setGlobalChoice(s.globalChoice)
+        }
         if !editing { reloadServersIfNeeded() }
         if !editing { reloadAppsIfNeeded() }   // бейджи «Трафик» без этого залипали
+        refreshGlobalRow()
         updateControls()
         // трей показывает ровно то же, что в правом верхнем угла окна —
         // один источник текста на оба UI, никаких расхождений
@@ -593,11 +621,21 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
                 }
             } else {
                 primaryButton.title = store.servers.isEmpty ? "Добавь сервер" : "Подключить сервер"
-                statusLabel.stringValue = "🔒 защита · \(appsCount) приложений block · остальное direct · tun \(status?.tunUp == true ? "✓" : "…")"
+                let globalWord = (status?.globalChoice ?? "direct") != "direct" ? "остальное молчит" : "остальное direct"
+                statusLabel.stringValue = "🔒 защита · \(appsCount) приложений block · \(globalWord) · tun \(status?.tunUp == true ? "✓" : "…")"
             }
         case .off:
             primaryButton.title = "Включить защиту (запустить ядро)"
             statusLabel.stringValue = "⛔ ядро выключено — ЗАЩИТЫ НЕТ"
+        }
+        // глобальный режим в статусной строке: «молчит WAN» обязан быть виден
+        // без захода на вкладку «Серверы» (тюрьма — текст выше уже учитывает)
+        if let st = status, st.mode == .running, st.globalChoice != "direct" {
+            switch st.globalActual {
+            case "block": statusLabel.stringValue += " · ⚠ остальное молчит (сервер недоступен)"
+            case "":      statusLabel.stringValue += " · остальное: ждём туннель…"
+            default:      statusLabel.stringValue += " · остальное через туннель"
+            }
         }
         if let err = status?.lastError, !err.isEmpty, status?.mode != .running {
             statusLabel.stringValue = err
@@ -839,6 +877,89 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
               let id = sender.selectedItem?.identifier?.rawValue else { return }
         store.setAppServer(id, at: row)
         syncNow()
+    }
+
+    // MARK: - «остальной трафик» (глобальный режим)
+
+    /// заполнить дропдаун и подсказку из единого снимка: демон — хозяин выбора
+    /// (selectItem переставляем на фактический выбор демона, отказ откатывает UI)
+    private func refreshGlobalRow(force: Bool = false) {
+        let choice = status?.globalChoice ?? store.globalChoice
+        let actual = status?.globalActual ?? ""
+        let sig = "\(choice)|\(actual)|\(status?.mode.rawValue ?? "")|"
+            + store.servers.map { "\($0.id):\($0.name)" }.joined(separator: ",")
+        if !force, sig == globalSig { return }
+        globalSig = sig
+        globalPopup.removeAllItems()
+        func addGlobalItem(_ title: String, _ id: String) {
+            let it = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            it.identifier = NSUserInterfaceItemIdentifier(id)
+            globalPopup.menu?.addItem(it)
+        }
+        addGlobalItem("Напрямую (через роутер)", "direct")
+        for srv in store.servers { addGlobalItem("Через «\(srv.name)»", srv.id) }
+        if choice != "direct", !store.servers.contains(where: { $0.id == choice }) {
+            addGlobalItem("⚠ удалённый сервер — выберите другой", choice)
+        }
+        if let item = globalPopup.itemArray.first(where: { $0.identifier?.rawValue == choice }) {
+            globalPopup.select(item)
+        }
+        let (hint, color) = globalHintText(choice: choice, actual: actual)
+        globalHint.stringValue = hint
+        globalHint.textColor = color
+    }
+
+    /// честная расшифровка состояния: «молчит WAN» — самое опасное недоумение,
+    /// оно должно быть написано словами (решение хостки 30.11: либо туннель,
+    /// либо тишина; побег — «Напрямую», без пароля)
+    private func globalHintText(choice: String, actual: String) -> (String, NSColor) {
+        guard choice != "direct" else {
+            return ("напрямую через роутер — обычный режим: DNS роутера, "
+                    + "zapret/hydra работают", .secondaryLabelColor)
+        }
+        let name = store.servers.first(where: { $0.id == choice })?.name
+            ?? serverStatus(choice)?.name ?? "удалённый сервер"
+        if status?.mode == .off {
+            return ("ядро выключено — при включении защиты остальной трафик "
+                    + "пойдёт через «\(name)»", .secondaryLabelColor)
+        }
+        switch actual {
+        case "block":
+            return ("⚠ «\(name)» выключен или удалён — весь остальной трафик МОЛЧИТ "
+                    + "(не утекает наружу). Включите сервер или выберите «Напрямую»",
+                    .systemRed)
+        case "":
+            return ("туннель поднимается — до подключения остальной трафик стоит",
+                    .systemOrange)
+        default:
+            if let ph = serverStatus(choice)?.phase, ph != .up {
+                return ("через «\(name)», но сервер не отвечает — трафик молчит. "
+                        + "Побег: выберите «Напрямую»", .systemOrange)
+            }
+            return ("через «\(name)» · DNS — сервера, локальная сеть — напрямую",
+                    .secondaryLabelColor)
+        }
+    }
+
+    @objc private func globalPicked(_ sender: NSPopUpButton) {
+        guard let id = sender.selectedItem?.identifier?.rawValue else { return }
+        if id == (status?.globalChoice ?? store.globalChoice) { return }
+        // оптимистичное зеркало; при отказе демона снимок вернёт реальный выбор
+        store.setGlobalChoice(id)
+        flashStatus("остальной трафик: переключаю…")
+        DaemonClient.shared.setGlobalTunnel(id) { [weak self] ok, msg in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if ok {
+                    // ждём, пока демон применит выбор (direct↔туннель = морг ядра)
+                    self.startPoll(serverIDs: [], timeout: 15) { $0?.globalChoice == id }
+                } else {
+                    self.flashStatus(msg)
+                }
+                self.globalSig = ""
+                self.refreshGlobalRow(force: true)
+            }
+        }
     }
 
     // MARK: - серверы

@@ -192,6 +192,24 @@ final class DaemonClient {
         } completion: { ok, msg in completion(ok, msg) }
     }
 
+    /// «Остальной трафик»: "direct" | id сервера. Хранится демоном; сервер↔сервер
+    /// — hot, direct↔туннель — морг ядра (DNS-секция). Старый демон (v15) метод
+    /// не знает — guardXPC отвалится по дедлайну с подсказкой «Обновить демон».
+    func setGlobalTunnel(_ choice: String, completion: @escaping (Bool, String) -> Void) {
+        guard daemonInstalled() else {
+            completion(false, "Демон не установлен")
+            return
+        }
+        guardXPC(fallback: (false, "демон не отвечает или устарел — «⟳ Обновить демон»")) { settle in
+            let proxy = self.connect().remoteObjectProxyWithErrorHandler { [weak self] error in
+                self?.dropConnection()
+                settle((false, "Демон недоступен: \(error.localizedDescription)"))
+            } as? AWGAppRouterDaemon
+            proxy?.setGlobalTunnel(choice) { ok, msg in settle((ok, msg)) }
+                ?? settle((false, "демон недоступен"))
+        } completion: { ok, msg in completion(ok, msg) }
+    }
+
     /// Полное выключение ядра: сначала одноразовый admin-токен через osascript,
     /// потом команда демону. Диалог с паролем показывает система, не мы.
     func powerOff(completion: @escaping (Bool, String) -> Void) {

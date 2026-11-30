@@ -71,6 +71,10 @@ final class Supervisor {
     var onPublish: ((DaemonState) -> Void)?
     /// «подключать нужные серверы при старте» (Настройки) — файл-флаг на диске
     private(set) var autoConnectOn = false
+    /// «остальной трафик»: "direct" | id сервера (файл Paths.globalChoice).
+    /// Хозяин — демон: выбор переживает переустановку GUI. Удалённый сервер
+    /// сохраняется как выбор (sel-global → block, «молчит WAN»).
+    private(set) var globalChoice = "direct"
 
     // MARK: - запуск демона (launchd RunAtLoad)
 
@@ -85,6 +89,9 @@ final class Supervisor {
         mode = readModeFile() ?? .running
         writeMode(mode)
         autoConnectOn = FileManager.default.fileExists(atPath: Paths.autoConnect)
+        let gChoice = ((try? String(contentsOfFile: Paths.globalChoice, encoding: .utf8)) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !gChoice.isEmpty { globalChoice = gChoice }
         if autoConnectOn && mode != .off {
             autoConnectApply("boot")
         }
@@ -206,6 +213,30 @@ final class Supervisor {
         publishNow()
         return on ? "включено: после перезагрузки подключит нужные серверы сам"
                   : "выключено: после перезагрузки будет тюрьма"
+    }
+
+    /// «Остальной трафик» (глобальный туннель): "direct" | id сервера.
+    /// Сервер↔сервер — hot (default селектора sel-global), direct↔туннель —
+    /// рестарт ядра (меняется dns.final = структурный хеш). Побег из «молчит
+    /// WAN» намеренно дёшев: этот путь не проходит через bounce-backoff
+    /// (тот гейтит только watchdog-рестарты), задержка — окно коалесинга ≤2 с.
+    /// В тюрьме (mode=.off) выбор всё равно запоминается: ядро молчит, но
+    /// при следующем включении режим будет выбранный.
+    func applyGlobalChoice(_ choice: String) -> String {
+        let normalized = choice.isEmpty ? "direct" : choice
+        if normalized != "direct",
+           !loadServers().contains(where: { $0.id == normalized }) {
+            return "сервер \(normalized) не существует — сначала добавьте его"
+        }
+        if normalized == globalChoice { return "уже выбран" }
+        globalChoice = normalized
+        try? Data(normalized.utf8).write(to: URL(fileURLWithPath: Paths.globalChoice))
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600],
+                                               ofItemAtPath: Paths.globalChoice)
+        NSLog("awgapprouterd: остальной трафик: %@", normalized)
+        let msg = applyQ.sync { applyIntentLocked("остальной трафик → \(normalized)") }
+        publishNow()
+        return msg
     }
 
     /// «как кнопка Подключиться», но на boot демона: включить серверы, к которым
@@ -367,6 +398,7 @@ final class Supervisor {
             d[ConfigBuilder.selectorTag(appIndex: i)] = builder.selection(for: app)
         }
         d[ConfigBuilder.aiSelector] = builder.enabledTags.first ?? "block"
+        d[ConfigBuilder.globalSelector] = builder.globalSelection()
         desired = d
     }
 
@@ -522,7 +554,8 @@ final class Supervisor {
         var apps = loadApps()
         let gw = Gateway.current() ?? "192.168.1.1"
         let builder = ConfigBuilder(servers: endpoints, apps: apps, gateway: gw,
-                                    apiSecret: apiSecretFile())
+                                    apiSecret: apiSecretFile(),
+                                    globalChoice: globalChoice)
         computeDesiredLocked(builder: builder, apps: apps)
         let json = try builder.buildJSON()
         // валидация ядром во УНИКАЛЬНОМ tmp (параллельные генерации не дерутся),
@@ -608,7 +641,10 @@ final class Supervisor {
                            boxRunning: running, tunUp: tun, sealed: sealed,
                            lastError: lastError, servers: states, appRoutes: routes,
                            autostartConnect: autoConnectOn,
-                           daemonVersion: daemonVersion)
+                           daemonVersion: daemonVersion,
+                           globalChoice: globalChoice,
+                           globalActual: clashOK
+                               ? (clashNow[ConfigBuilder.globalSelector] ?? "") : "")
     }
 
     private func publishNow() {

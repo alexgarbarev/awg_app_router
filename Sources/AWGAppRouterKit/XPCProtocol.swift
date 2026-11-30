@@ -6,10 +6,12 @@ public enum TunnelMode: String, Codable {
 }
 
 /// Версия контракта/демона.
+/// v16: глобальный туннель — setGlobalTunnel(choice) + поля globalChoice/
+///      globalActual в снимке (GUI стареет: minDaemonVersion).
 /// v15: handshake(ctl.key) + гейт методов (MAJ-1: доступ только авторизованного GUI);
 ///      sync(running→off) требует off-ack токен.
 /// v14: снимок + autostartConnect, метод setAutoConnect (Настройки).
-public let appRouterProtocolVersion = "15"
+public let appRouterProtocolVersion = "16"
 
 /// Пуш-канал демон → GUI. Клиент экспортирует этот интерфейс при подключении;
 /// демон дергает stateChanged при каждом изменении снимка (generation растёт).
@@ -41,6 +43,10 @@ public let appRouterProtocolVersion = "15"
     /// Рубильник «подключать нужные серверы при старте системы» (Настройки).
     /// Флаг хранится демоном на диске; применяется на его boot, не сейчас.
     func setAutoConnect(_ on: Bool, reply: @escaping (Bool, String) -> Void)
+    /// «Остальной трафик»: "direct" | id сервера. Выбор хранится демоном
+    /// на диске (переживает переустановку GUI). Сервер↔сервер — hot,
+    /// direct↔туннель — рестарт ядра (DNS-секция конфига).
+    func setGlobalTunnel(_ choice: String, reply: @escaping (Bool, String) -> Void)
     /// Полное выключение ядра. Требует osascript-admin токен.
     func powerOff(_ reply: @escaping (Bool, String) -> Void)
     /// Текущий снимок DaemonState (JSON). Пуш — через AWGAppRouterObserver.

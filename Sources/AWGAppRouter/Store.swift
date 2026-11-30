@@ -112,6 +112,15 @@ final class Store {
         save()
     }
 
+    /// «Остальной трафик»: "direct" | id сервера. Хозяин — демон (файл в /etc);
+    /// GUI хранит зеркало только как подсказку на случай недоступного демона
+    private(set) var globalChoice = "direct"
+
+    func setGlobalChoice(_ value: String) {
+        globalChoice = value
+        save()
+    }
+
     // MARK: persist
 
     private struct State: Codable {
@@ -120,12 +129,13 @@ final class Store {
         var profileName: String?    // legacy v1
         var profileText: String?    // legacy v1
         var autoConnect: Bool?      // «подключать нужные серверы при старте»
+        var globalChoice: String?   // зеркало выбора «остального трафика» (хозяин — демон)
 
         init(apps: [AppRule], servers: [ServerSpec], profileName: String?,
-             profileText: String?, autoConnect: Bool?) {
+             profileText: String?, autoConnect: Bool?, globalChoice: String?) {
             self.apps = apps; self.servers = servers
             self.profileName = profileName; self.profileText = profileText
-            self.autoConnect = autoConnect
+            self.autoConnect = autoConnect; self.globalChoice = globalChoice
         }
 
         /// Толерантный decode: v1-файлы вообще не знают ключей servers/paid.
@@ -136,6 +146,7 @@ final class Store {
             profileName = try? c.decode(String.self, forKey: .profileName)
             profileText = try? c.decode(String.self, forKey: .profileText)
             autoConnect = try? c.decode(Bool.self, forKey: .autoConnect)
+            globalChoice = try? c.decode(String.self, forKey: .globalChoice)
         }
     }
 
@@ -147,6 +158,7 @@ final class Store {
         apps = s.apps
         servers = s.servers
         autostartConnect = s.autoConnect ?? false
+        globalChoice = s.globalChoice ?? "direct"
         // миграция v1: один профиль -> srv-1. enabled=false (тюрьма): разрешение
         // даёт демон (его servers.json), UI подхватит зеркалом из статуса.
         if servers.isEmpty, let t = s.profileText, !t.isEmpty {
@@ -185,7 +197,7 @@ final class Store {
         }
         let s = State(apps: apps, servers: servers,
                       profileName: legacyName, profileText: legacyText,
-                      autoConnect: autostartConnect)
+                      autoConnect: autostartConnect, globalChoice: globalChoice)
         if let data = try? JSONEncoder().encode(s) {
             try? data.write(to: stateURL)
         }

@@ -137,6 +137,17 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate {
             }
         }
 
+        func setGlobalTunnel(_ choice: String, reply: @escaping (Bool, String) -> Void) {
+            guard authenticated else { deny(reply); return }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let msg = Supervisor.shared.applyGlobalChoice(choice)
+                // ok = выбор на диске совпал с запрошенным (отказ «сервера нет»
+                // не пишет → ok=false, GUI не хранит несбывшийся выбор)
+                let applied = Supervisor.shared.globalChoice == (choice.isEmpty ? "direct" : choice)
+                reply(applied, msg)
+            }
+        }
+
         func powerOff(_ reply: @escaping (Bool, String) -> Void) {
             guard authenticated else { deny(reply); return }
             DispatchQueue.global(qos: .userInitiated).async {
