@@ -303,13 +303,8 @@ final class GlobalTunnelTests: XCTestCase {
         let h2 = ConfigBuilder.structuralHash(
             of: try ConfigBuilder(servers: eps, apps: [appB], gateway: "192.168.1.1").buildJSON())
         XCTAssertEqual(h1, h2, "перетыкание приложения между серверами = hot")
-        // и страж ролей его не ловит: role-app-* ни на что не ссылается до ③,
-        // рестарт из-за них был бы чистым ущербом (v1.1.1 перетык — hot)
-        XCTAssertEqual(ConfigBuilder.rolesHash(
-            of: try ConfigBuilder(servers: eps, apps: [appA], gateway: "192.168.1.1").buildJSON()),
-            ConfigBuilder.rolesHash(
-            of: try ConfigBuilder(servers: eps, apps: [appB], gateway: "192.168.1.1").buildJSON()),
-            "role-app-* исключены из стража до шага ③")
+        // (шаг ③: dns-правила теперь ссылаются на role-app, и страж appliedRoles
+        // их видит — перетык до свапа снова рестарт; см. testRolesHashNowGuardsAppRoles)
     }
 
     func testServerDNSSettingsChangeIsStructural() throws {

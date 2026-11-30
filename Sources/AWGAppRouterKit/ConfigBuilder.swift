@@ -262,11 +262,16 @@ public struct ConfigBuilder {
             dnsServers.append(roleBody(tag: Self.dnsRoleApp(appIndex: i),
                                        selection: selection(for: app)))
         }
-        // доменный запасной путь AI-сервисов — статичное правило на роль
-        let dnsRules: [[String: Any]] = [
-            ["action": "route", "server": Self.dnsRoleAI,
-             "domain_keyword": Self.aiDNSKeywords],
-        ]
+        // «route = DNS» (шаг ③): у каждого приложения своё dns-правило на свою
+        // роль (те же процессные условия, что у route-правила) — приложение за
+        // vpn1 резолвит через vpn1 даже при глобальном direct. Правила статичны
+        // по составу приложений (структурные); выбор сервера — только тело роли
+        // (hot со свапом в ⑥). AI-ключевые слова — страховка после сущностей.
+        var dnsRules: [[String: Any]] = apps.enumerated().map { i, app in
+            app.dnsRule(server: Self.dnsRoleApp(appIndex: i))
+        }
+        dnsRules.append(["action": "route", "server": Self.dnsRoleAI,
+                         "domain_keyword": Self.aiDNSKeywords])
 
         var routeRules: [[String: Any]] = [
             ["action": "sniff"],
@@ -353,11 +358,6 @@ public struct ConfigBuilder {
         else { return nil }
         let roles = servers
             .filter { (($0["tag"] as? String) ?? "").hasPrefix("role-") }
-            // role-app-* ни на что не ссылается до шага ③ (dns.rules per-entity),
-            // а их тела меняются от перетыка приложения — страж по ним выдал бы
-            // рестарт без всякого эффекта для DNS (в v1.1.1 перетык был hot).
-            // В ③, когда правила появятся, исключение снимается.
-            .filter { !(($0["tag"] as? String) ?? "").hasPrefix("role-app-") }
             .sorted { (($0["tag"] as? String) ?? "") < (($1["tag"] as? String) ?? "") }
         guard let d = try? JSONSerialization.data(withJSONObject: roles,
                                                   options: [.sortedKeys]) else { return nil }

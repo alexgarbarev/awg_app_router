@@ -37,6 +37,24 @@ public struct AppRule: Codable, Equatable, Identifiable {
     /// sing-box route rule для этого приложения на указанный outbound.
     /// Хелперы (Chromium/Electron: main, GPU, Renderer, network service) живут в
     /// Contents/Frameworks/ — их ловит ТОЛЬКО regex по корню бандла, не по бинарю.
+    /// DNS-правило той же сущности (шаг 1.2.0-③ «route = DNS»)：те же
+    /// процессные условия, что у routeRule, но server = DNS-роль приложения.
+    /// Матчинг идёт по metadata владельца DNS-запроса (того же процесса),
+    /// поэтому «за туннелем» и «резолвит через туннель» — одна монета.
+    public func dnsRule(server: String) -> [String: Any] {
+        var r: [String: Any]
+        if isCLI {
+            r = ["process_name": name]
+        } else if includeChildren, let bundle = bundlePath ?? Self.bundleFromPath(path) {
+            r = ["process_path_regex": "^" + AWGProfileTools.regexEscaped(bundle) + "/.*"]
+        } else {
+            r = ["process_path": path]
+        }
+        r["action"] = "route"
+        r["server"] = server
+        return r
+    }
+
     public func routeRule(outbound: String) -> [String: Any] {
         if isCLI {
             return ["action": "route", "outbound": outbound, "process_name": name]
