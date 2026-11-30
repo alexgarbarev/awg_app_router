@@ -10,8 +10,8 @@ import ServiceManagement
 /// а не память — после ручных правок в терминале окно не врёт. osascript/SM/XPC —
 /// в фоне, главный поток только рисует; на время действия чекбокс глушится (busy),
 /// при отмене/ошибке возвращается в прежнее состояние.
-final class SettingsWindow: NSObject, NSWindowDelegate {
-    static let shared = SettingsWindow()
+public final class SettingsWindow: NSObject {
+    public static let shared = SettingsWindow()
 
     private var window: NSWindow!
     private let daemonCheck = NSButton(checkboxWithTitle: "Стартовать демон при старте системы",
@@ -29,7 +29,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     private static let daemonPlist = "/Library/LaunchDaemons/com.awgapprouter.daemon.plist"
     private let q = DispatchQueue(label: "awgapprouter.settings", qos: .userInitiated)
 
-    func show() {
+    public func show() {
         if window == nil { build() }
         refresh()
         window.makeKeyAndOrderFront(nil)
@@ -232,3 +232,5 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         }
     }
 }
+
+extension SettingsWindow: NSWindowDelegate {}

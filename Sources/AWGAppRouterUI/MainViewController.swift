@@ -2,8 +2,18 @@ import AppKit
 import UniformTypeIdentifiers
 import AWGAppRouterKit
 
-final class MainViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate,
-                              NSDraggingDestination, NSMenuItemValidation {
+public final class MainViewController: NSViewController {
+    // протоколы — internal conformance: таблицы/трей подключают нас как
+    // dataSource/dragging destination только изнутри модуля
+    // (ссылка «AppDelegate buildStatusItem» — по action-селекторам ObjC,
+    // видимость протокола там не нужна)
+    // видимость public — только ради shell-модуля приложения и geometry-тестов;
+    // внутренности остаются internal
+    public override init(nibName nibNameOrNil: String?, bundle nibBundleOrNil: Bundle?) {
+        super.init(nibName: nibNameOrNil, bundle: nibBundleOrNil)
+    }
+    required init?(coder: NSCoder) { super.init(coder: coder) }
+
     private let segment = NSSegmentedControl(labels: ["Приложения", "Серверы"],
                                               trackingMode: .selectOne, target: nil, action: nil)
     private let statusLabel = NSTextField(labelWithString: "—")
@@ -55,11 +65,11 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
     private var pending = false
     private var syncing = false      // наш sync в полёте — состояние на демоне «устарело»
     /// трей спрашивает нас о статусе/подключении ( AppDelegate buildStatusItem )
-    var onStatusUpdate: ((String, Bool) -> Void)?
+    public var onStatusUpdate: ((String, Bool) -> Void)?
 
     private let store = Store.shared
 
-    override func loadView() {
+    public override func loadView() {
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 580, height: 480))
 
         segment.target = self
@@ -116,6 +126,7 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
         let appsScroll = wrapping(appsTable)
 
         appsStack.orientation = .vertical
+        appsStack.alignment = .width
         appsStack.spacing = 8
         appsStack.translatesAutoresizingMaskIntoConstraints = false
         appsScroll.setContentHuggingPriority(.defaultLow, for: .vertical)
@@ -167,6 +178,7 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
         let srvScroll = wrapping(serversTable)
 
         serversStack.orientation = .vertical
+        serversStack.alignment = .width
         serversStack.spacing = 8
         serversStack.isHidden = true
         serversStack.translatesAutoresizingMaskIntoConstraints = false
@@ -260,6 +272,14 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
         outer.translatesAutoresizingMaskIntoConstraints = false
         container.setContentHuggingPriority(.defaultLow, for: .vertical)
         container.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        // ГОРИЗОНТАЛЬНЫЙ hugging строк внеш. стека обязан быть НИЖЕ equality
+        // (.width alignment, приоритет 75): у NSStackView/NSTableView по оси
+        // сжатия хватает, а обычный NSView и вложенные стеки сжимались до
+        // intrinsic кнопки-бара и прижимались ВПРАВО — «таблица уехала вправо»
+        // из ручного теста 30.11. Словил WindowGeometryTests на широком окне.
+        for row in [topBar, container, bottomStack, appsStack, serversStack] {
+            row.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        }
         root.addSubview(outer)
         NSLayoutConstraint.activate([
             outer.topAnchor.constraint(equalTo: root.topAnchor),
@@ -283,7 +303,7 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
         return s
     }
 
-    override func viewDidAppear() {
+    public override func viewDidAppear() {
         super.viewDidAppear()
         // подписка на пуш демона (идемпотентна): все изменения состояния
         // прилетают в applyStatus сами; + один pull при появлении окна —
@@ -309,7 +329,7 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
         }
     }
 
-    override func viewWillDisappear() {
+    public override func viewWillDisappear() {
         super.viewWillDisappear()
         stopPoll()
         heartbeatTimer?.invalidate()
@@ -435,7 +455,7 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
 
     // MARK: - статус
 
-    func refreshStatus() {
+    public func refreshStatus() {
         DaemonClient.shared.status { [weak self] s in
             self?.applyStatus(s)
         }
@@ -540,13 +560,13 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
 
     // MARK: - трей
 
-    var trayConnected: Bool {
+    public var trayConnected: Bool {
         guard let status, status.mode == .running, status.tunUp else { return false }
         if status.appRoutes.isEmpty { return status.servers.contains { $0.alive == true } }
         return status.anyCarrying
     }
 
-    func trayConnect() {
+    public func trayConnect() {
         if !DaemonClient.shared.daemonInstalled() {
             DaemonClient.shared.installDaemon { [weak self] ok, msg in
                 guard let self else { return }
@@ -570,7 +590,7 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
         push(mode: .running)
     }
 
-    func trayDisconnect() {
+    public func trayDisconnect() {
         // 0 включённых серверов = тюрьма: защита остаётся, туннеля нет
         for s in store.servers where s.enabled {
             store.setServerEnabled(s.id, false)
@@ -858,7 +878,7 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
         syncNow()
     }
 
-    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+    public func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(removeAppMenuAction):
             return appsTable.clickedRow >= 0 || appsTable.selectedRow >= 0
@@ -1120,9 +1140,9 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
 
     // MARK: - NSDraggingDestination
 
-    func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { .copy }
+    public func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { .copy }
 
-    func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    public func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         guard segment.selectedSegment == 0,
               let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self],
                                                                options: nil) as? [URL],
@@ -1133,7 +1153,7 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
 
     // MARK: - таблица
 
-    func numberOfRows(in tableView: NSTableView) -> Int {
+    public func numberOfRows(in tableView: NSTableView) -> Int {
         tableView == appsTable ? store.apps.count : store.servers.count
     }
 
@@ -1192,7 +1212,7 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
         return c
     }
 
-    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?,
+    public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?,
                   row: Int) -> NSView? {
         let id = tableColumn?.identifier.rawValue ?? ""
         if tableView == appsTable {
@@ -1326,3 +1346,5 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
         }
     }
 }
+
+extension MainViewController: NSTableViewDataSource, NSTableViewDelegate, NSDraggingDestination, NSMenuItemValidation {}

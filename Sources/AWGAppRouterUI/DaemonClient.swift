@@ -5,8 +5,8 @@ import AWGAppRouterKit
 /// v13: двусторонний канал — клиент экспортирует AWGAppRouterObserver,
 /// демон пушит DaemonState при изменениях (onState); pull (status) остаётся
 /// fallback: окно появилось, кнопка ⟳, старый демон без пуша.
-final class DaemonClient {
-    static let shared = DaemonClient()
+public final class DaemonClient {
+    public static let shared = DaemonClient()
 
     /// сюда прилетают снимки состояния (из пуша или pull) — всегда на main
     var onState: ((DaemonState) -> Void)?
@@ -265,7 +265,7 @@ final class DaemonClient {
         }
     }
 
-    func status(completion: @escaping (DaemonState?) -> Void) {
+    public func status(completion: @escaping (DaemonState?) -> Void) {
         guard daemonInstalled() else { completion(nil); return }
         // зависший демон: reply не придёт, errorHandler не дёрнется — 4 с и offline
         guardXPC(fallback: nil as DaemonState?) { settle in

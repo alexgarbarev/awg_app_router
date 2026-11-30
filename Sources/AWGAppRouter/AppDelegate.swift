@@ -1,4 +1,5 @@
 import AppKit
+import AWGAppRouterUI
 import AWGAppRouterKit
 
 @main

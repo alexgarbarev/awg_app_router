@@ -12,8 +12,8 @@ import AppKit
 ///     + gui-watchdog.log — видно, что происходило до и во время залипания.
 /// Все subprocess — в фоне; главный поток только текст кладёт.
 /// Pipe закрывать ЯВНО (macOS-26 Foundation их не освобождает — EMFILE).
-final class DiagnosticsWindow: NSObject, NSWindowDelegate {
-    static let shared = DiagnosticsWindow()
+public final class DiagnosticsWindow: NSObject {
+    public static let shared = DiagnosticsWindow()
 
     private var window: NSWindow!
     private let stateLabel = NSTextField(labelWithString: "демон: проверяю…")
@@ -33,7 +33,7 @@ final class DiagnosticsWindow: NSObject, NSWindowDelegate {
     private let maxChars = 400_000
 
     /// окно живёт в singleton: повторный показ не пересобирает и не рвёт поток
-    func show() {
+    public func show() {
         if window == nil { build() }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -45,7 +45,7 @@ final class DiagnosticsWindow: NSObject, NSWindowDelegate {
         }
     }
 
-    func windowWillClose(_ notification: Notification) {
+    public func windowWillClose(_ notification: Notification) {
         statusTimer?.invalidate(); statusTimer = nil
         stopTails()
     }
@@ -282,3 +282,5 @@ final class DiagnosticsWindow: NSObject, NSWindowDelegate {
         textView.scrollToEndOfDocument(nil)
     }
 }
+
+extension DiagnosticsWindow: NSWindowDelegate {}
