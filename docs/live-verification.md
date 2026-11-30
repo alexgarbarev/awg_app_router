@@ -1,0 +1,124 @@
+# Живая приёмка под root (закрываем слепые зоны ревью)
+
+Автотесты и `box check` НЕ покрывают: живой TUN + matchDNS под нагрузкой,
+Clash API живого демона (секрет под root), реальный per-process матчинг DNS- и
+route-правил. Чек-лист выполняет **только человек** с sudo, на боевой машине,
+на установленной сборке 1.2.0+. Каждый пункт — команда и ожидаемый факт;
+GUI-состояние после каждого шага обязано соответствовать увиденному.
+
+Все запросы к API — только с секретом демона:
+
+```sh
+export KEY=$(sudo cat /etc/awgapprouter/api.secret)
+alias awgapi='curl -sS -m 5 -H "Authorization: Bearer $KEY"'
+```
+
+## 0. Сборка на месте
+
+```sh
+shasum -a 256 bin/awgapprouter-box                                   # собранная
+sudo shasum -a 256 /usr/local/lib/awgapprouter/awgapprouter-box      # установленная
+```
+
+Хэши обязаны совпасть (ядро = amnezia-box pin + оба патча: dns-swap,
+process-chain когда появится). Разные — ревью не валидно, переустановить.
+
+## 1. Здоровье демона
+
+```sh
+pgrep -xl awgapprouter-box
+tail -30 /var/log/awgapprouter-daemon.log   # нет FATAL/петли рестартов
+ifconfig | grep -A2 utun                    # TUN поднялся
+awgapi http://127.0.0.1:39080/configs | python3 -m json.tool | head
+```
+
+Ожидание: один процесс ядра; в логе нет повторных «started» подряд; GUI
+показывает «защищено» iff процесс есть.
+
+## 2. Контракт конфига DNS v2 на живом файле
+
+```sh
+sudo python3 - <<'PY'
+import json
+c = json.load(open('/etc/awgapprouter/config.json'))
+d = c['dns']
+assert d['final'] == 'role-final', d['final']
+assert d['independent_cache'] is True
+tags = {s['tag'] for s in d['servers']}
+assert {'role-final', 'role-ai', 'router-dns'} <= tags, tags
+for r in d['rules']:
+    if r.get('action') == 'route':
+        assert r['server'] in tags, r          # ни одной висячей ссылки
+print('dns.rules:', len(d['rules']), '| серверов:', len(tags))
+PY
+```
+
+## 3. Per-entity DNS вживую (соль шага ③ — то, чего нет в автотестах)
+
+Подготовка: глобальный выбор = **Direct**; в CLI-список добавить `dig`
+(/usr/bin/dig) и `curl` с пином на сервер. Тест-вопрос возвращает IP
+резолвера, с которого пришёл ответ:
+
+```sh
+R() { dig +short TXT whoami.cloudflare ch txt @1.1.1.1; }
+```
+
+| № | действие | ожидание |
+|---|----------|----------|
+| 3.1 | `R` из обычной Terminal | домашний WAN IP (final → router-dns) |
+| 3.2 | **пином** по name из CLI (`dig ...`) | **egress-IP сервера** — DNS пина едет через его туннель, несмотря на глобальный direct (утечка закрыта) |
+| 3.3 | `curl -s https://ifconfig.co` пин vs без пина | пин — egress сервера; без — домашний |
+| 3.4 | глобальный выбор = сервер, приложение без пина | `curl` — egress сервера; с тумблом Direct — домашний |
+
+Если 3.2 отдаёт домашний IP, а 3.3 серверный — процессные условия dns.rules
+не матчатся (гипотеза ревью ③): зафиксировать вывод, это блокер модели.
+
+## 4. PUT /dns/swap на живом API (слепая зона: харнес бился с чистым ядром)
+
+Тело свапа — ПОЛНЫЙ объект dns-сервера (как в config.json): `tag` заменяемого
+транспорта + `type` + его опции. Сначала выводим живое тело role-final на
+экран (его и вернём в конце):
+
+```sh
+sudo python3 -c "import json;d=json.load(open('/etc/awgapprouter/config.json'));\
+print(*[json.dumps(s) for s in d['dns']['servers'] if s['tag']=='role-final'])"
+
+awgapi "http://127.0.0.1:39080/dns/query?name=example.com&type=A" | head -c 200; echo
+# hot-замена ТЕЛА роли role-final (тот же tag, новое тело — без рестарта):
+awgapi -o /dev/null -w '%{http_code}\n' -X PUT -H 'Content-Type: application/json' \
+  -d '{"tag":"role-final","type":"udp","server":"1.1.1.1","detour":"urltest-1"}' \
+  http://127.0.0.1:39080/dns/swap          # urltest-1 взять из config.json
+awgapi "http://127.0.0.1:39080/dns/query?name=example.com&type=A" | head -c 200; echo
+# вернуть исходное тело (PUT тем же содержимым, что напечатали выше)
+```
+
+Ожидание: 204, резолв поменял источник, ядро живёт (`pgrep` тот же PID),
+`tail /var/log/awgapprouter-box.log` без паник. ВНИМАНИЕ: демон про ручную
+замену не знает — любое следующее применение конфига перепечёт роль; эксперимент
+только на включённой защите и всегда возвращать тело обратно (или дёрнуть
+применение в GUI).
+
+## 5. Страж appliedRoles (до шага ⑥ переключения — рестарт, не hot)
+
+Переключить GUI: Direct → сервер. Ожидание: в логе демона рестарт ядра
+(не PUT-селектор), пауза.connect ~1–3 с, после — трафик и DNS переключились
+**одновременно** (3.1/3.2 дают ожидаемую пару без окна «трафик там, DNS тут»).
+
+## 6. F-7: мусор в DNS= профиля
+
+В профиль-конфиг добавить `DNS = ns.example.com` (hostname), применить.
+Ожидание: демон жив, ядро стартует, в config.json у `dns-<N>` стоит
+`1.1.1.1` с `detour` = urltest сервера; в логе нет FATAL.
+
+## 7. Тюрьма (серверов нет)
+
+Удалить все серверы (защита включена). Ожидание: пин-приложения молчат
+(curl по таймауту, `dig` — SERVFAIL), остальной трафик живёт по своим
+правилам; GUI честно рисует «нет серверов — туннельные сущности заблокированы».
+
+## 8. Возврат
+
+Выключить защиту, убедиться: pf-сброс применён, `awgapi /configs` недоступен
+(ядро остановлено), GUI = реальный статус.
+
+Прогнанный чек-лист — в ledger ревью как «живая приёмка commit <sha>».
