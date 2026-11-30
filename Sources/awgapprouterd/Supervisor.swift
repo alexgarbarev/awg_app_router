@@ -151,8 +151,14 @@ final class Supervisor {
 
     // MARK: - XPC-вызываемые операции (сериализованы на applyQ)
 
-    func sync(serversJSON: String, appsJSON: String, newMode: TunnelMode) -> ApplyResult {
+    func sync(serversJSON: String, appsJSON: String, listsJSON: String,
+              newMode: TunnelMode) -> ApplyResult {
         try? appsJSON.write(toFile: Paths.appsJSON, atomically: true, encoding: .utf8)
+        // списки (v17): пишем только то, что реально декодилось списком
+        // AddressRule — битый JSON из GUI не должен стирать рабочий lists.json
+        if listsJSON.data(using: .utf8).flatMap({ try? JSONDecoder().decode([AddressRule].self, from: $0) }) != nil {
+            try? listsJSON.write(toFile: Paths.listsJSON, atomically: true, encoding: .utf8)
+        }
         if let data = serversJSON.data(using: .utf8),
            let servers = try? JSONDecoder().decode([ServerSpec].self, from: data) {
             try? writeServers(servers)
@@ -271,12 +277,14 @@ final class Supervisor {
     }
 
     /// «как кнопка Подключиться», но на boot демона: включить серверы, к которым
-    /// привязаны приложения (если к такому никто не привязан — первый сервер).
-    /// Вызывается до генерации конфига и старта ядра — туннель сразу правильный.
+    /// привязаны приложения или списки (если к такому никто не привязан — первый
+    /// сервер). Вызывается до генерации конфига и старта ядра — туннель сразу
+    /// правильный.
     private func autoConnectApply(_ reason: String) {
         var servers = loadServers()
         guard !servers.isEmpty else { return }
-        let bound = Set(loadApps().map(\.serverID))
+        let bound = Set(loadApps().map(\.serverID)
+                        + loadLists().map(\.serverID).filter { $0 != "direct" })
         var names: [String] = []
         for i in servers.indices where !servers[i].enabled {
             if bound.contains(servers[i].id) || (bound.isEmpty && i == 0) {
@@ -307,7 +315,8 @@ final class Supervisor {
         guard consumeOffToken() else {
             return "нужно подтверждение паролем администратора"
         }
-        _ = sync(serversJSON: serversJSONText(), appsJSON: appsJSONText(), newMode: .off)
+        _ = sync(serversJSON: serversJSONText(), appsJSON: appsJSONText(),
+                 listsJSON: listsJSONText(), newMode: .off)
         return "ok"
     }
 
@@ -570,6 +579,10 @@ final class Supervisor {
         (try? String(contentsOfFile: Paths.appsJSON, encoding: .utf8)) ?? "[]"
     }
 
+    private func listsJSONText() -> String {
+        (try? String(contentsOfFile: Paths.listsJSON, encoding: .utf8)) ?? "[]"
+    }
+
     private func writeServers(_ servers: [ServerSpec]) throws {
         let data = try JSONEncoder().encode(servers)
         try data.write(to: URL(fileURLWithPath: Paths.serversJSON), options: .atomic)
@@ -587,6 +600,12 @@ final class Supervisor {
         guard let data = appsJSONText().data(using: .utf8),
               let apps = try? JSONDecoder().decode([AppRule].self, from: data) else { return [] }
         return apps
+    }
+
+    private func loadLists() -> [AddressRule] {
+        guard let data = listsJSONText().data(using: .utf8),
+              let lists = try? JSONDecoder().decode([AddressRule].self, from: data) else { return [] }
+        return lists
     }
 
 

@@ -6,12 +6,15 @@ public enum TunnelMode: String, Codable {
 }
 
 /// Версия контракта/демона.
+/// v17: списки-сущности: sync(+listsJSON), снимок listRoutes (v16 GUI
+///      декодирует новый снимок толерантно; старый демон для нового GUI —
+///      баннер «устарел» по minDaemonVersion).
 /// v16: глобальный туннель — setGlobalTunnel(choice) + поля globalChoice/
 ///      globalActual в снимке (GUI стареет: minDaemonVersion).
 /// v15: handshake(ctl.key) + гейт методов (MAJ-1: доступ только авторизованного GUI);
 ///      sync(running→off) требует off-ack токен.
 /// v14: снимок + autostartConnect, метод setAutoConnect (Настройки).
-public let appRouterProtocolVersion = "16"
+public let appRouterProtocolVersion = "17"
 
 /// Пуш-канал демон → GUI. Клиент экспортирует этот интерфейс при подключении;
 /// демон дергает stateChanged при каждом изменении снимка (generation растёт).
@@ -35,8 +38,9 @@ public let appRouterProtocolVersion = "16"
     /// handshake все остальные методы, кроме version, — deny (MAJ-1).
     func handshake(_ token: String, reply: @escaping (Bool, String) -> Void)
     /// Полная синхронизация состояния и применение.
-    /// serversJSON: [ServerSpec], appsJSON: [AppRule], mode: "running"|"off".
-    func sync(_ serversJSON: String, appsJSON: String, mode: String,
+    /// serversJSON: [ServerSpec], appsJSON: [AppRule], listsJSON: [AddressRule]
+    /// (v17), mode: "running"|"off".
+    func sync(_ serversJSON: String, appsJSON: String, listsJSON: String, mode: String,
               reply: @escaping (Bool, String) -> Void)
     /// Подключить/отключить один сервер (id) — применяется на лету.
     func setServer(_ id: String, enabled: Bool, reply: @escaping (Bool, String) -> Void)

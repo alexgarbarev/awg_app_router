@@ -100,8 +100,8 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate {
             reply(ok, ok ? "ok" : "контрольный ключ не совпал")
         }
 
-        func sync(_ serversJSON: String, appsJSON: String, mode: String,
-                  reply: @escaping (Bool, String) -> Void) {
+        func sync(_ serversJSON: String, appsJSON: String, listsJSON: String,
+                  mode: String, reply: @escaping (Bool, String) -> Void) {
             guard authenticated else { deny(reply); return }
             DispatchQueue.global(qos: .userInitiated).async {
                 guard let m = TunnelMode(rawValue: mode) else {
@@ -118,7 +118,7 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate {
                 // F-1 (ревью): ok = «применено/сохранено», а не «функция вышла» —
                 // отвергнутый ядром конфиг обязан приходить в GUI как ok=false
                 let r = Supervisor.shared.sync(serversJSON: serversJSON, appsJSON: appsJSON,
-                                               newMode: m)
+                                               listsJSON: listsJSON, newMode: m)
                 reply(r.ok, r.msg)
             }
         }
