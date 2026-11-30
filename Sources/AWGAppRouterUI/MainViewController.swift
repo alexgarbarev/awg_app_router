@@ -831,7 +831,8 @@ public final class MainViewController: NSViewController {
     private func push(mode: TunnelMode) {
         primaryButton.isEnabled = false
         syncing = true
-        DaemonClient.shared.sync(servers: store.servers, apps: store.apps, mode: mode) {
+        DaemonClient.shared.sync(servers: store.servers, apps: store.apps,
+                                 lists: store.lists, mode: mode) {
             [weak self] ok, msg in
             guard let self else { return }
             self.syncing = false
@@ -887,6 +888,7 @@ public final class MainViewController: NSViewController {
         let doPush: (TunnelMode) -> Void = { [weak self] mode in
             DaemonClient.shared.sync(servers: self?.store.servers ?? [],
                                      apps: self?.store.apps ?? [],
+                                     lists: self?.store.lists ?? [],
                                      mode: mode) { [weak self] ok, msg in
                 self?.syncing = false
                 // правка списка, не доехавшая до демона, — это дыра в защите:
@@ -1214,7 +1216,7 @@ public final class MainViewController: NSViewController {
         }
         syncing = true
         DaemonClient.shared.sync(servers: store.servers, apps: store.apps,
-                                  mode: actualMode) { [weak self] ok, msg in
+                                  lists: store.lists, mode: actualMode) { [weak self] ok, msg in
             guard let self else { return }
             self.syncing = false
             sender.isEnabled = true

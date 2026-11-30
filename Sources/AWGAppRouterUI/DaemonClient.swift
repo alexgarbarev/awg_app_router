@@ -164,8 +164,9 @@ public final class DaemonClient {
         _ = sem.wait(timeout: .now() + 2)
     }
 
-    /// Синхронизировать серверы+приложения и применить.
-    func sync(servers: [ServerSpec], apps: [AppRule], mode: TunnelMode,
+    /// Синхронизировать серверы+приложения+списки и применить.
+    func sync(servers: [ServerSpec], apps: [AppRule], lists: [AddressRule],
+              mode: TunnelMode,
               completion: @escaping (Bool, String) -> Void) {
         guard daemonInstalled() else {
             completion(false, "Демон не установлен. «Установить демон…»")
@@ -181,7 +182,8 @@ public final class DaemonClient {
                 self?.cachedInstalled = nil
                 settle((false, "Демон недоступен: \(error.localizedDescription)"))
             } as? AWGAppRouterDaemon
-            proxy?.sync(enc(servers), appsJSON: enc(apps), mode: mode.rawValue) { ok, msg in
+            proxy?.sync(enc(servers), appsJSON: enc(apps), listsJSON: enc(lists),
+                        mode: mode.rawValue) { ok, msg in
                 settle((ok, msg))
             } ?? settle((false, "демон недоступен"))
         } completion: { ok, msg in completion(ok, msg) }

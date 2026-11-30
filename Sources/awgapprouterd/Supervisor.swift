@@ -467,10 +467,16 @@ final class Supervisor {
 
     /// desired = жёлтая дорожка того, что должно быть: app-<i> → srv или block.
     /// Считается из servers.json/apps.json тем же порядком, что и конфиг.
-    private func computeDesiredLocked(builder: ConfigBuilder, apps: [AppRule]) {
+    private func computeDesiredLocked(builder: ConfigBuilder, apps: [AppRule],
+                                      lists: [AddressRule] = []) {
         var d: [String: String] = [:]
         for (i, app) in apps.enumerated() {
             d[ConfigBuilder.selectorTag(appIndex: i)] = builder.selection(for: app)
+        }
+        // селекторы list-<i> существуют только у непустых списков (тот же
+        // фильтр, что и в генерации) — desired строго по реально существующим
+        for (i, list) in lists.enumerated() where !list.isEmpty {
+            d[ConfigBuilder.listSelectorTag(listIndex: i)] = builder.selectionForList(list)
         }
         d[ConfigBuilder.aiSelector] = builder.enabledTags.first ?? "block"
         d[ConfigBuilder.globalSelector] = builder.globalSelection()
@@ -645,11 +651,13 @@ final class Supervisor {
             lastError = ""
         }
         var apps = loadApps()
+        let lists = loadLists()
         let gw = Gateway.current() ?? "192.168.1.1"
-        let builder = ConfigBuilder(servers: endpoints, apps: apps, gateway: gw,
+        let builder = ConfigBuilder(servers: endpoints, apps: apps, lists: lists,
+                                    gateway: gw,
                                     apiSecret: apiSecretFile(),
                                     globalChoice: globalChoice)
-        computeDesiredLocked(builder: builder, apps: apps)
+        computeDesiredLocked(builder: builder, apps: apps, lists: lists)
         let json = try builder.buildJSON()
         // валидация ядром во УНИКАЛЬНОМ tmp (параллельные генерации не дерутся),
         // затем атомарная замена рабочего файла: .atomic = temp+rename внутри,
@@ -737,9 +745,23 @@ final class Supervisor {
                                  actual: actual, carrying: carrying,
                                  directConns: c.direct, tunConns: c.tun)
         }
+        // списки: своих сокетов не считаем (нет процесса-владельца), только
+        // desired/actual/carrying — «куда едет список сейчас»
+        let listsForState = loadLists()
+        let lroutes: [ListRouteState] = listsForState.enumerated().compactMap { (i, list) in
+            guard !list.isEmpty else { return nil }   // селектора нет
+            let tag = ConfigBuilder.listSelectorTag(listIndex: i)
+            let actual = clashOK ? (clashNow[tag] ?? "") : ""
+            let carrying = !actual.isEmpty && actual != "block"
+                && !(clashNow[actual] ?? "").isEmpty
+            return ListRouteState(name: list.name, selector: tag,
+                                  desired: desired[tag] ?? "block",
+                                  actual: actual, carrying: carrying)
+        }
         return DaemonState(generation: gen, bootID: bootID, mode: mode,
                            boxRunning: running, tunUp: tun, sealed: sealed,
                            lastError: lastError, servers: states, appRoutes: routes,
+                           listRoutes: lroutes,
                            autostartConnect: autoConnectOn,
                            daemonVersion: daemonVersion,
                            globalChoice: globalChoice,
