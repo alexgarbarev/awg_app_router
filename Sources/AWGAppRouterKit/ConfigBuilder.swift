@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 /// Генератор config.json для ядра amnezia-box — v13 «горячие тумблы»:
 ///  • system DNS не трогаем; резолвим через роутер (default_domain_resolver);
@@ -10,6 +11,11 @@ import Foundation
 ///    без рестарта ядра и без переподключения туннелей;
 ///  • «выключенный» сервер = его приложения на block; сам эндпоинт тёплый
 ///    (urltest пробует раз в минуту — копейки трафика, зато мгновенный up);
+///  • DNS v2 «route = DNS»: dns.rules/final ссылатся только на роли (role-*),
+///    тело роли = резолвер выбранного пути (сервер → его DNS через его туннель,
+///    direct → роутер, мёртвый пин → block); переключение роли — PUT /dns/swap
+///    (наш патч ядра), рестарт не нужен; independent_cache, чтобы кэш одного
+///    резолвера не врал другому;
 ///  • ни одного валидного сервера — prison: tun на 198.18.0.1;
 ///  • рестарт ядра нужен только при смене СОСТАВА (добавить/убрать сервер
 ///    или приложение, смена IP/конфа) — structuralHash это и ловит;
@@ -42,8 +48,15 @@ public struct ConfigBuilder {
     /// священен»: DHCP, соседи, принтеры; 100.64/10 — CGNAT, 169.254 — link-local)
     public static let lanCIDRs = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
                                   "100.64.0.0/10", "169.254.0.0/16", "fe80::/10"]
-    /// fallback-резолвер для туннельного режима, если у сервера нет своего DNS
-    static let tunDNSTag = "tun-dns"
+    /// публичный fallback, если у сервера нет внутреннего DNS (резолвится через
+    /// urltest ЭТОГО сервера — «route = DNS»)
+    static let publicFallbackDNS = "1.1.1.1"
+    /// DNS-роли v2 (шаг 1.2.0-②): final и dns.rules ссылатся только на них;
+    /// тело роли = резолвер по desired, свапается hot через PUT /dns/swap
+    /// (патч awg-dns-swap), состав/теги — только от структуры конфига.
+    public static let dnsRoleFinal = "role-final"
+    public static let dnsRoleAI = "role-ai"
+    public static func dnsRoleApp(appIndex: Int) -> String { "role-app-\(appIndex)" }
 
     /// сервер в конфиге: id + профиль + желаемое состояние (для default)
     public struct Endpoint {
@@ -95,14 +108,49 @@ public struct ConfigBuilder {
         return enabledTags.contains(globalChoice) ? globalChoice : "block"
     }
 
-    /// DNS-режим (решение хостки 30.11): в туннельном режиме DNS — внутренний
-    /// DNS сервера (корпоративные ресурсы), без него — публичный через туннель;
-    /// в direct — роутерский (нужен для zapret/hydra на прямом трафике)
-    private var dnsFinal: String {
-        guard globalChoice != "direct",
-              let chosen = servers.first(where: { $0.id == globalChoice })
-        else { return "router-dns" }
-        return chosen.profile.dns.isEmpty ? Self.tunDNSTag : chosen.dnsTag
+    /// Реальный резолвер сервера (тело для dns-<shortID>): внутренний DNS из
+    /// конфига или публичный fallback — в обоих случаях detour = urltest этого
+    /// сервера. Presence — только от состава серверов (structural), тело hot.
+    /// profile.dns, не являющийся IP-литералом (hostname из кривого конфига),
+    /// трактуем как «своего DNS нет»: hostname без address_resolver ядро
+    /// роняет на старте, а молчаливый fallback 1.1.1.1 через туннель — честнее.
+    private func serverDNSBody(_ ep: Endpoint) -> [String: Any] {
+        ["type": "udp",
+         "server": Self.resolvableDNS(ep.profile.dns) ?? Self.publicFallbackDNS,
+         "detour": ep.urltestTag]
+    }
+
+    /// IP-литерал (v4/v6) — единственное, что синг-box примет как server без
+    /// address_resolver; прочее (hostname, мусор из конфига) — nil.
+    static func resolvableDNS(_ s: String) -> String? {
+        let t = s.trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty else { return nil }
+        if let v4 = IPv4Address(t) { return v4.debugDescription }
+        if let v6 = IPv6Address(t) { return v6.debugDescription } // vX сам разбирает литералы;
+        return nil                                               // скобки [::1]:53 parсер не выдаёт
+    }
+
+    /// Тело DNS-роли по выбору (globalSelection/selection(for:) того же сущности):
+    /// direct → роутерский резолвер (zapret/hydra живы), сервер → его резолвер
+    /// через его туннель, block/неизвестный → мёртвое тело (detour block —
+    /// «либо туннель, либо тишина», DNS не течёт к провайдеру). Конфиг при
+    /// рестарте перепекается под текущий desired — правда после краша сохраняется.
+    private func roleBody(tag: String, selection: String) -> [String: Any] {
+        switch selection {
+        case "direct":
+            return ["type": "udp", "tag": tag, "server": gateway]
+        case "block":
+            return ["type": "udp", "tag": tag, "server": "127.0.0.1",
+                    "server_port": 53, "detour": "block"]
+        default:
+            if let ep = servers.first(where: { $0.urltestTag == selection }) {
+                var body = serverDNSBody(ep)
+                body["tag"] = tag
+                return body
+            }
+            return ["type": "udp", "tag": tag, "server": "127.0.0.1",
+                    "server_port": 53, "detour": "block"]
+        }
     }
 
     /// tun адрес стабилен: первый валидный сервер независимо от вкл/выкл —
@@ -146,7 +194,10 @@ public struct ConfigBuilder {
                 "private_key": p.privateKey,
                 "address": [p.address],
             ]
-            if !p.dns.isEmpty { e["dns"] = [p.dns] }   // legacy — нужно urltest-пробам
+            // legacy dns эндпоинта — netip.Addr внутри ядра: hostname из кривого
+            // конфита сюда попадать нельзя (ядро падает на декоде), пустое — как
+            // в профиле без DNS (urltest пробует без него)
+            if let dnsIP = Self.resolvableDNS(p.dns) { e["dns"] = [dnsIP] }
             if let mtu = p.mtu { e["mtu"] = mtu }
             for (k, v) in p.junkInts { e[k] = v }
             for (k, v) in p.junkStrings { e[k] = v }
@@ -185,28 +236,37 @@ public struct ConfigBuilder {
                           "default": globalSelection(),
                           "outbounds": selectablePool + ["direct"]])
 
+        // DNS v2: реальные резолверы (presence только от состава) + роли
+        // (final/ai/app-i), чьи тела штампуемся из desired. Ядро резолвит тег
+        // роли на каждый запрос (matchDNS), переключение = PUT /dns/swap по
+        // телу + ClearCache (патч awg-dns-swap, контракт verify-dns-swap.sh).
+        // independent_cache: общий кэш ключуется только вопросом и отдал бы
+        // ответ чужого резолвера — нарушил бы «route = DNS».
         var dnsServers: [[String: Any]] = [
             ["type": "udp", "tag": "router-dns", "server": gateway],
         ]
-        var dnsRules: [[String: Any]] = []
-        for ep in servers where !ep.profile.dns.isEmpty {
-            dnsServers.append(["type": "udp", "tag": ep.dnsTag,
-                               "server": ep.profile.dns, "detour": ep.urltestTag])
+        for ep in servers {
+            var body = serverDNSBody(ep)
+            body["tag"] = ep.dnsTag
+            dnsServers.append(body)
         }
-        // туннельный DNS без серверного — публичный, но через urltest выбранного
-        // сервера (detour = urltest, НЕ селектор: DNS привязан к выбору, не к
-        // мгновенному состоянию desired)
-        if dnsFinal == Self.tunDNSTag,
-           let chosen = servers.first(where: { $0.id == globalChoice }) {
-            dnsServers.append(["type": "udp", "tag": Self.tunDNSTag,
-                               "server": "1.1.1.1", "detour": chosen.urltestTag])
+        dnsServers.append(roleBody(tag: Self.dnsRoleFinal, selection: globalSelection()))
+        // AI-страховка: есть сервер с внутренним DNS — резолвим им (стабильно по
+        // составу, тумблы не влияют); нет — повторяем role-final (едет за выбором)
+        if let legacy = servers.first(where: { Self.resolvableDNS($0.profile.dns) != nil }) {
+            dnsServers.append(roleBody(tag: Self.dnsRoleAI, selection: legacy.urltestTag))
+        } else {
+            dnsServers.append(roleBody(tag: Self.dnsRoleAI, selection: globalSelection()))
         }
-        // AI-домены резолвит первый сервер с legacy-DNS (без него — роутер);
-        // стабильно по составу, тумблы не влияют
-        if let first = servers.first(where: { !$0.profile.dns.isEmpty }) {
-            dnsRules.append(["action": "route", "server": first.dnsTag,
-                             "domain_keyword": Self.aiDNSKeywords])
+        for (i, app) in apps.enumerated() {
+            dnsServers.append(roleBody(tag: Self.dnsRoleApp(appIndex: i),
+                                       selection: selection(for: app)))
         }
+        // доменный запасной путь AI-сервисов — статичное правило на роль
+        let dnsRules: [[String: Any]] = [
+            ["action": "route", "server": Self.dnsRoleAI,
+             "domain_keyword": Self.aiDNSKeywords],
+        ]
 
         var routeRules: [[String: Any]] = [
             ["action": "sniff"],
@@ -229,7 +289,8 @@ public struct ConfigBuilder {
             "dns": [
                 "servers": dnsServers,
                 "rules": dnsRules,
-                "final": dnsFinal,
+                "final": Self.dnsRoleFinal,
+                "independent_cache": true,
             ],
             "inbounds": [[
                 "type": "tun", "tag": "tun0",
@@ -254,19 +315,51 @@ public struct ConfigBuilder {
         return String(data: data, encoding: .utf8)!
     }
 
-    /// структурный срез конфига: ВСЁ, кроме «default» у selector'ов.
-    /// Совпал — значит состав (эндпоинты/приложения/IP/DNS) не менялся:
-    /// применять можно через clash PUT, без рестарта ядра.
+    /// структурный срез конфига: всё, кроме hot-поверхности — «default» и
+    /// «outbounds» селекторов (значения решает desired/PUT; пулы статичны —
+    /// план v2) и тел DNS-ролей (role-* — свап PUT /dns/swap без рестарта).
+    /// Совпал — значит состав (эндпоинты/приложения/IP/реальные резолверы) не
+    /// менялся: применять можно через clash PUT + свапы, без рестарта ядра.
     public static func structuralHash(of json: String) -> String? {
         guard let data = json.data(using: .utf8),
               var obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               var ubs = obj["outbounds"] as? [[String: Any]] else { return nil }
         for i in ubs.indices where (ubs[i]["type"] as? String) == "selector" {
             ubs[i].removeValue(forKey: "default")
+            ubs[i].removeValue(forKey: "outbounds")
         }
         obj["outbounds"] = ubs
+        if var dns = obj["dns"] as? [String: Any],
+           let servers = dns["servers"] as? [[String: Any]] {
+            dns["servers"] = servers.filter {
+                !(($0["tag"] as? String) ?? "").hasPrefix("role-")
+            }
+            obj["dns"] = dns
+        }
         obj.removeValue(forKey: "log")
         guard let d = try? JSONSerialization.data(withJSONObject: obj,
+                                                  options: [.sortedKeys]) else { return nil }
+        return String(data: d, encoding: .utf8)
+    }
+
+    /// Хэш hot-DNS тел (ролей role-*). Отличается от structuralHash тем, что
+    /// ТЕЛА ролей сюда входят: пока демон не умеет PUT /dns/swap (шаг 1.2.0-⑥),
+    /// смена роли = структурный путь (перезапуск пекает роли заново — реальность
+    /// не врёт). С проводкой свапа этот страж снимается, и переключение станет hot.
+    public static func rolesHash(of json: String) -> String? {
+        guard let data = json.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let servers = (obj["dns"] as? [String: Any])?["servers"] as? [[String: Any]]
+        else { return nil }
+        let roles = servers
+            .filter { (($0["tag"] as? String) ?? "").hasPrefix("role-") }
+            // role-app-* ни на что не ссылается до шага ③ (dns.rules per-entity),
+            // а их тела меняются от перетыка приложения — страж по ним выдал бы
+            // рестарт без всякого эффекта для DNS (в v1.1.1 перетык был hot).
+            // В ③, когда правила появятся, исключение снимается.
+            .filter { !(($0["tag"] as? String) ?? "").hasPrefix("role-app-") }
+            .sorted { (($0["tag"] as? String) ?? "") < (($1["tag"] as? String) ?? "") }
+        guard let d = try? JSONSerialization.data(withJSONObject: roles,
                                                   options: [.sortedKeys]) else { return nil }
         return String(data: d, encoding: .utf8)
     }

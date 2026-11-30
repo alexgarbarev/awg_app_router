@@ -1,0 +1,121 @@
+import XCTest
+@testable import AWGAppRouterKit
+
+/// Прогон сгенерированных конфигов через НАСТОЯЩЕЕ ядро (`awgapprouter-box
+/// check`) — golden-валидация формы DNS v2: имя поля independent_cache,
+/// server_port, detour «block», роли в servers, ссылки final/rules. Юнит-тесты
+/// сверяют словарь, ядро подтверждает, что словарь — валидный sing-box конфиг.
+/// Туннель/сокетов check не открывает — root не нужен.
+final class ConfigCoreCheckTests: XCTestCase {
+
+    private var boxPath: String? {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()   // Tests/AWGAppRouterKitTests/
+            .deletingLastPathComponent()   // Tests/
+            .deletingLastPathComponent()   // repo root
+            .appendingPathComponent("bin/awgapprouter-box")
+        return FileManager.default.isExecutableFile(atPath: root.path) ? root.path : nil
+    }
+
+    private func conf(priv: String, host: String, dns: Bool) -> String {
+        """
+        [Interface]
+        PrivateKey = \(priv)
+        Address = 10.8.1.4/32
+        \(dns ? "DNS = 172.29.172.254" : "")
+        MTU = 1420
+
+        [Peer]
+        PublicKey = RPAMt8K1rgm6gV0WM7vlh/sUk8jn953yMf65HZ8LsLw=
+        PresharedKey = jLv+g4pVQQ+N04COKlUyCeAttms38cD/XBll4tOFD5s=
+        Endpoint = \(host):31101
+        PersistentKeepalive = 25
+        """
+    }
+
+    private func check(_ json: String) throws -> String? {
+        guard let box = boxPath else {
+            throw XCTSkip("нет bin/awgapprouter-box (собери scripts/build-core.sh) — golden-валидация ядром пропущена")
+        }
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("awg-conf-check-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try json.write(to: dir.appendingPathComponent("config.json"), atomically: true,
+                       encoding: .utf8)
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: box)
+        p.arguments = ["check", "-C", dir.path, "-D", dir.path]
+        let err = Pipe()
+        p.standardError = err
+        p.standardOutput = err
+        try p.run()
+        // watchdog-правило проекта: читаем pipe ДО wait
+        let data = err.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        let out = String(data: data, encoding: .utf8) ?? ""
+        return p.terminationStatus == 0 ? nil : "ядро отвергло конфиг: \(out)"
+    }
+
+    private func matrix() throws -> [(String, ConfigBuilder)] {
+        let p1 = try ConfParser.parse(text: conf(priv: "rc6dMoHMOV7YmgT1u4bShwJTH4gt+ZQeERsIRfnou84=",
+                                                 host: "203.0.113.1", dns: true), name: "s1")
+        let p2 = try ConfParser.parse(text: conf(priv: "rc6dMoHMOV7YmgT1u4bShwJTH4gt+ZQeERsIRfnou84=",
+                                                 host: "203.0.113.2", dns: false), name: "s2")
+        let p3 = try ConfParser.parse(text: conf(priv: "rc6dMoHMOV7YmgT1u4bShwJTH4gt+ZQeERsIRfnou84=",
+                                                 host: "203.0.113.3", dns: false)
+                                        .replacingOccurrences(of: "MTU = 1420",
+                                                              with: "DNS = ns.example.com\nMTU = 1420"),
+                                      name: "s3")
+        let apps = [
+            AppRule(name: "Chrome", path: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                    bundlePath: "/Applications/Google Chrome.app"),
+            AppRule(name: "cla", path: "/opt/homebrew/bin/cla", isCLI: true, serverID: "srv-2"),
+        ]
+        let both = [ConfigBuilder.Endpoint(id: "srv-1", profile: p1, enabled: true),
+                    ConfigBuilder.Endpoint(id: "srv-2", profile: p2, enabled: true)]
+        let off2 = [ConfigBuilder.Endpoint(id: "srv-1", profile: p1, enabled: true),
+                    ConfigBuilder.Endpoint(id: "srv-2", profile: p2, enabled: false)]
+        let junkDNS = [ConfigBuilder.Endpoint(id: "srv-1", profile: p3, enabled: true)]
+        return [
+            ("direct+оба сервера", ConfigBuilder(servers: both, apps: apps, gateway: "192.168.1.1")),
+            ("туннель srv-1", ConfigBuilder(servers: both, apps: apps, gateway: "192.168.1.1",
+                                            globalChoice: "srv-1")),
+            ("туннель на выключенный (block-роли)",
+             ConfigBuilder(servers: off2, apps: apps, gateway: "192.168.1.1",
+                           globalChoice: "srv-2")),
+            ("без серверов (prison)", ConfigBuilder(servers: [], apps: apps,
+                                                    gateway: "192.168.1.1")),
+            ("нет приложений", ConfigBuilder(servers: both, apps: [], gateway: "192.168.1.1",
+                                             globalChoice: "srv-2")),
+            // hostname в DNS= профиля (ядро такое не принимает) → fallback обязан
+            // дать валидный 1.1.1.1
+            ("мусорный DNS=hostname", ConfigBuilder(servers: junkDNS, apps: [],
+                                                    gateway: "192.168.1.1",
+                                                    globalChoice: "srv-1")),
+        ]
+    }
+
+    func testGeneratedConfigsAcceptedByCore() throws {
+        for (name, b) in try matrix() {
+            if let problem = try check(try b.buildJSON()) {
+                XCTFail("\(name): \(problem)")
+            }
+        }
+    }
+
+    /// structuralHash по-прежнему ловит состав, игнорируя desired-тела ролей:
+    /// direct и туннель на одном составе — равны.
+    func testHashIgnoresRoleBodiesAcrossDesiredStates() throws {
+        let states = try matrix()
+        let jsonDirect = try states[0].1.buildJSON()
+        let jsonTunnel = try states[1].1.buildJSON()
+        if let problem = try check(jsonDirect) { return XCTFail(problem) }
+        if let problem = try check(jsonTunnel) { return XCTFail(problem) }
+        XCTAssertEqual(ConfigBuilder.structuralHash(of: jsonDirect),
+                       ConfigBuilder.structuralHash(of: jsonTunnel),
+                       "direct<->туннель hot даже глазами реального конфига")
+        XCTAssertFalse(ConfigBuilder.structuralHash(of: jsonDirect)!
+            .contains("\"tag\":\"role-"), "тела ролей обязаны выпадать из хэша")
+    }
+}

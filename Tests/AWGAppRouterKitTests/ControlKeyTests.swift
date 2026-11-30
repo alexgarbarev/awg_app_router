@@ -15,7 +15,9 @@ final class ControlKeyTests: XCTestCase {
         let k = ControlKey.generate()
         XCTAssertTrue(ControlKey.matches(stored: k, offered: k))
         XCTAssertFalse(ControlKey.matches(stored: k, offered: String(k.dropFirst())))
-        var other = k; other.removeLast(); other.append(other.last == "a" ? "b" : "a")
+        var other = k
+        let last = other.removeLast()
+        other.append(last == "a" ? "b" : "a")   // заведомо != исходного хвоста
         XCTAssertFalse(ControlKey.matches(stored: k, offered: other))
         XCTAssertFalse(ControlKey.matches(stored: "", offered: ""))       // мусор
         XCTAssertFalse(ControlKey.matches(stored: k, offered: ""))

@@ -56,6 +56,10 @@ final class Supervisor {
 
     // применение
     private var appliedStruct = ""                    // структурный хеш рабочего конфига
+    /// TODO(1.2.0-⑥): страж до появления PUT /dns/swap — смена тел DNS-ролей
+    /// (flip direct↔туннель, перетык приложения) идёт структурным путём,
+    /// чтобы трафик и DNS не разъезжались. Со свапом — убрать, станет hot.
+    private var appliedRoles = ""                     // хеш тел role-* (hot-DNS)
     private let governor = RestartGovernor(coalesce: 2)   // коалесинг составов,
     // backoff bounce tun и watchdog «box мёртв» — все паузы в одном месте
     private var desired: [String: String] = [:]     // selector tag -> target
@@ -102,6 +106,7 @@ final class Supervisor {
         do {
             let json = try regenerateConfig()
             appliedStruct = ConfigBuilder.structuralHash(of: json) ?? ""
+            appliedRoles = ConfigBuilder.rolesHash(of: json) ?? ""
         } catch {
             lastError = "конфиг: \((error as NSError).localizedDescription)"
         }
@@ -222,10 +227,12 @@ final class Supervisor {
     }
 
     /// «Остальной трафик» (глобальный туннель): "direct" | id сервера.
-    /// Сервер↔сервер — hot (default селектора sel-global), direct↔туннель —
-    /// рестарт ядра (меняется dns.final = структурный хеш). Побег из «молчит
-    /// WAN» намеренно дёшев: этот путь не проходит через bounce-backoff
-    /// (тот гейтит только watchdog-рестарты), задержка — окно коалесинга ≤2 с.
+    /// Сервер↔сервер — hot (default селектора sel-global). direct↔туннель с
+    /// DNS v2 (шаг ②) структурно hot (пул/роли статичны), но пока демон не
+    /// делает PUT /dns/swap, flip ловит страж appliedRoles = рестарт ядра
+    /// (роли пекутся по desired). Побег из «молчит WAN» намеренно дёшев:
+    /// этот путь не проходит через bounce-backoff (тот гейтит только
+    /// watchdog-рестарты), задержка — окно коалесинга ≤2 с.
     /// В тюрьме (mode=.off) выбор всё равно запоминается: ядро молчит, но
     /// при следующем включении режим будет выбранный.
     func applyGlobalChoice(_ choice: String) -> ApplyResult {
@@ -400,7 +407,8 @@ final class Supervisor {
         }
         let running = runningBoxPid() != 0
         let booting = running && Date().timeIntervalSince(lastStart) < 8
-        if newStruct == appliedStruct, running, tunUp() || booting {
+        if newStruct == appliedStruct, (ConfigBuilder.rolesHash(of: json) ?? "") == appliedRoles,
+           running, tunUp() || booting {
             applySelectionsLocked()   // тумбла: перетыкаем selector'ы, ядро не трогаем
             // NEW-D(a) (раунд 5): мёртвый GET (боевой зомби со старым секретом) —
             // attempted==0 и счётчики молчат; без этой строки hot-select рапортовал
@@ -430,6 +438,7 @@ final class Supervisor {
             return .ok("изменения применятся через мгновение")
         }
         appliedStruct = newStruct
+        appliedRoles = ConfigBuilder.rolesHash(of: json) ?? ""
         governor.structuralRestarted(at: nowD)
         // снять блок из ЯДРА, а не только флаг: флаг в памяти мог быть уже
         // сброшен, а правила pf — остаться (иначе WAN заблокирован навсегда)
