@@ -27,6 +27,13 @@ xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
 # F-5 (ревью 30.11): /etc/awgapprouter с режимом СРАЗУ (install -d ставит его
 # и на существующий каталог): раньше chmod 0750 шёл после записи servers.json
 # с приватными ключами — окно world-traversable на чистой установке.
+# F-14 (раунд 2): symlink на чужой каталог — root chmod пройдёт по цели;
+# ставим только настоящие каталоги.
+for d in /usr/local/lib/awgapprouter /etc/awgapprouter; do
+    if [ -L "$d" ]; then
+        echo "ОШИБКА: $d — symlink, отказ (возможная подмена пути)" >&2; exit 1
+    fi
+done
 install -d -m 0755 /usr/local/lib/awgapprouter
 install -d -m 0750 /etc/awgapprouter
 

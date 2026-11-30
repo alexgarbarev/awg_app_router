@@ -722,8 +722,16 @@ public final class MainViewController: NSViewController {
             default:      statusLabel.stringValue += " · остальное через туннель"
             }
         }
-        if let err = status?.lastError, !err.isEmpty, status?.mode != .running {
-            statusLabel.stringValue = err
+        if let err = status?.lastError, !err.isEmpty {
+            if status?.mode != .running {
+                statusLabel.stringValue = err
+            } else {
+                // F-10 (раунд 2): отложенный apply (коалесинг) может фейлиться
+                // уже после «ok» — при running ошибка дописывается в строку,
+                // иначе GUI рапортует тихое «всё хорошо» при мёртвом применении
+                let short = err.count > 60 ? String(err.prefix(57)) + "…" : err
+                statusLabel.stringValue += " · ⚠ \(short)"
+            }
         }
         showUpdateNotice(stale: stale, offline: offline)
     }

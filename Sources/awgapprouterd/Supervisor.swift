@@ -240,6 +240,11 @@ final class Supervisor {
                                                   ofItemAtPath: Paths.globalChoice)
         } catch {
             globalChoice = previous
+            // F-12 (ревью-раунд 2): откат должен быть и на диске — иначе
+            // «неудавшийся» выбор переживёт рестарт демона
+            try? Data(previous.utf8).write(to: URL(fileURLWithPath: Paths.globalChoice))
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600],
+                                                   ofItemAtPath: Paths.globalChoice)
             return .fail("не удалось сохранить выбор: \(error.localizedDescription)")
         }
         NSLog("awgapprouterd: остальной трафик: %@", normalized)
