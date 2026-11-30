@@ -1,0 +1,146 @@
+# Наш патч к amnezia-box (applies на пин из scripts/fetch-vendor.sh, git apply -p1).
+# PUT /dns/swap в Clash API: горячая замена DNS-транспорта по существующему
+# тегу — ядро 1.2.0 «route = трафик + DNS» переключает резолвер сущности без
+# рестарта (matchDNS резолвит транспорт по тегу на каждый запрос, а Create()
+# апстрима атомарно стартует новый транспорт до замены старого).
+# Ограничения: только существующий тег (404 иначе), fakeip запрещён (400),
+# после успеха ClearCache (кэш без independent_cache ключуется вопросом).
+# Контракт проверяется харнесом: scripts/verify-dns-swap.sh (11 сценариев).
+# (c) 2026 Aleksey Garbarev — public domain / WTFPL; для GPL-совместимости
+# распространяется вместе с бинарём как часть complete corresponding source.
+# При апгрейде пина: git -C vendor/amnezia-box apply --check ../../patches/awg-dns-swap.patch
+# — конфликты значит апстрим изменил clashapi/dns.go|server.go — см. скилл core-upgrade.
+diff --git a/experimental/clashapi/dns.go b/experimental/clashapi/dns.go
+index 4f850f8..c517e4c 100644
+--- a/experimental/clashapi/dns.go
++++ b/experimental/clashapi/dns.go
+@@ -2,20 +2,25 @@ package clashapi
+ 
+ import (
+ 	"context"
++	"encoding/json"
++	"io"
+ 	"net/http"
+ 
+ 	"github.com/sagernet/sing-box/adapter"
+ 	C "github.com/sagernet/sing-box/constant"
++	"github.com/sagernet/sing-box/log"
+ 	"github.com/sagernet/sing/common"
++	"github.com/sagernet/sing/common/json/badjson"
+ 
+ 	"github.com/go-chi/chi/v5"
+ 	"github.com/go-chi/render"
+ 	"github.com/miekg/dns"
+ )
+ 
+-func dnsRouter(router adapter.DNSRouter) http.Handler {
++func dnsRouter(router adapter.DNSRouter, registry adapter.DNSTransportRegistry, manager adapter.DNSTransportManager, logFactory log.Factory, rootCtx context.Context) http.Handler {
+ 	r := chi.NewRouter()
+ 	r.Get("/query", queryDNS(router))
++	r.Put("/swap", swapDNSTransport(router, registry, manager, logFactory.NewLogger("dns-swap"), rootCtx))
+ 	return r
+ }
+ 
+@@ -80,3 +85,89 @@ func queryDNS(router adapter.DNSRouter) func(w http.ResponseWriter, r *http.Requ
+ 		render.JSON(w, r, responseData)
+ 	}
+ }
++
++// [AMNEZIA-BOX PATCH] Put /dns/swap: горячая замена DNS-транспорта по тегу.
++// Тело — объект dns-сервера как в конфигах ("tag","type" + опции транспорта).
++// Семантика: только замена существующего тега (создание новых тегов здесь не
++// нужен); fakeip не трогаем; после успеха обязателен ClearCache — кэш без
++// independent_cache ключуется только вопросом и иначе отдаст старый ответ.
++// Create() стартап-путём: новый транспорт стартует ДО замены старого, при
++// ошибке создания/старта старый не тронут. Если упадёт сам close старого
++// (для udp/https на практике не бывало) — тег останется на закрытом
++// старом: лечится повторным свапом (Create идемпотентен по тегу).
++// Detour/outbound резолвится по rootCtx (service-провайдеры), а не по
++// http-контексту.
++type swapDNSServerSchema struct {
++	Tag  string `json:"tag"`
++	Type string `json:"type"`
++}
++
++func swapDNSTransport(
++	router adapter.DNSRouter,
++	registry adapter.DNSTransportRegistry,
++	manager adapter.DNSTransportManager,
++	logger log.ContextLogger,
++	rootCtx context.Context,
++) func(http.ResponseWriter, *http.Request) {
++	return func(w http.ResponseWriter, r *http.Request) {
++		if registry == nil || manager == nil {
++			render.Status(r, http.StatusServiceUnavailable)
++			render.JSON(w, r, newError("dns transport manager unavailable"))
++			return
++		}
++		content, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64*1024))
++		if err != nil {
++			render.Status(r, http.StatusBadRequest)
++			render.JSON(w, r, newError("read request body: "+err.Error()))
++			return
++		}
++		var schema swapDNSServerSchema
++		err = json.Unmarshal(content, &schema)
++		if err != nil {
++			render.Status(r, http.StatusBadRequest)
++			render.JSON(w, r, ErrBadRequest)
++			return
++		}
++		if schema.Tag == "" || schema.Type == "" {
++			render.Status(r, http.StatusBadRequest)
++			render.JSON(w, r, newError("tag and type are required"))
++			return
++		}
++		if schema.Type == C.DNSTypeFakeIP {
++			render.Status(r, http.StatusBadRequest)
++			render.JSON(w, r, newError("cannot swap to fakeip transport"))
++			return
++		}
++		transport, loaded := manager.Transport(schema.Tag)
++		if !loaded {
++			render.Status(r, http.StatusNotFound)
++			render.JSON(w, r, newError("dns transport not found: "+schema.Tag))
++			return
++		}
++		if transport.Type() == C.DNSTypeFakeIP {
++			render.Status(r, http.StatusBadRequest)
++			render.JSON(w, r, newError("cannot replace fakeip transport: "+schema.Tag))
++			return
++		}
++		options, loaded := registry.CreateOptions(schema.Type)
++		if !loaded {
++			render.Status(r, http.StatusBadRequest)
++			render.JSON(w, r, newError("unknown transport type: "+schema.Type))
++			return
++		}
++		err = badjson.UnmarshallExcludedContext(r.Context(), content, &schema, options)
++		if err != nil {
++			render.Status(r, http.StatusBadRequest)
++			render.JSON(w, r, newError("parse transport options: "+err.Error()))
++			return
++		}
++		err = manager.Create(rootCtx, logger, schema.Tag, schema.Type, options)
++		if err != nil {
++			render.Status(r, http.StatusInternalServerError)
++			render.JSON(w, r, newError(err.Error()))
++			return
++		}
++		router.ClearCache()
++		render.NoContent(w, r)
++	}
++}
+diff --git a/experimental/clashapi/server.go b/experimental/clashapi/server.go
+index 3a2d482..715bfaa 100644
+--- a/experimental/clashapi/server.go
++++ b/experimental/clashapi/server.go
+@@ -126,7 +126,7 @@ func NewServer(ctx context.Context, logFactory log.ObservableFactory, options op
+ 		r.Mount("/script", scriptRouter())
+ 		r.Mount("/profile", profileRouter())
+ 		r.Mount("/cache", cacheRouter(ctx))
+-		r.Mount("/dns", dnsRouter(s.dnsRouter))
++		r.Mount("/dns", dnsRouter(s.dnsRouter, service.FromContext[adapter.DNSTransportRegistry](ctx), service.FromContext[adapter.DNSTransportManager](ctx), logFactory, ctx))
+ 
+ 		s.setupMetaAPI(r)
+ 	})

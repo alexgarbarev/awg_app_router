@@ -12,7 +12,7 @@ description: Ритуал обновления ядра (amnezia-box / amneziawg
 
 | Что | Пин здесь | Наш патч |
 |---|---|---|
-| amnezia-box | `scripts/fetch-vendor.sh` → `AMNEZIA_BOX_PIN` | `patches/amnezia-box-tun-dns.patch` (поле `dns` awg-outbound → gVisor netstack) |
+| amnezia-box | `scripts/fetch-vendor.sh` → `AMNEZIA_BOX_PIN` | `patches/amnezia-box-tun-dns.patch` (поле `dns` awg-outbound → gVisor netstack); `patches/awg-dns-swap.patch` (`PUT /dns/swap` в Clash API — hot-замена DNS-транспорта по тегу) |
 | amneziawg-go | там же → `AMNEZIAWG_GO_PIN` | — |
 
 ## Порядок (по шагам, без «просто стяни main»)
@@ -25,9 +25,10 @@ description: Ритуал обновления ядра (amnezia-box / amneziawg
    Варианты при падении:
    - апстрим добавил своё поле `dns` (или сломал наши места) → решить руками:
      либо выбросить патч (и выкинуть `"dns"` из `ConfigBuilder`, если смысл
-     поменялся), либо перевыпустить patch поверх нового пина
-     (`git -C vendor/amnezia-box diff > patches/amnezia-box-tun-dns.patch`,
-     шапку-комментарий сохранить);
+     поменялся), либо перевыпустить patch поверх нового пина (править дерево,
+     потом экспорт по путям патча, шапку-комментарий сохранить:
+     `git -C vendor/amnezia-box diff -- option/awg.go protocol/awg transport/awg > patches/amnezia-box-tun-dns.patch`,
+     аналогично `-- experimental/clashapi > patches/awg-dns-swap.patch`);
    - запрет: собирать «временно без патча» — DNS в TUN ломается ТИХО.
 4. **Контракты, которые читает наш Swift** — проверить grep'ом/чтением апстрима:
    - схема конфига: outbounds `awg` (поля: private_key, address, dns, jc/jspawn…,
@@ -36,12 +37,23 @@ description: Ритуал обновления ядра (amnezia-box / amneziawg
    - REST: `GET /proxies` (`now` у urltest/selector), `PUT /proxies/<tag>`
      `{"name":…}` → 204, Bearer-секрет. Это же и для будущего WS `/proxies`
      (план 1.2.0, событийная модель);
+   - REST (наш патч): `PUT /dns/swap` телом `{tag,type,…опции}` → 204 и
+     `GET /dns/query` по тому же имени показывает новый резолвер (свап по
+     существующему тегу hot: `matchDNS` резолвит транспорт по тегу per-query;
+     handler обязан делать ClearCache — кэш без independent_cache ключуется
+     вопросом); невалидное тело/тип/fakeip → 400, чужой tag → 404, сбой
+     Create (битый detour) → 5xx и СТАРЫЙ транспорт жив (Create стартует
+     новый до замены). Проверка без root: `scripts/verify-dns-swap.sh`
+     (ядро без TUN, два фейковых UDP-DNS); апстрим не должен был трогать
+     `experimental/clashapi/dns.go|server.go` — там наши hunk'и;
    - поведение TUN: `useIntegratedTun=false` → системный utun от Go-`tun` (наш
      случай) против gVisor — не поехал ли выбор.
    Едет контракт → меняем `ConfigBuilder`/`Supervisor.clashRequest` + тесты
    (Kit) в том же коммите, а не «потом».
 5. **Смоук-тест ядра** (без него пин не менять — правило пина):
    - сборка: `scripts/fetch-vendor.sh && scripts/build-core.sh` → бинарь, `go vet` чисто;
+   - контрактные харнесы (без sudo): `scripts/verify-dns-swap.sh` — зелёная
+     матрица из 11 сценариев на собранном бинаре;
    - живой прогон (нужен sudo-доступ): установить демон, включить защиту —
      handшейк AWG (сервер онлайн в GUI), DNS из TUN (`dig @<tun-dns>` и обычный
      резолв из-под защищённого приложения), per-app: трафик приложения идёт
