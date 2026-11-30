@@ -1,0 +1,143 @@
+import XCTest
+@testable import AWGAppRouterKit
+
+/// Шаг 1.2.0-⑨ (Swift-половина): тумбл «включая дерево процессов».
+/// GUI-сущность с processTree=true отдаёт ВТОРОЕ правило (route и dns) с
+/// движковым условием process_chain_regex (патч awg-process-chain): матчит,
+/// если ЛЮБОЙ путь цепочки self+предков совпадает. Это закрывает дыру
+/// «Claude.app породил bash→curl, curl ушёл с реальным IP». CLI-строки не
+/// цепляются намеренно (план: «запущено из…» для CLI не нужно).
+final class ProcessTreeTests: XCTestCase {
+
+    private func conf(host: String) -> String {
+        """
+        [Interface]
+        PrivateKey = rc6dMoHMOV7YmgT1u4bShwJTH4gt+ZQeERsIRfnou84=
+        Address = 10.8.1.4/32
+        DNS = 172.29.172.254
+        MTU = 1420
+
+        [Peer]
+        PublicKey = RPAMt8K1rgm6gV0WM7vlh/sUk8jn953yMf65HZ8LsLw=
+        PresharedKey = jLv+g4pVQQ+N04COKlUyCeAttms38cD/XBll4tOFD5s=
+        Endpoint = \(host):31101
+        PersistentKeepalive = 25
+        """
+    }
+
+    private func builder(apps: [AppRule]) throws -> ConfigBuilder {
+        ConfigBuilder(
+            servers: [.init(id: "srv-1",
+                            profile: try ConfParser.parse(text: conf(host: "203.0.113.1"),
+                                                          name: "s1"),
+                            enabled: true)],
+            apps: apps, lists: [], gateway: "192.168.1.1", globalChoice: "direct")
+    }
+
+    private struct Rules {
+        var route: [[String: Any]]
+        var dns: [[String: Any]]
+    }
+
+    private func rules(_ b: ConfigBuilder) throws -> Rules {
+        let data = try b.buildJSON().data(using: .utf8)!
+        let root = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        return Rules(
+            route: (root["route"] as? [String: Any])?["rules"] as? [[String: Any]] ?? [],
+            dns: ((root["dns"] as? [String: Any])?["rules"] as? [[String: Any]]) ?? [])
+    }
+
+    private func firstIndex(_ rules: [[String: Any]], _ key: String) -> Int? {
+        rules.firstIndex { $0[key] != nil }
+    }
+
+    // MARK: GUI-сущность с деревом
+
+    func testBundleAppWithTreeEmitsChainRuleRightAfterBase() throws {
+        let app = AppRule(name: "Claude",
+                          path: "/Applications/Claude.app/Contents/MacOS/Claude",
+                          bundlePath: "/Applications/Claude.app",
+                          processTree: true)
+        let r = try rules(builder(apps: [app]))
+        let base = try XCTUnwrap(firstIndex(r.route, "process_path_regex"))
+        let next = r.route[base + 1]
+        XCTAssertEqual(next["process_chain_regex"] as? [String],
+                       ["^/Applications/Claude\\.app/.*"])
+        XCTAssertEqual(next["outbound"] as? String,
+                       r.route[base]["outbound"] as? String,
+                       "цепочка едет на ТОТ ЖЕ селектор, что база")
+        XCTAssertEqual(next["action"] as? String, "route")
+        // зеркало в dns: тот же condition, та же роль
+        let dbase = try XCTUnwrap(firstIndex(r.dns, "process_path_regex"))
+        let dnext = r.dns[dbase + 1]
+        XCTAssertEqual(dnext["process_chain_regex"] as? [String],
+                       ["^/Applications/Claude\\.app/.*"])
+        XCTAssertEqual(dnext["server"] as? String, r.dns[dbase]["server"] as? String)
+    }
+
+    func testBinaryOnlyAppTreeChainsExactPath() throws {
+        // нет бандла (бинарь вне .app) — база process_path, цепочка — точный
+        // путь этим же бинарём (per-element regex не умеет «==», якорим)
+        let app = AppRule(name: "tool", path: "/opt/tool/bin/tool",
+                          bundlePath: nil, includeChildren: false,
+                          processTree: true)
+        let r = try rules(builder(apps: [app]))
+        let base = try XCTUnwrap(firstIndex(r.route, "process_path"))
+        XCTAssertEqual(r.route[base + 1]["process_chain_regex"] as? [String],
+                       ["^/opt/tool/bin/tool$"])
+    }
+
+    // MARK: выключено / CLI
+
+    func testTreeOffEmitsNoChainAnywhere() throws {
+        // старый state.json и CLI-созданные сущности: ключа нет → false →
+        // поведение байт-в-байт как до шага ⑨
+        let app = AppRule(name: "Claude",
+                          path: "/Applications/Claude.app/Contents/MacOS/Claude",
+                          bundlePath: "/Applications/Claude.app")
+        let r = try rules(builder(apps: [app]))
+        XCTAssertTrue((r.route + r.dns).allSatisfy { $0["process_chain_regex"] == nil })
+    }
+
+    func testCLINeverChains() throws {
+        let cli = AppRule(name: "curl", path: "/usr/bin/curl", bundlePath: nil,
+                          includeChildren: false, isCLI: true, processTree: true)
+        let r = try rules(builder(apps: [cli]))
+        XCTAssertTrue((r.route + r.dns).allSatisfy { $0["process_chain_regex"] == nil },
+                      "план ⑨: CLI-строки остаются process_name")
+        XCTAssertTrue((r.route + r.dns).contains { ($0["process_name"] as? String) == "curl" })
+    }
+
+    // MARK: миграция Codable
+
+    func testDecodingOldStateMeansTreeOff() throws {
+        let old = #"[{"name":"a","path":"/a","includeChildren":true,"serverID":"srv-1"}]"#
+        let apps = try JSONDecoder().decode([AppRule].self, from: Data(old.utf8))
+        XCTAssertEqual(apps.first?.processTree, false)
+    }
+
+    func testTreeRoundTripsThroughJSON() throws {
+        let app = AppRule(name: "a", path: "/a", processTree: true)
+        let data = try JSONEncoder().encode([app])
+        let text = String(data: data, encoding: .utf8)!
+        XCTAssertTrue(text.contains("\"processTree\":true"))
+        XCTAssertEqual(try JSONDecoder().decode([AppRule].self, from: data), [app])
+    }
+
+    // MARK: коммутация: тумбл дерева — структурный путь, не hot
+
+    func testTreeToggleIsStructuralNotHot() throws {
+        let off = try builder(apps: [AppRule(name: "a",
+                                             path: "/Applications/A.app/Contents/MacOS/A",
+                                             bundlePath: "/Applications/A.app")]).buildJSON()
+        let on = try builder(apps: [AppRule(name: "a",
+                                            path: "/Applications/A.app/Contents/MacOS/A",
+                                            bundlePath: "/Applications/A.app",
+                                            processTree: true)]).buildJSON()
+        XCTAssertNotEqual(ConfigBuilder.structuralHash(of: off),
+                          ConfigBuilder.structuralHash(of: on),
+                          "правила движка меняются — без рестарта ядра не прокатить")
+        XCTAssertEqual(ConfigBuilder.roleSwapPlan(appliedJSON: off, newJSON: on), .unchanged,
+                       "роли не двинуты: рестарт структурный, свапать нечего")
+    }
+}

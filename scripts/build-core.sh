@@ -9,8 +9,9 @@ cd vendor/amnezia-box
 # не ложится (апстрим уехал) — падать, а не собирать без него:
 # бинарь без tun-dns ломает DNS в TUN тихо (ConfigBuilder пишет e["dns"],
 # апстрим его игнорит); без dns-swap daemon не сможет делать hot-переключение
-# резолверов (PUT /dns/swap -> 404).
-for PATCH in ../../patches/amnezia-box-tun-dns.patch ../../patches/awg-dns-swap.patch; do
+# резолверов (PUT /dns/swap -> 404); без process-chain конфиг с правилами
+# «включая дерево процессов» падает на загрузке (unknown field process_chain_regex).
+for PATCH in ../../patches/amnezia-box-tun-dns.patch ../../patches/awg-dns-swap.patch ../../patches/awg-process-chain.patch; do
     if git apply --check "$PATCH" 2>/dev/null; then
         git apply "$PATCH"
         echo "патч $(basename "$PATCH") применён"

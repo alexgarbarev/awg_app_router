@@ -12,7 +12,7 @@ description: Ритуал обновления ядра (amnezia-box / amneziawg
 
 | Что | Пин здесь | Наш патч |
 |---|---|---|
-| amnezia-box | `scripts/fetch-vendor.sh` → `AMNEZIA_BOX_PIN` | `patches/amnezia-box-tun-dns.patch` (поле `dns` awg-outbound → gVisor netstack); `patches/awg-dns-swap.patch` (`PUT /dns/swap` в Clash API — hot-замена DNS-транспорта по тегу) |
+| amnezia-box | `scripts/fetch-vendor.sh` → `AMNEZIA_BOX_PIN` | `patches/amnezia-box-tun-dns.patch` (поле `dns` awg-outbound → gVisor netstack); `patches/awg-dns-swap.patch` (`PUT /dns/swap` в Clash API — hot-замена DNS-транспорта по тегу); `patches/awg-process-chain.patch` (условие `process_chain_regex`: матчинг по цепочке предков процесса, route+dns) |
 | amneziawg-go | там же → `AMNEZIAWG_GO_PIN` | — |
 
 ## Порядок (по шагам, без «просто стяни main»)
@@ -28,7 +28,8 @@ description: Ритуал обновления ядра (amnezia-box / amneziawg
      поменялся), либо перевыпустить patch поверх нового пина (править дерево,
      потом экспорт по путям патча, шапку-комментарий сохранить:
      `git -C vendor/amnezia-box diff -- option/awg.go protocol/awg transport/awg > patches/amnezia-box-tun-dns.patch`,
-     аналогично `-- experimental/clashapi > patches/awg-dns-swap.patch`);
+     аналогично `-- experimental/clashapi > patches/awg-dns-swap.patch` и
+     `-- common/process option/rule.go option/rule_dns.go route/rule route/rule_conds.go route/router.go > patches/awg-process-chain.patch`);
    - запрет: собирать «временно без патча» — DNS в TUN ломается ТИХО.
 4. **Контракты, которые читает наш Swift** — проверить grep'ом/чтением апстрима:
    - схема конфига: outbounds `awg` (поля: private_key, address, dns, jc/jspawn…,
@@ -46,6 +47,18 @@ description: Ритуал обновления ядра (amnezia-box / amneziawg
      новый до замены). Проверка без root: `scripts/verify-dns-swap.sh`
      (ядро без TUN, два фейковых UDP-DNS); апстрим не должен был трогать
      `experimental/clashapi/dns.go|server.go` — там наши hunk'и;
+   - конфиг (наш патч): `process_chain_regex` в route- и dns-правилах —
+     per-element regex по self+предкам (глубина ≤ 8, launchd не включается,
+     pid-reuse отсекается start-time); пустая цепочка не матчит никогда.
+     `check -c` обязан принимать условие и падать на битом regex
+     (`parse rule[i]: process_chain_regex`); collect-флаг взводится только
+     при наличии условия в `options.Rules`/`dns.Rules` (`route.NewRouter` →
+     `process.SetProcessChainEnabled`) — внутри ruleset-ов условие флаг НЕ
+     взведёт и тихо не сматчится (наш генератор ruleset-ы не эмитит; при
+     апгрейде, если начнём эмитить — править предикат флага). Кэш цепочки:
+     запись живёт, пока pid «тот же» (start-time сек+µs и ppid не менялись);
+     юниты внутри патча: `scripts/test-core.sh` (обход/кэш/циклы, rule-предмет,
+     живой darwin-обход без root);
    - поведение TUN: `useIntegratedTun=false` → системный utun от Go-`tun` (наш
      случай) против gVisor — не поехал ли выбор.
    Едет контракт → меняем `ConfigBuilder`/`Supervisor.clashRequest` + тесты
@@ -53,7 +66,9 @@ description: Ритуал обновления ядра (amnezia-box / amneziawg
 5. **Смоук-тест ядра** (без него пин не менять — правило пина):
    - сборка: `scripts/fetch-vendor.sh && scripts/build-core.sh` → бинарь, `go vet` чисто;
    - контрактные харнесы (без sudo): `scripts/verify-dns-swap.sh` — зелёная
-     матрица из 11 сценариев на собранном бинаре;
+     матрица из 11 сценариев на собранном бинаре; `scripts/test-core.sh` —
+     Go-юниты пропатченного дерева (цепочка процессов: обход/глубина/циклы/
+     живой darwin-обход; rule-предмет process_chain_regex);
    - живой прогон (нужен sudo-доступ): установить демон, включить защиту —
      handшейк AWG (сервер онлайн в GUI), DNS из TUN (`dig @<tun-dns>` и обычный
      резолв из-под защищённого приложения), per-app: трафик приложения идёт

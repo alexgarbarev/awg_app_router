@@ -325,8 +325,8 @@ public struct ConfigBuilder {
         // туннель приложения; утечки нет (домен белым списком и так наружу),
         // возможен GeoDNS-перекос ответа. AI-ключевые слова — страховка после
         // сущностей и списков.
-        var dnsRules: [[String: Any]] = apps.enumerated().map { i, app in
-            app.dnsRule(server: Self.dnsRoleApp(appIndex: i))
+        var dnsRules: [[String: Any]] = apps.enumerated().flatMap { i, app in
+            app.dnsRules(server: Self.dnsRoleApp(appIndex: i))
         }
         for (i, list) in lists.enumerated() where !list.isEmpty {
             if let r = list.dnsRule(server: Self.dnsRoleList(listIndex: i)) {
@@ -343,7 +343,7 @@ public struct ConfigBuilder {
             ["action": "route", "outbound": "direct", "ip_cidr": Self.lanCIDRs],
         ]
         for (i, app) in apps.enumerated() {
-            routeRules.append(app.routeRule(outbound: Self.selectorTag(appIndex: i)))
+            routeRules.append(contentsOf: app.routeRules(outbound: Self.selectorTag(appIndex: i)))
         }
         // списки после приложений (важнее), до AI-страховки (план v2, шаг ④)
         for (i, list) in lists.enumerated() where !list.isEmpty {

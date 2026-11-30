@@ -133,7 +133,11 @@ structuralHash: из хэша исключаются (а) default селекто
    DNSRoleSwapPlanTests (мёртвый тумбл планит роль в block-тело).
 8. ✅ Миграция: закрыто шагом ④ — Codable decodeIfPresent во всех моделях,
    пустые списки не плодят селекторы/роли, отсутствующий lists.json = [].
- 9. Патч process-chain (см. ниже) + per-entity тумбл «включая дерево процессов».
+ 9. ✅ Патч process-chain (awg-process-chain.patch: процессная цепочка
+   self+предки, per-element regex, route+dns, darwin-коллектор sysctl+кэш) +
+   per-entity тумбл «включая дерево процессов» (GUI default ON, CLI не
+   цепляется, старый state = off). Юниты внутри патча (test-core.sh 12) +
+   ProcessTreeTests (7). Смоук боя — docs/live-verification.md §9.
 
 ## Патч process-chain (второй Go-патч, patches/awg-process-chain.patch)
 

@@ -40,7 +40,9 @@ FILES=(
   scripts/fetch-vendor.sh
   patches/amnezia-box-tun-dns.patch
   patches/awg-dns-swap.patch
+  patches/awg-process-chain.patch
   scripts/verify-dns-swap.sh
+  scripts/test-core.sh
   Tests/AWGAppRouterKitTests/ConfigReferenceTests.swift
   CHANGELOG.md
 )
@@ -102,6 +104,8 @@ chk_abs() { # chk_abs <что> <файл-в-снапшоте> <ERE-анти-па
   # даёт бинарь с тихо сломанным DNS в TUN)
   chk "ядро: наш патч в репо"               patches/amnezia-box-tun-dns.patch      '^diff --git'                 4
   chk "ядро: dns-swap патч в репо"          patches/awg-dns-swap.patch             '^diff --git'                 2
+  chk "ядро: process-chain патч в репо"     patches/awg-process-chain.patch        '^diff --git'                 5
+  chk "ядро: юниты пропатченного дерева"    scripts/test-core.sh                   'go test'                     1
   chk "ядро: контракт-харнес dns-swap"      scripts/verify-dns-swap.sh             'dns/swap'                    3
   chk "ядро: сборка применяет патч"         scripts/build-core.sh                  'git apply'                   2
   chk "конфиг: страж ссылок на теги (F-2)"  Tests/AWGAppRouterKitTests/ConfigReferenceTests.swift 'висячий'      5
@@ -119,11 +123,30 @@ else
   echo "FAIL  python-сид: не компилируется или блок не найден" >> "$C"
 fi
 
+# F-8 (ревью ⑨): grep-naleпки не доказывают, что тесты зелёные — реальные
+# прогоны с логом рядом с machine-checks. Дорого по времени — и правильно,
+# ритуал перед ревью, не в цикле правок.
+if [ -d vendor/amnezia-box ]; then
+  if scripts/test-core.sh > "$OUT/test-core.log" 2>&1; then
+    echo "PASS  прогон: go-юниты пропатченного дерева (test-core.log)" >> "$C"
+  else
+    echo "FAIL  прогон: go-юниты пропатченного дерева — см. $OUT/test-core.log" >> "$C"
+  fi
+else
+  echo "SKIP  прогон: go-юниты (нет vendor/amnezia-box — fetch-vendor+build-core)" >> "$C"
+fi
+if swift test --filter 'AWGAppRouterKitTests' > "$OUT/swift-kit.log" 2>&1; then
+  echo "PASS  прогон: swift Kit-набор (swift-kit.log)" >> "$C"
+else
+  echo "FAIL  прогон: swift Kit-набор — см. $OUT/swift-kit.log" >> "$C"
+fi
+
 # REVIEW-PROMPT: то, что основной агент передаёт субагенту одним куском
 cat > "$OUT/REVIEW-PROMPT.txt" <<EOF
 Проведи въедливый ревью по снапшоту каталога $OUT (файлы — полная версия на ref $REF).
 Диапазон диффа: $RANGE. Чек-лист риск-зон: .opencode/skills/release-review/references/checklist.md
 (пройтись по всем разделам). Дифф: $OUT/diff.patch. Машинные-чеки (подсказка): $OUT/machine-checks.txt
+Реальные прогоны тестов (не греп): $OUT/test-core.log и $OUT/swift-kit.log, если есть.
 Формат ответа — по твоей системе: чек-лист PASS/FAIL, таблица находок, «чего я не увидел».
 EOF
 

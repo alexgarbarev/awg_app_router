@@ -9,20 +9,28 @@ public struct AppRule: Codable, Equatable, Identifiable {
     public var includeChildren: Bool  // хелперы Electron/Chromium матчатся regex по каталогу .app
     public var isCLI: Bool            // матчится по process_name (basename), без пути
     public var serverID: String       // "srv-1"; "" = первый включённый сервер
+    /// Шаг 1.2.0-⑨ «включая дерево процессов»: ВТОРОЕ правило движка с
+    /// process_chain_regex (патч awg-process-chain) — трафик и DNS процессов,
+    /// ПОРОЖДЁННЫХ этим приложением (Claude→bash→curl), едут тем же маршрутом.
+    /// CLI-строки не цепляются намеренно; старые state.json = false (поведение
+    /// до шага ⑨ байт-в-байт), GUI по умолчанию включает.
+    public var processTree: Bool
 
     public init(name: String, path: String, bundlePath: String? = nil,
-                includeChildren: Bool = true, isCLI: Bool = false, serverID: String = "") {
+                includeChildren: Bool = true, isCLI: Bool = false, serverID: String = "",
+                processTree: Bool = false) {
         self.name = name
         self.path = path
         self.bundlePath = bundlePath
         self.includeChildren = includeChildren
         self.isCLI = isCLI
         self.serverID = serverID
+        self.processTree = processTree
     }
 
-    // старые state.json без serverID — decodeIfPresent
+    // старые state.json без serverID/processTree — decodeIfPresent
     private enum CodingKeys: String, CodingKey {
-        case name, path, bundlePath, includeChildren, isCLI, serverID
+        case name, path, bundlePath, includeChildren, isCLI, serverID, processTree
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -32,6 +40,7 @@ public struct AppRule: Codable, Equatable, Identifiable {
         includeChildren = try c.decodeIfPresent(Bool.self, forKey: .includeChildren) ?? true
         isCLI = try c.decodeIfPresent(Bool.self, forKey: .isCLI) ?? false
         serverID = try c.decodeIfPresent(String.self, forKey: .serverID) ?? ""
+        processTree = try c.decodeIfPresent(Bool.self, forKey: .processTree) ?? false
     }
 
     /// Ядро процессных условий сущности (общее для route- и DNS-правил — дрейф
@@ -48,27 +57,51 @@ public struct AppRule: Codable, Equatable, Identifiable {
         return ["process_path": path]
     }
 
-    /// sing-box route rule для этого приложения на указанный outbound.
-    public func routeRule(outbound: String) -> [String: Any] {
-        var r = processConditions()
-        r["action"] = "route"
-        r["outbound"] = outbound
-        return r
+    /// Условие дерева (шаг ⑨): тот же паттерн, что базовое условие, но по
+    /// цепочке self+предков: бандл → «^<бандл>/.*», бинарь → «^<путь>$»
+    /// (per-element regex ядра, self входит в цепочку). CLI — никогда
+    /// (process_name-семантика «запущено из…» не нужна, план ⑨).
+    private func chainConditions() -> [String: Any]? {
+        guard processTree, !isCLI else { return nil }
+        if includeChildren, let bundle = bundlePath ?? Self.bundleFromPath(path) {
+            return ["process_chain_regex": ["^" + AWGProfileTools.regexEscaped(bundle) + "/.*"]]
+        }
+        return ["process_chain_regex": ["^" + AWGProfileTools.regexEscaped(path) + "$"]]
     }
 
-    /// DNS-правило той же сущности (шаг 1.2.0-③ «route = DNS»): те же
-    /// процессные условия, что у routeRule, но server = DNS-роль приложения.
+    /// sing-box route rules этого приложения на указанный outbound: база, а
+    /// при processTree — следом правило дерева (тот же outbound; Порядок
+    /// «сразу за базой» сохраняет соседство сущностей в списке правил).
+    public func routeRules(outbound: String) -> [[String: Any]] {
+        var base = processConditions()
+        base["action"] = "route"
+        base["outbound"] = outbound
+        guard let chain = chainConditions() else { return [base] }
+        var c = chain
+        c["action"] = "route"
+        c["outbound"] = outbound
+        return [base, c]
+    }
+
+    /// DNS-правила той же сущности (шаг 1.2.0-③ «route = DNS»): те же
+    /// процессные условия, что у routeRules, но server = DNS-роль приложения;
+    /// при processTree — зеркало дерева (DNS порождённого curl резолвится
+    /// маршрутом приложения).
     /// ОГРАНИЧЕНИЕ (ревью ③, F-2/F-3): матчинг — по ВЛАДЕЛЬЦУ UDP-сокета
     /// запроса. Работает для приложений со своим резолвером (Chromium/Electron,
     /// Go, dig); приложения на getaddrinfo резолвит общий mDNSResponder — его
     /// запросы идут в role-final (и кэшируются системно), per-app DNS для них
     /// принципиально недостижим на TUN-архитектуре. Трафик при этом пинится
     /// всегда (route-пакеты принадлежат самому процессу).
-    public func dnsRule(server: String) -> [String: Any] {
-        var r = processConditions()
-        r["action"] = "route"
-        r["server"] = server
-        return r
+    public func dnsRules(server: String) -> [[String: Any]] {
+        var base = processConditions()
+        base["action"] = "route"
+        base["server"] = server
+        guard let chain = chainConditions() else { return [base] }
+        var c = chain
+        c["action"] = "route"
+        c["server"] = server
+        return [base, c]
     }
 
     /// Самолечение для записей, сохранённых старыми сборками (bundlePath nil).

@@ -120,6 +120,12 @@ final class Store {
         save()
     }
 
+    func setProcessTree(_ value: Bool, at index: Int) {
+        guard apps.indices.contains(index) else { return }
+        apps[index].processTree = value
+        save()
+    }
+
     func setAppServer(_ serverID: String, at index: Int) {
         guard apps.indices.contains(index) else { return }
         apps[index].serverID = serverID

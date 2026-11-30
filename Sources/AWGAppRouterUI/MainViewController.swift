@@ -131,11 +131,15 @@ public final class MainViewController: NSViewController {
         appsBar.orientation = .horizontal
         appsBar.spacing = 8
 
-        for (id, title, width) in [("name", "Приложение", CGFloat(140)),
-                                    ("server", "Сервер", CGFloat(110)),
-                                    ("conns", "Соединения", CGFloat(92)),
-                                    ("kids", "Хелперы", CGFloat(62)),
-                                    ("path", "Путь", CGFloat(170))] {
+        // суммарная ширина колонок должна влезать в «сжато в минимум» окна
+        // (WindowGeometryTests): с появлением «Дерева» (шаг ⑨) остальные
+        // поджатны, бюджет 560-24 не превышаем
+        for (id, title, width) in [("name", "Приложение", CGFloat(132)),
+                                    ("server", "Сервер", CGFloat(100)),
+                                    ("conns", "Соединения", CGFloat(84)),
+                                    ("kids", "Хелперы", CGFloat(58)),
+                                    ("tree", "Дерево", CGFloat(58)),
+                                    ("path", "Путь", CGFloat(140))] {
             let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
             col.title = title
             col.width = width
@@ -639,7 +643,7 @@ public final class MainViewController: NSViewController {
         if view.window?.firstResponder is NSText { return }   // не мешать вводу
         let sig = store.apps.enumerated().map { (i, a) in
             let r = status?.appRoutes.first { $0.selector == ConfigBuilder.selectorTag(appIndex: i) }
-            return "\(a.name)|\(a.serverID)|\(a.includeChildren)|"
+            return "\(a.name)|\(a.serverID)|\(a.includeChildren)|\(a.processTree)|"
                 + store.servers.filter(\.enabled).map(\.id).joined(separator: ",")
                 + "|\(r?.actual ?? "")·\(r?.carrying == true ? 1 : 0)"
                 + "·\(r?.directConns ?? -1)/\(r?.tunConns ?? -1)"
@@ -1054,7 +1058,8 @@ public final class MainViewController: NSViewController {
             let name = (info["CFBundleName"] as? String) ?? url.deletingPathExtension().lastPathComponent
             store.addApp(AppRule(name: name,
                                   path: url.appendingPathComponent("Contents/MacOS/\(exe)").path,
-                                  bundlePath: url.path))
+                                  bundlePath: url.path,
+                                  processTree: true))   // GUI по умолчанию «дерево» вкл (план ⑨)
         } else if FileManager.default.isExecutableFile(atPath: url.path) {
             store.addApp(AppRule(name: url.lastPathComponent, path: url.path,
                                   includeChildren: false, isCLI: true))
@@ -1067,6 +1072,11 @@ public final class MainViewController: NSViewController {
 
     @objc private func toggleChildren(_ sender: NSButton) {
         store.setIncludeChildren(sender.state == .on, at: sender.tag)
+        syncNow()
+    }
+
+    @objc private func toggleTree(_ sender: NSButton) {
+        store.setProcessTree(sender.state == .on, at: sender.tag)
         syncNow()
     }
 
@@ -1556,6 +1566,18 @@ public final class MainViewController: NSViewController {
                                   action: #selector(toggleChildren(_:)))
                 cb.tag = row
                 cb.state = app.includeChildren ? .on : .off
+                return cell(cb, inset: 2)
+            case "tree":
+                // шаг ⑨: «включая дерево процессов» — порождённые приложением
+                // (bash→curl) едут его маршрутом; CLI не цепляется (план)
+                if app.isCLI { return cell(NSTextField(labelWithString: "—")) }
+                let cb = NSButton(checkboxWithTitle: "", target: self,
+                                  action: #selector(toggleTree(_:)))
+                cb.tag = row
+                cb.state = app.processTree ? .on : .off
+                cb.toolTip = "Правило «дерево процессов»: трафик и DNS процессов, "
+                    + "порождённых этим приложением, идут его маршрутом.\n"
+                    + "Смена требует рестарта ядра (правила движка)."
                 return cell(cb, inset: 2)
             default:
                 let tf = NSTextField(labelWithString: app.path)

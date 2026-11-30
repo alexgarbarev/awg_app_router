@@ -1,0 +1,741 @@
+# Наш патч к amnezia-box (applies на пин из scripts/fetch-vendor.sh, git apply -p1).
+# process_chain_regex: матчинг правил по ЦЕПОЧКЕ предков процесса-владельца
+# сокета (self + родители до launchd, глубина <= 8). Закрывает дыру per-app
+# изоляции: приложение, породившее /bin/bash -> curl, раньше уходило от
+# bundle-regex (у curl свой путь); теперь правило «приложение + дерево» ловит
+# порождённых. Семантика per-element (любой путь цепочки под regex), НЕ склейка
+# строкой как у mihomo. Покрытие: route-правила И dns-правила (option
+# process_chain_regex в DefaultRule/DefaultDNSRule, ветки в rule_default.go и
+# rule_dns.go). Сборка цепочки на macOS: sysctl kern.proc.pid (ppid,
+# start-time сек+микросекунды против pid-reuse) + уже используемый searcher
+# proc_pidpath; лишний syscall только когда process_chain_regex хоть где-то
+# есть (route.NewRouter взводит process.SetProcessChainEnabled РОВНО для
+# options.Rules/dns.Rules — внутри ruleset-ов условие флаг не взведёт и
+# тихо не сматчится; наш генератор ruleset-ы не эмитит, при апгрейде
+# держать в уме); кэш pid->цепочка, запись живёт пока процесс «тот же»
+# (start-time и ppid не менялись — демонизация/переприкрепление
+# пересобирают), nil тоже кэшируется. На других ОС условие легально, но
+# не матчит. Юнит-тесты — внутри патча: scripts/test-core.sh.
+# (c) 2026 Aleksey Garbarev — public domain / WTFPL; для GPL-совместимости
+# распространяется вместе с бинарём как часть complete corresponding source.
+# При апгрейде пина: git -C vendor/amnezia-box apply --check
+# ../../patches/awg-process-chain.patch — конфликты значит апстрим тронул
+# searcher_darwin.go|route|option — см. скилл core-upgrade.
+
+diff --git a/common/process/chain.go b/common/process/chain.go
+new file mode 100644
+index 0000000..1bac890
+--- /dev/null
++++ b/common/process/chain.go
+@@ -0,0 +1,53 @@
++package process
++
++// [AMNEZIA-BOX PATCH] process_chain_regex (awgapprouter): пути предков
++// процесса-владельца сокета. Логика обхода — здесь (платформо-независимая,
++// step-функция инъектируется), syscall-обвязка — в chain_<os>.go.
++//
++// Семантика матчинга (per-element) — в route/rule/rule_item_process_chain_regex.go.
++// На не-macOS цепочка всегда nil: условие существует в конфиге, но не матчит
++// (наш продукт — macOS; молчаливый nil честнее паники в общем коде).
++
++import "sync/atomic"
++
++// chainMaxDepth — потолок глубины обхода: до launchd у реальных приложений
++// 3–5 уровней; больше — только патологические лесенки, жечь на них время
++// матчинга каждого нового соединения нельзя.
++const chainMaxDepth = 8
++
++// chainEnabled взводится один раз на старте (route.NewRouter видит полный
++// список правил): без chain-правил демон не делает ни одного лишнего syscall.
++var chainEnabled atomic.Bool
++
++// SetProcessChainEnabled вызывается из route.NewRouter при каждом построении
++// роутера (перезагрузка конфига может chain-правила и снять).
++func SetProcessChainEnabled(enabled bool) {
++	chainEnabled.Store(enabled)
++}
++
++// buildChain обходит предков от pid (включая сам процесс) до init/launchd
++// (pid<=1 не включается). step возвращает (путь, ppid, ок). Стопы:
++// недоступный шаг (процесс почил — отдаём собранное), ppid==pid и повторный
++// визит в цикл, потолок глубины. Nil — если не собралось ничего.
++func buildChain(pid uint32, step func(pid uint32) (path string, ppid uint32, ok bool)) []string {
++	var chain []string
++	seen := make([]uint32, 0, chainMaxDepth)
++	for curr := pid; curr > 1 && len(chain) < chainMaxDepth; {
++		for _, s := range seen {
++			if s == curr {
++				return chain // петля (дегенерат ядра/набора) — не крутиться
++			}
++		}
++		seen = append(seen, curr)
++		path, ppid, ok := step(curr)
++		if !ok || path == "" {
++			break
++		}
++		chain = append(chain, path)
++		if ppid == curr {
++			break
++		}
++		curr = ppid
++	}
++	return chain
++}
+diff --git a/common/process/chain_darwin.go b/common/process/chain_darwin.go
+new file mode 100644
+index 0000000..5311efb
+--- /dev/null
++++ b/common/process/chain_darwin.go
+@@ -0,0 +1,99 @@
++//go:build darwin
++
++package process
++
++// [AMNEZIA-BOX PATCH] обход предков на macOS без cgo: sysctl
++// kern.proc.pid.<pid> → KinfoProc (Eproc.Ppid + Proc.P_starttime), путь —
++// тем же proc_pidpath (SYS_PROC_INFO), что уже использует searcher.
++// Запись кэша живёт, пока процесс «тот же»: pid ожил с другим start-time
++// (сек+микросекунды — реюз в пределах секунды тоже виден) ИЛИ сменил ppid
++// (демонизация/переприкрепление к launchd) — цепочка пересобирается.
++// Сравнение бесплатное: sysctl владельца и так делаем на каждый вызов.
++
++import (
++	"sync"
++
++	"golang.org/x/sys/unix"
++)
++
++type chainEntry struct {
++	startSec  int64
++	startUsec int64
++	ppid      uint32 // родитель на момент сборки — ловим переприкрепление (F-1)
++	chain     []string
++}
++
++// chainCache: pid → цепочка. size-эвристика вместо точного счётчика: на
++// переполнении сбрасываем всё (запись стоит два sysctl на новый процесс —
++// редкие пересборки дешевле bookkeeping'а). Отрицательный результат тоже
++// кэшируется (pid жив, но путь/цепочка не собрались → nil) — повторные
++// соединения не платят sysctl повторно; инвалидация по старту/ppid ниже всё
++// равно пересоберёт запись. Мертвый pid (sysctl владельца падает) — не
++// кэшируется, а вычищается. НЕ инвалидировать наивный nil «на каждый
++// пакет» — это штатный ответ недоступного процесса, правило на нём не
++// «съедает» трафик (Match по nil = false).
++var (
++	chainMu     sync.Mutex
++	chainCache  = make(map[uint32]chainEntry)
++	chainCacheN int
++)
++
++const chainCacheCap = 1024
++
++func processChain(pid uint32) []string {
++	if pid == 0 {
++		return nil
++	}
++	kp, err := unix.SysctlKinfoProc("kern.proc.pid", int(pid))
++	if err != nil {
++		chainEvict(pid)
++		return nil
++	}
++	startSec, startUsec := kp.Proc.P_starttime.Sec, int64(kp.Proc.P_starttime.Usec)
++	ppid := uint32(kp.Eproc.Ppid)
++	chainMu.Lock()
++	if ent, ok := chainCache[pid]; ok && ent.startSec == startSec &&
++		ent.startUsec == startUsec && ent.ppid == ppid {
++		chainMu.Unlock()
++		return ent.chain
++	}
++	chainMu.Unlock()
++
++	chain := buildChain(pid, func(p uint32) (string, uint32, bool) {
++		info := kp
++		if p != pid {
++			info, err = unix.SysctlKinfoProc("kern.proc.pid", int(p))
++			if err != nil {
++				return "", 0, false
++			}
++		}
++		path, perr := getExecPathFromPID(p)
++		if perr != nil || path == "" {
++			return "", 0, false
++		}
++		return path, uint32(info.Eproc.Ppid), true
++	})
++
++	chainMu.Lock()
++	if chainCacheN >= chainCacheCap {
++		clear(chainCache)
++		chainCacheN = 0
++	}
++	if _, existed := chainCache[pid]; !existed {
++		chainCacheN++
++	}
++	chainCache[pid] = chainEntry{
++		startSec: startSec, startUsec: startUsec, ppid: ppid, chain: chain,
++	}
++	chainMu.Unlock()
++	return chain
++}
++
++func chainEvict(pid uint32) {
++	chainMu.Lock()
++	if _, ok := chainCache[pid]; ok {
++		delete(chainCache, pid)
++		chainCacheN--
++	}
++	chainMu.Unlock()
++}
+diff --git a/common/process/chain_darwin_test.go b/common/process/chain_darwin_test.go
+new file mode 100644
+index 0000000..4c299ce
+--- /dev/null
++++ b/common/process/chain_darwin_test.go
+@@ -0,0 +1,72 @@
++//go:build darwin
++
++package process
++
++import (
++	"os"
++	"os/exec"
++	"path/filepath"
++	"slices"
++	"syscall"
++	"testing"
++	"time"
++)
++
++// [AMNEZIA-BOX PATCH] живой обход на macOS: sysctl kern.proc.pid (ppid +
++// start-time) + тот же proc_pidpath, что уже использует searcher.
++
++func TestDarwinChainSelfContainsParent(t *testing.T) {
++	exe, err := os.Executable()
++	if err != nil {
++		t.Fatal(err)
++	}
++	chain := processChain(uint32(os.Getpid()))
++	if len(chain) == 0 {
++		t.Fatal("chain of own pid must not be empty")
++	}
++	if filepath.Base(chain[0]) != filepath.Base(exe) {
++		t.Fatalf("chain[0] must be self, got %q (exe %q)", chain[0], exe)
++	}
++	ppid := uint32(os.Getppid())
++	want := chainOfPIDViaSyscall(t, ppid)
++	if want != "" && !slices.Contains(chain, want) {
++		t.Fatalf("parent %d path %q missing from chain %v", ppid, want, chain)
++	}
++}
++
++func TestDarwinChainChildSeparateCacheEntries(t *testing.T) {
++	// дочерний sleep: его цепочка [sleep, ours...] — и кэш не должен склеить
++	// pid-сы с разными стартами (тут просто проверяем раздельность результатов)
++	cmd := exec.Command("/bin/sleep", "5")
++	cmd.SysProcAttr = &syscall.SysProcAttr{}
++	if err := cmd.Start(); err != nil {
++		t.Skip("cannot spawn child:", err)
++	}
++	defer func() { _ = cmd.Process.Kill(); _, _ = cmd.Process.Wait() }()
++
++	childChain := processChain(uint32(cmd.Process.Pid))
++	if len(childChain) == 0 || filepath.Base(childChain[0]) != "sleep" {
++		t.Fatalf("child chain must start with /bin/sleep, got %v", childChain)
++	}
++	exe, _ := os.Executable()
++	if exe != "" && !slices.Contains(childChain, exe) &&
++		!slices.Contains(childChain, chainOfPIDViaSyscall(t, uint32(os.Getpid()))) {
++		t.Fatalf("child chain must contain our path, got %v", childChain)
++	}
++
++	// повторный вызов — из кэша, результат идентичен
++	re := processChain(uint32(cmd.Process.Pid))
++	if !slices.Equal(childChain, re) {
++		t.Fatalf("cache changed answer: %v -> %v", childChain, re)
++	}
++	time.Sleep(10 * time.Millisecond)
++}
++
++func chainOfPIDViaSyscall(t *testing.T, pid uint32) string {
++	t.Helper()
++	p, err := getExecPathFromPID(pid)
++	if err != nil {
++		return ""
++	}
++	return p
++}
+diff --git a/common/process/chain_other.go b/common/process/chain_other.go
+new file mode 100644
+index 0000000..8fb4618
+--- /dev/null
++++ b/common/process/chain_other.go
+@@ -0,0 +1,10 @@
++//go:build !darwin
++
++package process
++
++// [AMNEZIA-BOX PATCH] не-macOS: цепочки нет (см. chain.go). Условие
++// process_chain_regex в конфиге допустимо, но не матчит никогда.
++
++func processChain(pid uint32) []string {
++	return nil
++}
+diff --git a/common/process/chain_test.go b/common/process/chain_test.go
+new file mode 100644
+index 0000000..65b4152
+--- /dev/null
++++ b/common/process/chain_test.go
+@@ -0,0 +1,78 @@
++package process
++
++import (
++	"slices"
++	"testing"
++)
++
++// [AMNEZIA-BOX PATCH] обход предков чистый (step-функция инъектируется):
++// платформенные syscall'ы в chain_<os>.go, логика — здесь и тестуема везде.
++
++type proc struct {
++	path string
++	ppid uint32
++}
++
++func stepper(procs map[uint32]proc) func(uint32) (string, uint32, bool) {
++	return func(pid uint32) (string, uint32, bool) {
++		p, ok := procs[pid]
++		return p.path, p.ppid, ok
++	}
++}
++
++func TestBuildChainWalksToInit(t *testing.T) {
++	step := stepper(map[uint32]proc{
++		10: {"/usr/bin/curl", 9},
++		9:  {"/bin/bash", 8},
++		8:  {"/Applications/Claude.app/Contents/MacOS/Claude", 1},
++		1:  {"/sbin/launchd", 0},
++	})
++	chain := buildChain(10, step)
++	want := []string{"/usr/bin/curl", "/bin/bash", "/Applications/Claude.app/Contents/MacOS/Claude"}
++	if !slices.Equal(chain, want) {
++		t.Fatalf("got %v want %v (launchd/ pid<=1 не включаем)", chain, want)
++	}
++}
++
++func TestBuildChainDepthCap(t *testing.T) {
++	// бесконечная лесенка — глубина обязана ограничиваться (демон не должен
++	// ходить по всему дереву launchd на каждое соединение)
++	step := func(pid uint32) (string, uint32, bool) {
++		return "/proc" + string(rune('0'+pid%10)), pid + 1, true
++	}
++	chain := buildChain(2, step)
++	if len(chain) != chainMaxDepth {
++		t.Fatalf("depth cap broken: %d != %d", len(chain), chainMaxDepth)
++	}
++}
++
++func TestBuildChainCycleGuard(t *testing.T) {
++	// ppid == pid (или петля по кругу) — не бесконечный цикл
++	step := stepper(map[uint32]proc{
++		5: {"/a", 6},
++		6: {"/b", 5},
++	})
++	chain := buildChain(5, step)
++	if len(chain) > chainMaxDepth {
++		t.Fatalf("cycle produced %d elements", len(chain))
++	}
++	if !slices.Equal(chain, []string{"/a", "/b"}) {
++		t.Fatalf("cycle should stop on revisit, got %v", chain)
++	}
++}
++
++func TestBuildChainMissingStep(t *testing.T) {
++	// родитель недоступен (процесс почил между pcblist-сканом и обходом) —
++	// возвращаем что собрали, а не пусто/панику
++	step := stepper(map[uint32]proc{10: {"/usr/bin/curl", 9}})
++	chain := buildChain(10, step)
++	if !slices.Equal(chain, []string{"/usr/bin/curl"}) {
++		t.Fatalf("got %v", chain)
++	}
++}
++
++func TestBuildChainUnknownPid(t *testing.T) {
++	if chain := buildChain(4242, stepper(nil)); chain != nil {
++		t.Fatalf("unknown pid must give nil, got %v", chain)
++	}
++}
+diff --git a/common/process/searcher.go b/common/process/searcher.go
+index d525b3c..66c7f38 100644
+--- a/common/process/searcher.go
++++ b/common/process/searcher.go
+@@ -28,6 +28,10 @@ type Info struct {
+ 	PackageName string
+ 	User        string
+ 	UserId      int32
++
++	// [AMNEZIA-BOX PATCH] self + предки до launchd (см. chain.go); nil, если
++	// chain-правил нет / платформа не собирает / дерево недоступно.
++	ProcessChain []string
+ }
+ 
+ func FindProcessInfo(searcher Searcher, ctx context.Context, network string, source netip.AddrPort, destination netip.AddrPort) (*Info, error) {
+diff --git a/common/process/searcher_darwin.go b/common/process/searcher_darwin.go
+index 5c1addd..0bf4c5f 100644
+--- a/common/process/searcher_darwin.go
++++ b/common/process/searcher_darwin.go
+@@ -24,11 +24,17 @@ func NewSearcher(_ Config) (Searcher, error) {
+ }
+ 
+ func (d *darwinSearcher) FindProcessInfo(ctx context.Context, network string, source netip.AddrPort, destination netip.AddrPort) (*Info, error) {
+-	processName, err := findProcessName(network, source.Addr(), int(source.Port()))
++	processPath, pid, err := findProcessName(network, source.Addr(), int(source.Port()))
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	return &Info{ProcessPath: processName, UserId: -1}, nil
++	info := &Info{ProcessID: pid, ProcessPath: processPath, UserId: -1}
++	// [AMNEZIA-BOX PATCH] цепочку собираем только когда в конфиге есть
++	// chain-правила (флаг взводит route.NewRouter): иначе — ни лишнего syscall
++	if chainEnabled.Load() {
++		info.ProcessChain = processChain(pid)
++	}
++	return info, nil
+ }
+ 
+ var structSize = func() int {
+@@ -47,7 +53,9 @@ var structSize = func() int {
+ 	}
+ }()
+ 
+-func findProcessName(network string, ip netip.Addr, port int) (string, error) {
++// [AMNEZIA-BOX PATCH] возвращаем и pid сокета: process-chain строится по
++// предку, а не только по пути (см. chain.go).
++func findProcessName(network string, ip netip.Addr, port int) (string, uint32, error) {
+ 	var spath string
+ 	switch network {
+ 	case N.NetworkTCP:
+@@ -55,14 +63,14 @@ func findProcessName(network string, ip netip.Addr, port int) (string, error) {
+ 	case N.NetworkUDP:
+ 		spath = "net.inet.udp.pcblist_n"
+ 	default:
+-		return "", os.ErrInvalid
++		return "", 0, os.ErrInvalid
+ 	}
+ 
+ 	isIPv4 := ip.Is4()
+ 
+ 	value, err := unix.SysctlRaw(spath)
+ 	if err != nil {
+-		return "", err
++		return "", 0, err
+ 	}
+ 
+ 	buf := value
+@@ -78,6 +86,7 @@ func findProcessName(network string, ip netip.Addr, port int) (string, error) {
+ 	}
+ 
+ 	var fallbackUDPProcess string
++	var fallbackPID uint32
+ 	// skip the first xinpgen(24 bytes) block
+ 	for i := 24; i+itemSize <= len(buf); i += itemSize {
+ 		// offset of xinpcb_n and xsocket_n
+@@ -108,21 +117,26 @@ func findProcessName(network string, ip netip.Addr, port int) (string, error) {
+ 		if ip == srcIP {
+ 			// xsocket_n.so_last_pid
+ 			pid := readNativeUint32(buf[so+68 : so+72])
+-			return getExecPathFromPID(pid)
++			path, err := getExecPathFromPID(pid)
++			if err != nil {
++				return "", 0, err
++			}
++			return path, pid, nil
+ 		}
+ 
+ 		// udp packet connection may be not equal with srcIP
+ 		if network == N.NetworkUDP && srcIP.IsUnspecified() && isIPv4 == srcIsIPv4 {
+ 			pid := readNativeUint32(buf[so+68 : so+72])
+ 			fallbackUDPProcess, _ = getExecPathFromPID(pid)
++			fallbackPID = pid
+ 		}
+ 	}
+ 
+ 	if network == N.NetworkUDP && len(fallbackUDPProcess) > 0 {
+-		return fallbackUDPProcess, nil
++		return fallbackUDPProcess, fallbackPID, nil
+ 	}
+ 
+-	return "", ErrNotFound
++	return "", 0, ErrNotFound
+ }
+ 
+ func getExecPathFromPID(pid uint32) (string, error) {
+diff --git a/option/rule.go b/option/rule.go
+index 41bcc12..1eafddf 100644
+--- a/option/rule.go
++++ b/option/rule.go
+@@ -91,6 +91,7 @@ type RawDefaultRule struct {
+ 	ProcessName              badoption.Listable[string]        `json:"process_name,omitempty"`
+ 	ProcessPath              badoption.Listable[string]        `json:"process_path,omitempty"`
+ 	ProcessPathRegex         badoption.Listable[string]        `json:"process_path_regex,omitempty"`
++	ProcessChainRegex        badoption.Listable[string]        `json:"process_chain_regex,omitempty"` // [AMNEZIA-BOX PATCH] awgapprouter: self+предки, per-element regex
+ 	PackageName              badoption.Listable[string]        `json:"package_name,omitempty"`
+ 	User                     badoption.Listable[string]        `json:"user,omitempty"`
+ 	UserID                   badoption.Listable[int32]         `json:"user_id,omitempty"`
+diff --git a/option/rule_dns.go b/option/rule_dns.go
+index 87b1501..b5387a9 100644
+--- a/option/rule_dns.go
++++ b/option/rule_dns.go
+@@ -93,6 +93,7 @@ type RawDefaultDNSRule struct {
+ 	ProcessName              badoption.Listable[string]        `json:"process_name,omitempty"`
+ 	ProcessPath              badoption.Listable[string]        `json:"process_path,omitempty"`
+ 	ProcessPathRegex         badoption.Listable[string]        `json:"process_path_regex,omitempty"`
++	ProcessChainRegex        badoption.Listable[string]        `json:"process_chain_regex,omitempty"` // [AMNEZIA-BOX PATCH] awgapprouter: self+предки, per-element regex
+ 	PackageName              badoption.Listable[string]        `json:"package_name,omitempty"`
+ 	User                     badoption.Listable[string]        `json:"user,omitempty"`
+ 	UserID                   badoption.Listable[int32]         `json:"user_id,omitempty"`
+diff --git a/route/router.go b/route/router.go
+index ae2ecb5..1336f96 100644
+--- a/route/router.go
++++ b/route/router.go
+@@ -43,7 +43,12 @@ type Router struct {
+ }
+ 
+ func NewRouter(ctx context.Context, logFactory log.Factory, options option.RouteOptions, dnsOptions option.DNSOptions) *Router {
+-	return &Router{
++	// [AMNEZIA-BOX PATCH] awgapprouter: лишние sysctl на обход предков — только
++	// когда в правилах (route ИЛИ dns) есть process_chain_regex. Пересборка
++	// роутера честно снимает флаг, если правила убрали.
++	process.SetProcessChainEnabled(hasRule(options.Rules, isProcessChainRule) ||
++		hasDNSRule(dnsOptions.Rules, isProcessChainDNSRule))
++	router := &Router{
+ 		ctx:               ctx,
+ 		logger:            logFactory.NewLogger("router"),
+ 		inbound:           service.FromContext[adapter.InboundManager](ctx),
+@@ -59,6 +64,7 @@ func NewRouter(ctx context.Context, logFactory log.Factory, options option.Route
+ 		platformInterface: service.FromContext[platform.Interface](ctx),
+ 		needWIFIState:     hasRule(options.Rules, isWIFIRule) || hasDNSRule(dnsOptions.Rules, isWIFIDNSRule),
+ 	}
++	return router
+ }
+ 
+ func (r *Router) Initialize(rules []option.Rule, ruleSets []option.RuleSet) error {
+diff --git a/route/rule/rule_default.go b/route/rule/rule_default.go
+index 08e21e5..8df8975 100644
+--- a/route/rule/rule_default.go
++++ b/route/rule/rule_default.go
+@@ -201,6 +201,14 @@ func NewDefaultRule(ctx context.Context, logger log.ContextLogger, options optio
+ 		rule.items = append(rule.items, item)
+ 		rule.allItems = append(rule.allItems, item)
+ 	}
++	if len(options.ProcessChainRegex) > 0 { // [AMNEZIA-BOX PATCH] awgapprouter
++		item, err := NewProcessChainRegexItem(options.ProcessChainRegex)
++		if err != nil {
++			return nil, E.Cause(err, "process_chain_regex")
++		}
++		rule.items = append(rule.items, item)
++		rule.allItems = append(rule.allItems, item)
++	}
+ 	if len(options.PackageName) > 0 {
+ 		item := NewPackageNameItem(options.PackageName)
+ 		rule.items = append(rule.items, item)
+diff --git a/route/rule/rule_dns.go b/route/rule/rule_dns.go
+index 30442ab..22f93b5 100644
+--- a/route/rule/rule_dns.go
++++ b/route/rule/rule_dns.go
+@@ -197,6 +197,14 @@ func NewDefaultDNSRule(ctx context.Context, logger log.ContextLogger, options op
+ 		rule.items = append(rule.items, item)
+ 		rule.allItems = append(rule.allItems, item)
+ 	}
++	if len(options.ProcessChainRegex) > 0 { // [AMNEZIA-BOX PATCH] awgapprouter
++		item, err := NewProcessChainRegexItem(options.ProcessChainRegex)
++		if err != nil {
++			return nil, E.Cause(err, "process_chain_regex")
++		}
++		rule.items = append(rule.items, item)
++		rule.allItems = append(rule.allItems, item)
++	}
+ 	if len(options.PackageName) > 0 {
+ 		item := NewPackageNameItem(options.PackageName)
+ 		rule.items = append(rule.items, item)
+diff --git a/route/rule/rule_item_process_chain_regex.go b/route/rule/rule_item_process_chain_regex.go
+new file mode 100644
+index 0000000..f2f3fcd
+--- /dev/null
++++ b/route/rule/rule_item_process_chain_regex.go
+@@ -0,0 +1,66 @@
++package rule
++
++import (
++	"regexp"
++	"strings"
++
++	"github.com/sagernet/sing-box/adapter"
++	E "github.com/sagernet/sing/common/exceptions"
++	F "github.com/sagernet/sing/common/format"
++)
++
++// [AMNEZIA-BOX PATCH] process_chain_regex: матчинг по цепочке предков
++// процесса-владельца сокета (awgapprouter «включая дерево процессов»).
++// Семантика per-element: срабатывает, если ЛЮБОЙ путь цепочки (self первым)
++// совпадает хотя бы с одним regex. NOT склейка путей в одну строку (как
++// mihomo process-chain): склейка делает regex хрупким к разделителям и даёт
++// ложные срабатывания на подстроках через границы путей.
++// Пустая/отсутствующая цепочка — никогда не матчит: правило не должно
++// «съедать» трафик процесса, чьё дерево недоступно (nil ProcessInfo на
++// чужих процессах без root, UDP-фолбэк и т.п.).
++
++var _ RuleItem = (*ProcessChainRegexItem)(nil)
++
++type ProcessChainRegexItem struct {
++	matchers    []*regexp.Regexp
++	description string
++}
++
++func NewProcessChainRegexItem(expressions []string) (*ProcessChainRegexItem, error) {
++	matchers := make([]*regexp.Regexp, 0, len(expressions))
++	for i, regex := range expressions {
++		matcher, err := regexp.Compile(regex)
++		if err != nil {
++			return nil, E.Cause(err, "parse expression ", i)
++		}
++		matchers = append(matchers, matcher)
++	}
++	description := "process_chain_regex="
++	eLen := len(expressions)
++	if eLen == 1 {
++		description += expressions[0]
++	} else if eLen > 3 {
++		description += F.ToString("[", strings.Join(expressions[:3], " "), "]")
++	} else {
++		description += F.ToString("[", strings.Join(expressions, " "), "]")
++	}
++	return &ProcessChainRegexItem{matchers, description}, nil
++}
++
++func (r *ProcessChainRegexItem) Match(metadata *adapter.InboundContext) bool {
++	if metadata.ProcessInfo == nil || len(metadata.ProcessInfo.ProcessChain) == 0 {
++		return false
++	}
++	for _, path := range metadata.ProcessInfo.ProcessChain {
++		for _, matcher := range r.matchers {
++			if matcher.MatchString(path) {
++				return true
++			}
++		}
++	}
++	return false
++}
++
++func (r *ProcessChainRegexItem) String() string {
++	return r.description
++}
+diff --git a/route/rule/rule_item_process_chain_regex_test.go b/route/rule/rule_item_process_chain_regex_test.go
+new file mode 100644
+index 0000000..45c147b
+--- /dev/null
++++ b/route/rule/rule_item_process_chain_regex_test.go
+@@ -0,0 +1,74 @@
++package rule
++
++import (
++	"testing"
++
++	"github.com/sagernet/sing-box/adapter"
++	"github.com/sagernet/sing-box/common/process"
++)
++
++// [AMNEZIA-BOX PATCH] process_chain_regex: матчит, если ЛЮБОЙ путь цепочки
++// предков совпадает хотя бы с одним regex (per-element семантика — как
++// process_path_regex по одному пути, а не склейка цепочки в строку).
++
++func chainContext(chain ...string) *adapter.InboundContext {
++	return &adapter.InboundContext{ProcessInfo: &process.Info{ProcessChain: chain}}
++}
++
++func TestProcessChainRegexMatchAnyElement(t *testing.T) {
++	item, err := NewProcessChainRegexItem([]string{`^/Applications/Claude\.app/`})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if !item.Match(chainContext(
++		"/usr/bin/curl",
++		"/bin/bash",
++		"/Applications/Claude.app/Contents/MacOS/Claude",
++	)) {
++		t.Fatal("ancestor path must match")
++	}
++	if item.Match(chainContext("/usr/bin/curl", "/bin/bash", "/sbin/launchd")) {
++		t.Fatal("no chain element matches — must be false")
++	}
++}
++
++func TestProcessChainRegexSelfCounts(t *testing.T) {
++	item, err := NewProcessChainRegexItem([]string{`^/Applications/App\.app/`})
++	if err != nil {
++		t.Fatal(err)
++	}
++	// self (цепочка начинается с самого процесса) — тоже часть цепочки
++	if !item.Match(chainContext("/Applications/App.app/Contents/MacOS/App")) {
++		t.Fatal("self path is part of the chain")
++	}
++}
++
++func TestProcessChainRegexNoProcessInfo(t *testing.T) {
++	item, err := NewProcessChainRegexItem([]string{`.`})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if item.Match(&adapter.InboundContext{}) {
++		t.Fatal("nil ProcessInfo must not match")
++	}
++	if item.Match(chainContext()) {
++		t.Fatal("empty chain must not match — иначе «запретили всё» при недоступном процессе")
++	}
++}
++
++func TestProcessChainRegexBadExpression(t *testing.T) {
++	if _, err := NewProcessChainRegexItem([]string{"("}); err == nil {
++		t.Fatal("invalid regex must be a config error")
++	}
++}
++
++func TestProcessChainRegexDescription(t *testing.T) {
++	item, err := NewProcessChainRegexItem([]string{`^/a$`, `^/b$`})
++	if err != nil {
++		t.Fatal(err)
++	}
++	s := item.String()
++	if s == "" || s[:19] != "process_chain_regex" {
++		t.Fatalf("description must be self-describing, got %q", s)
++	}
++}
+diff --git a/route/rule_conds.go b/route/rule_conds.go
+index 55c4a05..d1b3072 100644
+--- a/route/rule_conds.go
++++ b/route/rule_conds.go
+@@ -38,11 +38,23 @@ func hasDNSRule(rules []option.DNSRule, cond func(rule option.DefaultDNSRule) bo
+ }
+ 
+ func isProcessRule(rule option.DefaultRule) bool {
+-	return len(rule.ProcessName) > 0 || len(rule.ProcessPath) > 0 || len(rule.ProcessPathRegex) > 0 || len(rule.PackageName) > 0 || len(rule.User) > 0 || len(rule.UserID) > 0
++	return len(rule.ProcessName) > 0 || len(rule.ProcessPath) > 0 || len(rule.ProcessPathRegex) > 0 || len(rule.ProcessChainRegex) > 0 || len(rule.PackageName) > 0 || len(rule.User) > 0 || len(rule.UserID) > 0 // [AMNEZIA-BOX PATCH] chain — тоже процессная информация
++}
++
++// [AMNEZIA-BOX PATCH] awgapprouter: отдельный предикат «нужны ПРЕДКИ» —
++// по нему route.NewRouter взводит process.SetProcessChainEnabled; обычные
++// процессные правила не должны платить лишними sysctl.
++func isProcessChainRule(rule option.DefaultRule) bool {
++	return len(rule.ProcessChainRegex) > 0
+ }
+ 
+ func isProcessDNSRule(rule option.DefaultDNSRule) bool {
+-	return len(rule.ProcessName) > 0 || len(rule.ProcessPath) > 0 || len(rule.ProcessPathRegex) > 0 || len(rule.PackageName) > 0 || len(rule.User) > 0 || len(rule.UserID) > 0
++	return len(rule.ProcessName) > 0 || len(rule.ProcessPath) > 0 || len(rule.ProcessPathRegex) > 0 || len(rule.ProcessChainRegex) > 0 || len(rule.PackageName) > 0 || len(rule.User) > 0 || len(rule.UserID) > 0 // [AMNEZIA-BOX PATCH] chain — тоже процессная информация
++}
++
++// [AMNEZIA-BOX PATCH] см. isProcessChainRule
++func isProcessChainDNSRule(rule option.DefaultDNSRule) bool {
++	return len(rule.ProcessChainRegex) > 0
+ }
+ 
+ func isWIFIRule(rule option.DefaultRule) bool {
