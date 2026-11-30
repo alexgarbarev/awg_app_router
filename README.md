@@ -146,7 +146,7 @@ with_clash_api,with_dhcp,with_wireguard`.
 
 | Компонент | Пин | Наш патч |
 |---|---|---|
-| [amnezia-box](https://github.com/amnezia-vpn/amnezia-box) | `16724484cfa00d9b2c14d8280dc055564e2e12ba` | `patches/amnezia-box-tun-dns.patch` — опция `dns` в awg-outbound (апстрим игнорит поле; без патча TUN от gVisor остаётся без DNS-серверов). `build-core.sh` применяет его идемпотентно и падает, если он не ложится |
+| [amnezia-box](https://github.com/amnezia-vpn/amnezia-box) | `16724484cfa00d9b2c14d8280dc055564e2e12ba` | `patches/amnezia-box-tun-dns.patch` — опция `dns` в awg-outbound (апстрим игнорит поле; без патча TUN от gVisor остаётся без DNS-серверов); `patches/awg-dns-swap.patch` — `PUT /dns/swap` в Clash API (горячая замена DNS-транспорта по тегу, контракт проверяет `scripts/verify-dns-swap.sh`). `build-core.sh` применяет их идемпотентно и падает, если они не ложатся |
 | [amneziawg-go](https://github.com/amnezia-vpn/amneziawg-go) | `08fe3d33bbb116be09a6183d02609311b8b0c9e8` | — |
 
 `fetch-vendor.sh && build-core.sh` на чистой машине собирает бинарь, байт-в-байт

@@ -15,7 +15,7 @@ IP_A=10.53.0.1
 IP_B=10.53.0.2
 API="http://127.0.0.1:${API_PORT}"
 
-BIN=bin/awgapprouter-box
+BIN="${BIN:-bin/awgapprouter-box}"
 [ -x "$BIN" ] || { echo "ОШИБКА: нет $BIN — сначала scripts/build-core.sh" >&2; exit 2; }
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/awg-dns-swap-XXXXXX")
