@@ -99,7 +99,7 @@ final class Supervisor {
             let json = try regenerateConfig()
             appliedStruct = ConfigBuilder.structuralHash(of: json) ?? ""
         } catch {
-            lastError = "\(error)"
+            lastError = "конфиг: \((error as NSError).localizedDescription)"
         }
         expectedAddr = Self.tunAddressFromConfig()
         emergencyRules = try? String(contentsOfFile: Paths.pfEmergency, encoding: .utf8)
@@ -350,14 +350,35 @@ final class Supervisor {
 
     // MARK: - применение намерения (единственная точка, под applyQ)
 
+    /// Единственная точка, где применение признано успешным: снимает
+    /// «протухшие» ошибки предыдущей неудачной попытки (инцидент 30.11 —
+    /// «конфиг: …» висело в статусе вечно после последующих успешных apply,
+    /// т.к. clear был только у family «ядро не приняло/не отвечает»)
+    private func applyIntentLocked(_ reason: String) -> ApplyResult {
+        let r = applyIntentInnerLocked(reason)
+        if r.ok {
+            let cleared = StaleError.clearedAfterSuccess(lastError)
+            if cleared != lastError {
+                lastError = cleared
+                publishNow()   // ветки успеха публикуют снимок ДО возврата — обновить
+            }
+        }
+        return r
+    }
+
     /// v13: перегенерировали конфиг → сравнили СТРУКТУРУ (без selector default):
     ///  • структура та же и ядро живо → только clash PUT (мгновенно, без разрывов);
     ///  • иначе → рестарт ядра с последующей доводкой выбора через PUT.
-    private func applyIntentLocked(_ reason: String) -> ApplyResult {
+    private func applyIntentInnerLocked(_ reason: String) -> ApplyResult {
         let json: String
         do { json = try regenerateConfig() }
         catch {
-            lastError = "конфиг: \(error)"
+            // localizedDescription, не интерполяция NSError — «Error Domain=…»
+            // в статусной строке нечитабельно (скриншот 30.11)
+            lastError = "конфиг: \((error as NSError).localizedDescription)"
+            // полный текст провала — в лог демона (только там он и читается
+            // целиком; статусная строка и диагностика показывают обрезок)
+            NSLog("awgapprouterd: !! применение не удалось (%@): %@", reason, lastError)
             publishNow()
             return .fail(lastError)
         }
@@ -621,9 +642,16 @@ final class Supervisor {
         try? pipe.fileHandleForReading.close()
         try? pipe.fileHandleForWriting.close()
         guard check.terminationStatus == 0 else {
+            // пустое при ложном rc = намеренный kill: watchdog убил check по 8-с
+            // таймауту (перегрузка), а не «ядро отвергло» — разные смыслы
+            let why = checkOut.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "проверка конфига не завершилась за 8 с (убита watchdog'ем)"
+                : "ядро отвергло конфиг: \(checkOut.prefix(2000))"
             throw NSError(domain: "awgapprouter", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: "ядро отвергло конфиг: \(checkOut.prefix(400))"])
+                          userInfo: [NSLocalizedDescriptionKey: why])
         }
+        // применение ИДЕТ — вчерашний провал check'а в статусной строке врать не должен
+        lastError = StaleError.clearedAfterSuccess(lastError)
         try json.write(toFile: Paths.configJSON, atomically: true, encoding: .utf8)
         // F-9 (ревью): config.json содержит секрет clash_api — явные 0600,
         // не полагаясь на umask/каталог

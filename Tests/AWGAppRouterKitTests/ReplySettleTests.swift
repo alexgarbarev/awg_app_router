@@ -73,4 +73,21 @@ final class ReplySettleTests: XCTestCase {
         XCTAssertFalse(ApplyResult.fail("конфиг: ядро отвергло").ok)
         XCTAssertEqual(ApplyResult.fail("е").msg, "е")
     }
+
+    // MARK: StaleError — «конфиг: …» не должен переживать успешное применение
+
+    func testStaleApplyErrorsClearedOnSuccess() {
+        // applied/event-family: относятся к ПОСЛЕДНЕЙ попытке или прошлому
+        // крашу — успешное применение значит ядро снова работает
+        XCTAssertEqual(StaleError.clearedAfterSuccess("конфиг: Error Domain=… ядро отвергло"), "")
+        XCTAssertEqual(StaleError.clearedAfterSuccess("не могу разложить конфиг"), "")
+        XCTAssertEqual(StaleError.clearedAfterSuccess("ядро не отвечает на управляющий API"), "")
+        XCTAssertEqual(StaleError.clearedAfterSuccess("box exited rc=1"), "")
+        XCTAssertEqual(StaleError.clearedAfterSuccess("spawn box: отказ"), "")
+        // perma-family: живут в текущем состоянии мира, успех apply их не отменяет
+        XCTAssertEqual(StaleError.clearedAfterSuccess("битый conf: «А»"), "битый conf: «А»")
+        XCTAssertEqual(StaleError.clearedAfterSuccess("не разрешился эндпоинт: h"),
+                       "не разрешился эндпоинт: h")
+        XCTAssertEqual(StaleError.clearedAfterSuccess(""), "")
+    }
 }

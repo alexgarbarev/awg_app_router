@@ -29,6 +29,23 @@ public enum GlobalSettle {
     }
 }
 
+/// «Протухшие» ошибки применения: относятся к ПОСЛЕДНЕЙ попытке применить,
+/// поэтому успешное применение снимает их (инцидент 30.11: «конфиг: ядро
+/// отвергло» висело в статусе вечно, хотя следующие применений прошли).
+/// Perma-ошибки («битый conf», «не разрешился эндпоинт») описывают текущее
+/// состояние мира, а не попытку — их успех apply не отменяет. «box exited» —
+/// событие прошлого краша: успешное применение значит ядро снова живо.
+public enum StaleError {
+    private static let transientPrefixes = [
+        "конфиг:", "не могу разложить", "ядро не отвечает", "ядро не приня",
+        "box exited", "spawn box",
+    ]
+    public static func clearedAfterSuccess(_ lastError: String) -> String {
+        for p in transientPrefixes where lastError.hasPrefix(p) { return "" }
+        return lastError
+    }
+}
+
 /// F-2 (ревью): каким режимом пушить sync при клике «Подключить». Угадывать
 /// `.running` без снимка запрещено — это выводило ядро из off без «Включить защиту».
 public enum ConnectSync {

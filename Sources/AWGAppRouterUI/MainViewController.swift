@@ -723,6 +723,8 @@ public final class MainViewController: NSViewController {
             }
         }
         if let err = status?.lastError, !err.isEmpty {
+            // полный текст — в тултип: строка усекается, ошибку обязан быть видно целиком
+            statusLabel.toolTip = err
             if status?.mode != .running {
                 statusLabel.stringValue = err
             } else {
@@ -732,6 +734,8 @@ public final class MainViewController: NSViewController {
                 let short = err.count > 60 ? String(err.prefix(57)) + "…" : err
                 statusLabel.stringValue += " · ⚠ \(short)"
             }
+        } else {
+            statusLabel.toolTip = nil
         }
         showUpdateNotice(stale: stale, offline: offline)
     }

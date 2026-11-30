@@ -9,7 +9,10 @@ import AppKit
 ///     новый экземпляр за пару секунд (зависший так чинится);
 ///   • «⟳ Обновить демон» — переустановка из бандла (installDaemon force);
 ///   • хвост /var/log/awgapprouter-daemon.log (plist-редирект stderr launchd)
-///     + gui-watchdog.log — видно, что происходило до и во время залипания.
+///     + GUI-сообщения из unified log (`log show/stream`, наш префикс
+///     «AWGAppRouter: ») — видно, что происходило до и во время залипания.
+///     (gui-watchdog.log раньше был фантомом: писателя у файла не существовало
+///     ни в одной версии — читается настоящий лог процессов.)
 /// Все subprocess — в фоне; главный поток только текст кладёт.
 /// Pipe закрывать ЯВНО (macOS-26 Foundation их не освобождает — EMFILE).
 public final class DiagnosticsWindow: NSObject {
@@ -25,11 +28,11 @@ public final class DiagnosticsWindow: NSObject {
     private let q = DispatchQueue(label: "awgapprouter.diag", qos: .utility)
     private static let spans: [TimeInterval] = [300, 1800, 7200, 86_400]
     private static let spanNames = ["5 мин", "30 мин", "2 часа", "24 часа"]
+    private static let spanForLog = ["5m", "30m", "2h", "24h"]
     private static let daemonLog = "/var/log/awgapprouter-daemon.log"
-    private static var guiLog: String {
-        (NSHomeDirectory() as NSString)
-            .appendingPathComponent("Library/Application Support/AWGAppRouter/gui-watchdog.log")
-    }
+    /// только наши NSLog'ы GUI, без системного шума процесса
+    private static let guiPredicate =
+        "process == \"AWGAppRouter\" AND eventMessage CONTAINS \"AWGAppRouter:\""
     private let maxChars = 400_000
 
     /// окно живёт в singleton: повторный показ не пересобирает и не рвёт поток
@@ -136,6 +139,8 @@ public final class DiagnosticsWindow: NSObject {
                 + "режим \(s.mode.rawValue) · box \(s.boxRunning ? "жив" : "нет") · "
                 + "tun \(s.tunUp ? "up" : "down") · pf-запечатан: \(s.sealed ? "да" : "нет")"
                 + (s.lastError.isEmpty ? "" : " · ошибка: \(s.lastError)")
+            // label однострочный — длинная ошибка усекается, полный текст в тултипе
+            self.stateLabel.toolTip = s.lastError.isEmpty ? nil : s.lastError
         }
     }
 
@@ -145,7 +150,58 @@ public final class DiagnosticsWindow: NSObject {
         let sel = max(0, spanPopup.indexOfSelectedItem)
         append("—— срез за \(Self.spanNames[sel]) ——\n")
         readTail(Self.daemonLog, span: Self.spans[sel], marker: "демон")
-        readTail(Self.guiLog, span: Self.spans[sel], marker: "gui")
+        readUnified(span: Self.spanForLog[sel], seconds: Self.spans[sel])
+    }
+
+    /// команды `log show`/`log stream` для наших записей GUI (тестируется
+    /// отдельно; реально запускается только в окне диагностики)
+    static func unifiedLogCommand(span: String? = nil) -> (path: String, args: [String]) {
+        let predicate = "process == \"AWGAppRouter\" AND eventMessage CONTAINS \"AWGAppRouter:\""
+        if let span {
+            return ("/usr/bin/log", ["show", "--style", "compact", "--last", span,
+                                     "--predicate", predicate])
+        }
+        return ("/usr/bin/log", ["stream", "--style", "compact", "--predicate", predicate])
+    }
+
+    /// GUI-сообщения из unified log (NSLog GUI-процесса живут только там).
+    /// `log show` на 24 ч — тяжёлая выборка, идёт в фоновой очереди.
+    private func readUnified(span: String, seconds: TimeInterval) {
+        q.async { [weak self] in
+            guard let self else { return }
+            guard FileManager.default.fileExists(atPath: Self.unifiedLogCommand().path) else {
+                DispatchQueue.main.async {
+                    self.append("gui: unified log недоступен (нужен macOS 11+)\n")
+                }
+                return
+            }
+            let cmd = Self.unifiedLogCommand(span: span)
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: cmd.path)
+            p.arguments = cmd.args
+            let pipe = Pipe()
+            p.standardOutput = pipe
+            p.standardError = FileHandle.nullDevice
+            do {
+                try p.run()
+            } catch {
+                DispatchQueue.main.async {
+                    self.append("gui: log show не запустился: \((error as NSError).localizedDescription)\n")
+                }
+                return
+            }
+            let data = (try? pipe.fileHandleForReading.readDataToEndOfFile()) ?? Data()
+            pipe.fileHandleForReading.closeFile()
+            p.waitUntilExit()
+            let raw = String(data: data, encoding: .utf8) ?? ""
+            var kept = 0
+            let out = Self.timestampFilter(raw, cut: Date().addingTimeInterval(-seconds),
+                                           count: &kept)
+            DispatchQueue.main.async {
+                self.append("— gui (unified): \(kept) строк —\n")
+                self.append(out.isEmpty ? "(пусто)\n" : out)
+            }
+        }
     }
 
     /// хвост файла за последние span секунд. Формат строк обоих логов:
@@ -195,25 +251,33 @@ public final class DiagnosticsWindow: NSObject {
     @objc private func liveToggled() {
         stopTails()
         guard liveCheck.state == .on else { append("—— поток остановлен ——\n"); return }
-        append("—— живой поток (tail -F) ———\n")
-        for path in [Self.daemonLog, Self.guiLog] {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/bin/tail")
-            p.arguments = ["-F", path]
-            let out = Pipe()
-            p.standardOutput = out
-            p.standardError = FileHandle.nullDevice
-            out.fileHandleForReading.readabilityHandler = { [weak self] h in
-                let chunk = h.availableData
-                guard !chunk.isEmpty, let s = String(data: chunk, encoding: .utf8) else { return }
-                DispatchQueue.main.async { self?.append(s) }
-            }
-            do {
-                try p.run()
-                tails.append((p, out))
-            } catch {
-                append("tail не поднялся (\(path)): \(error.localizedDescription)\n")
-            }
+        append("—— живой поток (демон: tail -F · gui: log stream) ———\n")
+        startTail(Self.daemonLog)
+        let cmd = Self.unifiedLogCommand()   // stream-ветка
+        startProcess(cmd.path, cmd.args)
+    }
+
+    private func startTail(_ path: String) {
+        startProcess("/usr/bin/tail", ["-F", path])
+    }
+
+    private func startProcess(_ path: String, _ args: [String]) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: path)
+        p.arguments = args
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        out.fileHandleForReading.readabilityHandler = { [weak self] h in
+            let chunk = h.availableData
+            guard !chunk.isEmpty, let s = String(data: chunk, encoding: .utf8) else { return }
+            DispatchQueue.main.async { self?.append(s) }
+        }
+        do {
+            try p.run()
+            tails.append((p, out))
+        } catch {
+            append("поток не поднялся (\(path) \(args.first ?? "")): \((error as NSError).localizedDescription)\n")
         }
     }
 
