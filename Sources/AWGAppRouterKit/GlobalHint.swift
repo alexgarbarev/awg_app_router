@@ -13,10 +13,22 @@ public enum GlobalHintTone: Sendable {
 public enum GlobalHint {
     /// choice — выбор пользователя ("direct" или id сервера), actual — факт
     /// демона ("direct"|"block"|""|"srv-N"), serverName — отображаемое имя
-    /// (для удалённого — «удалённый сервер»), serverPhase — фаза выбранного
-    /// сервера из снимка (nil = данных нет).
+    /// выбранного сервера (для удалённого — «удалённый сервер»), serverPhase —
+    /// фаза выбранного сервера из снимка (nil = данных нет), actualName — имя
+    /// фактического сервера из снимка (для строк «не применено»).
     public static func text(mode: TunnelMode, choice: String, actual: String,
-                            serverName: String, serverPhase: ServerPhase?) -> (String, GlobalHintTone) {
+                            serverName: String, serverPhase: ServerPhase?,
+                            actualName: String? = nil) -> (String, GlobalHintTone) {
+        // Инцидент 30.11: выбор есть, а ядро живёт СТАРЫМ конфигом (новый был
+        // отвергнут) — показывать выбранный режим как действующий запрещено.
+        // actual == "block" — не рассогласование, а семантика выключенного
+        // сервера (свой ряд ниже); пустой actual — ядро молчит/поднимается.
+        if mode != .off, !actual.isEmpty, actual != choice, actual != "block" {
+            let chosen = choice == "direct" ? "Напрямую" : "«\(serverName)»"
+            let real = actual == "direct" ? "напрямую" : "через «\(actualName ?? actual)»"
+            return ("⚠ выбрано \(chosen), фактически \(real) — выбор не применён. "
+                    + "Нажмите ⟳ или переключите заново", .danger)
+        }
         guard choice != "direct" else {
             return ("напрямую через роутер — обычный режим: DNS роутера, "
                     + "zapret/hydra работают", .neutral)

@@ -64,6 +64,9 @@ public final class MainViewController: NSViewController {
     private var pendingServerIDs = Set<String>()   // где крутим спиннер в точке
     private var pending = false
     private var syncing = false      // наш sync в полёте — состояние на демоне «устарело»
+    /// швы для тестов стартового синка (в проде: проверка launchd-файла и syncNow)
+    var daemonPresent: () -> Bool = { DaemonClient.shared.daemonInstalled() }
+    var initialSyncAction: (() -> Void)?
     /// трей спрашивает нас о статусе/подключении ( AppDelegate buildStatusItem )
     public var onStatusUpdate: ((String, Bool) -> Void)?
 
@@ -557,6 +560,7 @@ public final class MainViewController: NSViewController {
         if !syncing, s.globalChoice != store.globalChoice {
             store.setGlobalChoice(s.globalChoice)
         }
+        maybeInitialSync()   // первый снимок ⟹ один полный sync GUI → демон
         if !editing { reloadServersIfNeeded() }
         if !editing { reloadAppsIfNeeded() }   // бейджи «Трафик» без этого залипали
         refreshGlobalRow()
@@ -842,6 +846,19 @@ public final class MainViewController: NSViewController {
         }
     }
 
+    /// Инцидент 30.11: перезапуск GUI не высылал демону полную синхронизацию —
+    /// демон жил старым servers.json, ядро — старым (иногда отвергнутым)
+    /// конфигом, а UI показывал выборы пользователя. Первый же снимок демона
+    /// обязан ровно один раз столкнуть демона с состоянием GUI. Вызываем ПОСЛЕ
+    /// зеркалирования enabled/выборов из снимка — иначе отравили бы демона
+    /// устаревшими флагами (серверы, включённые автоподключением на boot).
+    private var initialSyncDone = false
+    private func maybeInitialSync() {
+        guard !initialSyncDone, status != nil, daemonPresent() else { return }
+        initialSyncDone = true
+        if let initialSyncAction { initialSyncAction() } else { syncNow() }
+    }
+
     /// мгновенная картинка из store (не ждём RTT до демона),
     /// затем честная синхронизация с демоном
     private func syncNow() {
@@ -1010,10 +1027,16 @@ public final class MainViewController: NSViewController {
     private func globalHintText(choice: String, actual: String) -> (String, NSColor) {
         let name = store.servers.first(where: { $0.id == choice })?.name
             ?? serverStatus(choice)?.name ?? "удалённый сервер"
+        // имя ФАКТИЧЕСКОГО сервера из снимка — для строк «выбор не применён»
+        let actualName: String? = {
+            guard actual != "direct", actual != "block", !actual.isEmpty else { return nil }
+            return serverStatus(actual)?.name ?? actual
+        }()
         let (hint, tone) = GlobalHint.text(mode: status?.mode ?? .running,
                                            choice: choice, actual: actual,
                                            serverName: name,
-                                           serverPhase: choice == "direct" ? nil : serverStatus(choice)?.phase)
+                                           serverPhase: choice == "direct" ? nil : serverStatus(choice)?.phase,
+                                           actualName: actualName)
         let color: NSColor
         switch tone {
         case .neutral: color = .secondaryLabelColor

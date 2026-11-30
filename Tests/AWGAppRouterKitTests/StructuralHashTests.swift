@@ -10,14 +10,14 @@ final class StructuralHashTests: XCTestCase {
     private func conf(host: String, port: Int, address: String) -> String {
         """
         [Interface]
-        PrivateKey = aAAbBBcCCdDDeE FFgGhHkK3nNoPqR8sStTuUvV32wX4yz0ABcDefGhIkLm=
+        PrivateKey = rc6dMoHMOV7YmgT1u4bShwJTH4gt+ZQeERsIRfnou84=
         Address = \(address)
         DNS = 172.29.172.254
         MTU = 1420
 
         [Peer]
-        PublicKey = qK1GkK8sGdJdJ9nN0mMlLkKjJiIhHgGfFeEdDcCbBaA==
-        PresharedKey = yKKsS7dDfFgGhHjJkKlLmMnNoOpPqQrRsStTuUvVwWxXyYzZ0123456789AB=
+        PublicKey = RPAMt8K1rgm6gV0WM7vlh/sUk8jn953yMf65HZ8LsLw=
+        PresharedKey = jLv+g4pVQQ+N04COKlUyCeAttms38cD/XBll4tOFD5s=
         Endpoint = \(host):\(port)
         PersistentKeepalive = 25
         Jc = 5

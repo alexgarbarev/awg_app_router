@@ -18,7 +18,10 @@ extension NSView {
 /// окне (560pt) с наихудшим длинным статусом: правые контролы держат
 /// отступ 12pt, статус обрезается, соседей не трогает.
 final class NarrowWindowTests: XCTestCase {
-    override class func setUp() { TestSandbox.isolate() }
+    override class func setUp() {
+        TestSandbox.isolate()
+        TestSandbox.resetStore()
+    }
 
     func testLongStatusTruncatesInsteadOfShovingButtons() {
         _ = NSApplication.shared

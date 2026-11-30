@@ -30,11 +30,16 @@ public struct AWGProfile: Codable, Equatable {
 
 public enum ConfError: Error, CustomStringConvertible, LocalizedError {
     case missing(String)
-    public var description: String { "в .conf отсутствует \(field)" }
-    public var errorDescription: String? { description }
-    private var field: String {
-        switch self { case .missing(let f): return f }
+    /// ключ есть, но это не 32-байтный base64 (инцидент 30.11: мусорные ключи
+    /// проходили в store, ядро отвергало конфиг, туннель залип на старом)
+    case invalidKey(String)
+    public var description: String {
+        switch self {
+        case .missing(let f):    return "в .conf отсутствует \(f)"
+        case .invalidKey(let f): return "\(f) — не валидный base64-ключ (32 байта)"
+        }
     }
+    public var errorDescription: String? { description }
 }
 
 public enum ConfParser {
@@ -53,6 +58,17 @@ public enum ConfParser {
 
     private static func normalize(_ k: String) -> String {
         k.replacingOccurrences(of: "_", with: "")
+    }
+
+    /// Ключ WireGuard обязан быть строгим base64 ровно 32 байта (44 символа).
+    /// Мягкий пропуск сюда = отвергнутый ядром конфиг и залипший туннель —
+    /// инцидент 30.11 оплачен живым трафиком, тут больше не «может быть».
+    private static func validKey(_ field: String, _ raw: String) throws -> String {
+        let v = raw.trimmingCharacters(in: .whitespaces)
+        guard let data = Data(base64Encoded: v), data.count == 32 else {
+            throw ConfError.invalidKey(field)
+        }
+        return v
     }
 
     /// Amnezia экспортирует интервалы («25-35») — берём середину (как spike/mkconf.sh).
@@ -103,9 +119,9 @@ public enum ConfParser {
             endpointPort: port,
             address: addr,
             dns: dns,
-            privateKey: try req("privatekey"),
-            publicKey: try req("publickey"),
-            presharedKey: kv["presharedkey"],
+            privateKey: try validKey("PrivateKey", req("privatekey")),
+            publicKey: try validKey("PublicKey", req("publickey")),
+            presharedKey: try kv["presharedkey"].map { try validKey("PresharedKey", $0) },
             keepalive: Self.rangeOrInt(kv["persistentkeepaliveinterval"], fallback: 30),
             mtu: Int(kv["mtu"] ?? ""),
             junkInts: junkInts,

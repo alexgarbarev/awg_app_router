@@ -14,14 +14,30 @@ final class Store {
 
     private let fm = FileManager.default
 
-    private init() { migrateLegacySupportDir(); load() }
+    private init() {
+        // Инцидент 30.11: FileManager.urls(for: .applicationSupportDirectory)
+        // игнорирует setenv("HOME") — «песночный» тест тихо перезаписал боевой
+        // state.json. Под XCTest путь обязан быть задан ЯВНО override'ом;
+        // иначе падаем здесь, а не калечим пользовательские данные.
+        precondition(Paths.appSupportOverride != nil || !Self.runningInsideTests,
+                     "Store внутри XCTest без Paths.appSupportOverride — тест писал бы в боевой каталог")
+        migrateLegacySupportDir()
+        load()
+    }
+
+    private static var runningInsideTests: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+            || NSClassFromString("XCTestCase") != nil
+    }
 
     /// ренойм AppRouter → AWG App Router (28.11): переезд каталога
     /// «Application Support/AppRouter» в «AWGAppRouter» целиком (state.json,
     /// profiles/). Старый остаётся только если новый уже создан вручную —
     /// данные тогда не трогаем.
     private func migrateLegacySupportDir() {
-        let dir = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        // родитель берём из Paths.appSupport (а не из fm.urls…): тот уважает
+        // тестовый override — миграция тоже обязана жить в песочнице
+        let dir = Paths.appSupport.deletingLastPathComponent()
         let old = dir.appendingPathComponent("AppRouter", isDirectory: true)
         let new = dir.appendingPathComponent("AWGAppRouter", isDirectory: true)
         guard fm.fileExists(atPath: old.path), !fm.fileExists(atPath: new.path) else { return }

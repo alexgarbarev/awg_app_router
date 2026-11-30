@@ -3,13 +3,29 @@ import XCTest
 import AWGAppRouterKit
 @testable import AWGAppRouterUI
 
-/// Изоляция HOME: тесты НЕ должны трогать реальный state.json пользователя
+/// Изоляция HOME: тесты НЕ должны трогать реальный state.json пользователя.
+/// setenv("HOME") здесь — только для legacy-путей через NSHomeDirectory;
+/// критичен именно Paths.appSupportOverride: FileManager.urls(for:
+/// .applicationSupportDirectory) на HOME не смотрит (инцидент 30.11).
 enum TestSandbox {
     static func isolate() {
         let home = NSTemporaryDirectory() + "awgapprouter-tests-\(getuid())"
         try? FileManager.default.createDirectory(
             atPath: home + "/Library/Application Support", withIntermediateDirectories: true)
         setenv("HOME", home, 1)
+        Paths.appSupportOverride = URL(fileURLWithPath: home)
+            .appendingPathComponent("Library/Application Support/AWGAppRouter", isDirectory: true)
+    }
+
+    /// пустой store перед классом: классы XCTest идут в алфавитном порядке
+    /// и синглтон Store переносит остатки фикстур между классами — golden
+    /// без сброса ловил фантомные расхождения (30.11)
+    static func resetStore() {
+        let store = Store.shared
+        for s in store.servers { store.removeServer(id: s.id) }
+        for i in stride(from: store.apps.count - 1, through: 0, by: -1) {
+            store.removeApp(at: i)
+        }
     }
 }
 
@@ -22,14 +38,14 @@ final class GlobalRowTests: XCTestCase {
 
     private let confText = """
     [Interface]
-    PrivateKey = aAAbBBcCCdDDeE FFgGhHkK3nNoPqR8sStTuUvV32wX4yz0ABcDefGhIkLm=
+    PrivateKey = rc6dMoHMOV7YmgT1u4bShwJTH4gt+ZQeERsIRfnou84=
     Address = 10.66.0.2/32
     DNS = 172.29.172.254
     MTU = 1420
 
     [Peer]
-    PublicKey = qK1GkK8sGdJdJ9nN0mMlLkKjJiIhHgGfFeEdDcCbBaA==
-    PresharedKey = yKKsS7dDfFgGhHjJkKlLmMnNoOpPqQrRsStTuUvVwWxXyYzZ0123456789AB=
+    PublicKey = RPAMt8K1rgm6gV0WM7vlh/sUk8jn953yMf65HZ8LsLw=
+    PresharedKey = jLv+g4pVQQ+N04COKlUyCeAttms38cD/XBll4tOFD5s=
     Endpoint = 93.115.19.153:31101
     PersistentKeepalive = 25
     """

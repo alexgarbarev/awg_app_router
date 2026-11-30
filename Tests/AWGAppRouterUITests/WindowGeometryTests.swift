@@ -10,7 +10,10 @@ import AWGAppRouterKit
 /// инвариантами; плюс golden-дамп кадров всех видимых вью (deadzone/сдвиг
 /// ловится как diff кадров, без пиксельных скриншотов и WindowServer-зависимостей).
 final class WindowGeometryTests: XCTestCase {
-    override class func setUp() { TestSandbox.isolate() }    // state.json пользователя не трогаем
+    override class func setUp() {
+        TestSandbox.isolate()
+        TestSandbox.resetStore()   // golden детерминирован: пустой store, не остатки GlobalRowTests
+    }
 
     private static let fixedStatusText = "1/1 серверов live · 3/3 приложений в туннеле · tun ✓"
 

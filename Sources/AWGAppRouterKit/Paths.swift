@@ -3,6 +3,10 @@ import Foundation
 /// Все пути привилегированной части. Каталог /usr/local/lib/awgapprouter создаётся
 /// установщиком (install-privileged.sh) и принадлежит root.
 public enum Paths {
+    /// Тесты/ручные прогоны обязаны задавать песочницу ЯВНО:
+    /// FileManager.urls(for: .applicationSupportDirectory) игнорирует
+    /// setenv("HOME") (инцидент 30.11 — тесты калечили боевой state.json).
+    public static var appSupportOverride: URL?
     public static let daemonDir = "/usr/local/lib/awgapprouter"
     public static let boxBinary = "/usr/local/lib/awgapprouter/awgapprouter-box"
     public static let daemonBinary = "/usr/local/lib/awgapprouter/awgapprouterd"
@@ -42,7 +46,10 @@ public enum Paths {
 
     /// Каталог state.json приложения (non-root).
     public static var appSupport: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        if let o = appSupportOverride { return o }
+        if let e = ProcessInfo.processInfo.environment["AWGAPPROUTER_STORE_DIR"],
+           !e.isEmpty { return URL(fileURLWithPath: e) }
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("AWGAppRouter", isDirectory: true)
     }
 }
