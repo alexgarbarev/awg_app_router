@@ -728,7 +728,14 @@ final class Supervisor {
         let t = Thread { [weak self] in
             while true {
                 Thread.sleep(forTimeInterval: 1)
-                self?.tick()
+                // U-4: Thread(block) оборачивает АВТОРИЛИЗ-пулом весь блок
+                // целиком — без пула на итерацию всё autoleleased из ObjC-вызовов
+                // тика (Process/Pipe/pfctl/JSON) копится вечно: замер 30.11 —
+                // без пула +113 МБ на 300k итераций, с пулом плоский график.
+                // RSS демона раздувался до ~700 МБ за сутки (пользовательский
+                // репорт). GCD-очереди (applyQ) такой проблемы не имеют —
+                // они сливают пул после каждого блока.
+                autoreleasepool { self?.tick() }
             }
         }
         t.name = "supervisor"
