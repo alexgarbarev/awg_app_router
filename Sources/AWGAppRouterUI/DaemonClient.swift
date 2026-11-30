@@ -164,12 +164,28 @@ public final class DaemonClient {
         _ = sem.wait(timeout: .now() + 2)
     }
 
+    /// Гейт L-1 (ревью): новый GUI не должен слать v17-sync демону ниже
+    /// minDaemonVersion — у того нет селектора sync:appsJSON:listsJSON:... и
+    /// NSXPC разворачивает это в unrecognized selector, то есть падение
+    /// демона (launchd restart, дёрганый туннель). Релиз с --daemon поднимает
+    /// minDaemonVersion — с этого момента гейт и активен; unknown (снимка ещё
+    /// не было, install-флоу) не блокируем вслепую.
+    static func blocksV17Sync(daemonVersion reported: String?) -> Bool {
+        guard let reported else { return false }
+        return daemonVersionOlderThan(reported, than: minDaemonVersion)
+    }
+
     /// Синхронизировать серверы+приложения+списки и применить.
     func sync(servers: [ServerSpec], apps: [AppRule], lists: [AddressRule],
               mode: TunnelMode,
               completion: @escaping (Bool, String) -> Void) {
         guard daemonInstalled() else {
             completion(false, "Демон не установлен. «Установить демон…»")
+            return
+        }
+        if Self.blocksV17Sync(daemonVersion: cachedDaemonVersion) {
+            completion(false, "Установленный демон устарел для списка изменений — "
+                            + "«Обновить демон» (синхронизация не отправлена)")
             return
         }
         func enc<T: Encodable>(_ v: T) -> String {

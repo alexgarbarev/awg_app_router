@@ -158,6 +158,14 @@ final class Supervisor {
         // AddressRule — битый JSON из GUI не должен стирать рабочий lists.json
         if listsJSON.data(using: .utf8).flatMap({ try? JSONDecoder().decode([AddressRule].self, from: $0) }) != nil {
             try? listsJSON.write(toFile: Paths.listsJSON, atomically: true, encoding: .utf8)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600],
+                                                   ofItemAtPath: Paths.listsJSON)
+        } else {
+            // L-2 (ревью): молчаливый пропуск — честный след в логе: apply
+            // пройдёт со СТАРЫМИ списками, вызывающий должен иметь чем
+            // догадаться, почему снимок не изменился
+            NSLog("awgapprouterd: lists.json НЕ переписан: прислан невалидный JSON "
+                  + "(apply пойдёт со старыми списками)")
         }
         if let data = serversJSON.data(using: .utf8),
            let servers = try? JSONDecoder().decode([ServerSpec].self, from: data) {
@@ -283,8 +291,11 @@ final class Supervisor {
     private func autoConnectApply(_ reason: String) {
         var servers = loadServers()
         guard !servers.isEmpty else { return }
-        let bound = Set(loadApps().map(\.serverID)
-                        + loadLists().map(\.serverID).filter { $0 != "direct" })
+        // «авто» ("") и direct привязкой не считаются (Kit-хелпер, тест в
+        // AddressRuleTests): раньше "" попадал в bound, фолбэк «первый
+        // сервер» глох и после reboot не включалось ничего (ревью L-3)
+        let bound = ConfigBuilder.autoConnectBoundServerIDs(apps: loadApps(),
+                                                            lists: loadLists())
         var names: [String] = []
         for i in servers.indices where !servers[i].enabled {
             if bound.contains(servers[i].id) || (bound.isEmpty && i == 0) {
@@ -584,6 +595,10 @@ final class Supervisor {
     private func appsJSONText() -> String {
         (try? String(contentsOfFile: Paths.appsJSON, encoding: .utf8)) ?? "[]"
     }
+
+    /// Текущий lists.json как текст (для v16-shima sync в DaemonXPC: старый
+    /// GUI про списки не знает, демон обязан передать свои, а не «[]»)
+    func currentListsJSON() -> String { listsJSONText() }
 
     private func listsJSONText() -> String {
         (try? String(contentsOfFile: Paths.listsJSON, encoding: .utf8)) ?? "[]"

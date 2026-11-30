@@ -33,6 +33,23 @@ final class ListsUITests: XCTestCase {
             ListsUI.popupItems(servers: [srv("srv-1", "A")])), 2)
     }
 
+    /// сирота (сервер удалён) не должен молча перекраиваться в «Авто» при
+    /// любом сохранении редактора: отдельный пункт с предупреждением, id
+    /// сохраняется пока пользователь сам не выберет другое (ревью lists L-4)
+    func testOrphanServerKeepsOwnItemAndIdentity() {
+        let items = ListsUI.popupItems(servers: [srv("srv-1", "A")], orphan: "srv-9")
+        XCTAssertEqual(items.map(\.id), ["", "srv-9", "direct", "srv-1"])
+        XCTAssertTrue(items[1].title.contains("⚠"), items[1].title)
+        XCTAssertEqual(ListsUI.popupSelectionIndex(id: "srv-9", items: items), 1)
+        // известный id / «авто» / direct — ничего лишнего
+        XCTAssertEqual(ListsUI.popupItems(servers: [srv("srv-1", "A")],
+                                          orphan: "srv-1").count, 3)
+        XCTAssertEqual(ListsUI.popupItems(servers: [srv("srv-1", "A")],
+                                          orphan: "").count, 3)
+        XCTAssertEqual(ListsUI.popupItems(servers: [srv("srv-1", "A")],
+                                          orphan: "direct").count, 3)
+    }
+
     // MARK: сводка записей (честный показ)
 
     func testCountSummaryCountsNormalizedOnly() {

@@ -11,11 +11,17 @@ enum ListsUI {
 
     struct PopupItem { let title: String; let id: String }
 
-    /// Порядок: Авто, Direct, серверы (выключенные видны с пометкой — пин на
-    /// них деградирует в block, и пользователь должен видеть это ДО выбора)
-    static func popupItems(servers: [ServerSpec]) -> [PopupItem] {
-        var items = [PopupItem(title: "Авто (первый включённый)", id: autoID),
-                     PopupItem(title: "Direct", id: directID)]
+    /// Порядок: Авто, [сирота], Direct, серверы (выключенные видны с пометкой —
+    /// пин на них деградирует в block, и пользователь должен видеть это ДО
+    /// выбора). orphan — текущий serverID, которого нет среди серверов
+    /// (сервер удалили): отдельный пункт с ⚠, чтобы сохранения редактора не
+    /// перекраивало маршрут в «Авто» молча (ревью lists L-4)
+    static func popupItems(servers: [ServerSpec], orphan: String = "") -> [PopupItem] {
+        var items = [PopupItem(title: "Авто (первый включённый)", id: autoID)]
+        if !orphan.isEmpty, orphan != directID, !servers.contains(where: { $0.id == orphan }) {
+            items.append(PopupItem(title: "⚠ \(orphan) (сервер удалён)", id: orphan))
+        }
+        items.append(PopupItem(title: "Direct", id: directID))
         items += servers.map { PopupItem(title: $0.enabled ? $0.name : "\($0.name) (выключен)",
                                           id: $0.id) }
         return items

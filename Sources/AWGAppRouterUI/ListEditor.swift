@@ -32,7 +32,7 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
     private func build(initial: AddressRule?, servers: [ServerSpec]) {
         original = initial
-        items = ListsUI.popupItems(servers: servers)
+        items = ListsUI.popupItems(servers: servers, orphan: initial?.serverID ?? "")
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 470, height: 520),
                           styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = initial == nil ? "Новый список" : "Список: \(initial!.name)"
