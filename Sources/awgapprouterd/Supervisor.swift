@@ -234,6 +234,12 @@ final class Supervisor {
         try? FileManager.default.setAttributes([.posixPermissions: 0o600],
                                                ofItemAtPath: Paths.globalChoice)
         NSLog("awgapprouterd: остальной трафик: %@", normalized)
+        // в off-режиме ядро не поднимаем НИ ЧЕМ (политика «ничего не включает
+        // без явного включения защиты»): выбор сохранён, boot его применит
+        if mode == .off {
+            publishNow()
+            return "ядро выключено — выбор сохранён, применится при включении защиты"
+        }
         let msg = applyQ.sync { applyIntentLocked("остальной трафик → \(normalized)") }
         publishNow()
         return msg
