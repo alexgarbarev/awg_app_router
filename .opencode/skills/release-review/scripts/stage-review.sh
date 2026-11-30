@@ -41,6 +41,7 @@ FILES=(
   patches/amnezia-box-tun-dns.patch
   patches/awg-dns-swap.patch
   scripts/verify-dns-swap.sh
+  Tests/AWGAppRouterKitTests/ConfigReferenceTests.swift
   CHANGELOG.md
 )
 # F-12 (ревью): ядро чек-листа + ВСЁ изменённое в диапазоне (структурная полнота)
@@ -103,6 +104,9 @@ chk_abs() { # chk_abs <что> <файл-в-снапшоте> <ERE-анти-па
   chk "ядро: dns-swap патч в репо"          patches/awg-dns-swap.patch             '^diff --git'                 2
   chk "ядро: контракт-харнес dns-swap"      scripts/verify-dns-swap.sh             'dns/swap'                    3
   chk "ядро: сборка применяет патч"         scripts/build-core.sh                  'git apply'                   2
+  chk "конфиг: страж ссылок на теги (F-2)"  Tests/AWGAppRouterKitTests/ConfigReferenceTests.swift 'висячий'      5
+  chk "конфиг: independent_cache включён"   Sources/AWGAppRouterKit/ConfigBuilder.swift '"independent_cache": true' 1
+  chk "демон: страж appliedRoles (до ⑥)"    Sources/awgapprouterd/Supervisor.swift  'appliedRoles'               3
 } > "$C"
 
 # N-5 (ревью): поведенческая проверка — python-блок сидов установщика должен
