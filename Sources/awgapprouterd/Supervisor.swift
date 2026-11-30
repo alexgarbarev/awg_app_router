@@ -142,7 +142,7 @@ final class Supervisor {
 
     // MARK: - XPC-вызываемые операции (сериализованы на applyQ)
 
-    func sync(serversJSON: String, appsJSON: String, newMode: TunnelMode) -> String {
+    func sync(serversJSON: String, appsJSON: String, newMode: TunnelMode) -> ApplyResult {
         try? appsJSON.write(toFile: Paths.appsJSON, atomically: true, encoding: .utf8)
         if let data = serversJSON.data(using: .utf8),
            let servers = try? JSONDecoder().decode([ServerSpec].self, from: data) {
@@ -159,24 +159,26 @@ final class Supervisor {
                 if PFFirewall.isSealed() { PFFirewall.unseal() }
                 sealed = false
                 publishNow()
-                return "ядро остановлено (защита СНЯТА)"
+                return .ok("ядро остановлено (защита СНЯТА)")
             }
         }
         return applyQ.sync { applyIntentLocked("синхронизация") }
     }
 
-    func setServer(id: String, enabled: Bool) -> String {
+    func setServer(id: String, enabled: Bool) -> ApplyResult {
         var servers = loadServers()
         guard let i = servers.firstIndex(where: { $0.id == id }) else {
-            return "сервер \(id) не найден"
+            return .fail("сервер \(id) не найден")
         }
         servers[i].enabled = enabled
         try? writeServers(servers)
         if mode != .off { clearAutoConnectIfImprisoned(servers) }
         if enabled, (try? servers[i].profile()) == nil {
-            return "внимание: conf сервера битый — он не будет подключён"
+            return .fail("conf сервера битый — он не будет подключён")
         }
-        guard mode != .off else { return "ядро выключено — сервер сохранён, но не подключён" }
+        guard mode != .off else {
+            return .fail("ядро выключено — сервер сохранён, но не подключён")
+        }
         return applyQ.sync { applyIntentLocked("сервер \(id) → \(enabled ? "вкл" : "выкл")") }
     }
 
@@ -222,23 +224,30 @@ final class Supervisor {
     /// (тот гейтит только watchdog-рестарты), задержка — окно коалесинга ≤2 с.
     /// В тюрьме (mode=.off) выбор всё равно запоминается: ядро молчит, но
     /// при следующем включении режим будет выбранный.
-    func applyGlobalChoice(_ choice: String) -> String {
+    func applyGlobalChoice(_ choice: String) -> ApplyResult {
         let normalized = choice.isEmpty ? "direct" : choice
         if normalized != "direct",
            !loadServers().contains(where: { $0.id == normalized }) {
-            return "сервер \(normalized) не существует — сначала добавьте его"
+            return .fail("сервер \(normalized) не существует — сначала добавьте его")
         }
-        if normalized == globalChoice { return "уже выбран" }
+        if normalized == globalChoice { return .ok("уже выбран") }
+        let previous = globalChoice
         globalChoice = normalized
-        try? Data(normalized.utf8).write(to: URL(fileURLWithPath: Paths.globalChoice))
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600],
-                                               ofItemAtPath: Paths.globalChoice)
+        // F-8 (ревью): ok=true при unverifiable записи = ложь; сбой — откат
+        do {
+            try Data(normalized.utf8).write(to: URL(fileURLWithPath: Paths.globalChoice))
+            try FileManager.default.setAttributes([.posixPermissions: 0o600],
+                                                  ofItemAtPath: Paths.globalChoice)
+        } catch {
+            globalChoice = previous
+            return .fail("не удалось сохранить выбор: \(error.localizedDescription)")
+        }
         NSLog("awgapprouterd: остальной трафик: %@", normalized)
         // в off-режиме ядро не поднимаем НИ ЧЕМ (политика «ничего не включает
         // без явного включения защиты»): выбор сохранён, boot его применит
         if mode == .off {
             publishNow()
-            return "ядро выключено — выбор сохранён, применится при включении защиты"
+            return .ok("ядро выключено — выбор сохранён, применится при включении защиты")
         }
         let msg = applyQ.sync { applyIntentLocked("остальной трафик → \(normalized)") }
         publishNow()
@@ -339,19 +348,19 @@ final class Supervisor {
     /// v13: перегенерировали конфиг → сравнили СТРУКТУРУ (без selector default):
     ///  • структура та же и ядро живо → только clash PUT (мгновенно, без разрывов);
     ///  • иначе → рестарт ядра с последующей доводкой выбора через PUT.
-    private func applyIntentLocked(_ reason: String) -> String {
+    private func applyIntentLocked(_ reason: String) -> ApplyResult {
         let json: String
         do { json = try regenerateConfig() }
         catch {
             lastError = "конфиг: \(error)"
             publishNow()
-            return "конфиг: \(error)"
+            return .fail(lastError)
         }
         expectedAddr = Self.tunAddressFromConfig()
         guard let newStruct = ConfigBuilder.structuralHash(of: json) else {
             lastError = "не могу разложить конфиг"
             publishNow()
-            return lastError
+            return .fail(lastError)
         }
         let running = runningBoxPid() != 0
         let booting = running && Date().timeIntervalSince(lastStart) < 8
@@ -361,11 +370,17 @@ final class Supervisor {
             // attempted==0 и счётчики молчат; без этой строки hot-select рапортовал
             // «туннель поднимается» при 100% 401. В booting-API может биндиться
             // медленно — там ложная паника не нужна.
-            if !clashOK, !booting { lastError = "ядро не отвечает на управляющий API" }
+            if !clashOK, !booting {
+                // zombie-ядро со старым секретом: PUT selector'а не исполнился —
+                // рапортовать ok нельзя (F-1, ревью 30.11)
+                lastError = "ядро не отвечает на управляющий API"
+                publishNow()
+                return .fail("ядро не отвечает на управляющий API — изменения могли не примениться")
+            }
             NSLog("awgapprouterd: hot-select (\(reason))")
             publishNow()
             let n = loadServers().filter(\.enabled).count
-            return n > 0 ? "туннель(и) поднимаются" : "тюрьма активна (защита включена)"
+            return .ok(n > 0 ? "туннель(и) поднимаются" : "тюрьма активна (защита включена)")
         }
         // серия структурных команд за короткое окно = ОДИН рестарт: свежая
         // заявка переносится на конец окна (конфиг перегенерится и соберёт
@@ -376,7 +391,7 @@ final class Supervisor {
                 _ = self?.applyIntentLocked("коалесинг")
             }
             publishNow()
-            return "изменения применятся через мгновение"
+            return .ok("изменения применятся через мгновение")
         }
         appliedStruct = newStruct
         governor.structuralRestarted(at: nowD)
@@ -393,7 +408,7 @@ final class Supervisor {
         let n = loadServers().filter(\.enabled).count
         NSLog("awgapprouterd: применено (\(reason)): серверов вкл \(n)/\(loadServers().count)")
         publishNow()
-        return n > 0 ? "туннель(и) поднимаются" : "тюрьма активна (защита включена)"
+        return .ok(n > 0 ? "туннель(и) поднимаются" : "тюрьма активна (защита включена)")
     }
 
     /// desired = жёлтая дорожка того, что должно быть: app-<i> → srv или block.
@@ -536,8 +551,11 @@ final class Supervisor {
     private func regenerateConfig() throws -> String {
         var endpoints: [ConfigBuilder.Endpoint] = []
         var unresolved: [String] = []
+        var brokenEnabled: [String] = []
         for spec in loadServers() {
             guard let p = try? spec.profile() else {
+                // F-4 (ревью): исключённый ВКЛЮЧЁННЫЙ сервер — не тихая NSLog-дыра
+                if spec.enabled { brokenEnabled.append("«\(spec.name)»") }
                 NSLog("awgapprouterd: сервер %@ — conf битый, пропускаю", spec.id)
                 continue
             }
@@ -551,6 +569,11 @@ final class Supervisor {
             usedIPs[spec.id] = ip
             endpoints.append(ConfigBuilder.Endpoint(id: spec.id, profile: p,
                                                    enabled: spec.enabled, peerIP: ip))
+        }
+        if !brokenEnabled.isEmpty {
+            lastError = "битый conf: " + brokenEnabled.joined(separator: ", ") + " — не будет подключён"
+        } else if lastError.hasPrefix("битый conf") {
+            lastError = ""
         }
         if !unresolved.isEmpty {
             lastError = "не разрешился эндпоинт: " + unresolved.joined(separator: ", ")

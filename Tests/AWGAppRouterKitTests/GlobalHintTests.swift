@@ -5,7 +5,7 @@ import XCTest
 /// слова UI обязаны совпадать с состоянием демона — каждый ряд проверяется).
 final class GlobalHintTests: XCTestCase {
     func hint(mode: TunnelMode = .running, choice: String, actual: String,
-              name: String = "mobbiz", phase: ServerPhase? = .up,
+              name: String = "Альфа", phase: ServerPhase? = .up,
               actualName: String? = nil) -> (String, GlobalHintTone) {
         GlobalHint.text(mode: mode, choice: choice, actual: actual,
                         serverName: name, serverPhase: phase, actualName: actualName)
@@ -63,20 +63,20 @@ final class GlobalHintTests: XCTestCase {
 
     func testDirectChosenButStaleTunnelIsDanger() {
         // выбрали «Напрямую», а ядро из-за отвергнутого конфига всё ещё srv-1
-        let (t, tone) = hint(choice: "direct", actual: "srv-1", actualName: "mobbiz")
+        let (t, tone) = hint(choice: "direct", actual: "srv-1", actualName: "Альфа")
         XCTAssertEqual(tone, .danger)
         XCTAssertTrue(t.contains("не примен"), t)
-        XCTAssertTrue(t.contains("mobbiz"), t)     // обязан назвать, ЧТО фактически
+        XCTAssertTrue(t.contains("Альфа"), t)     // обязан назвать, ЧТО фактически
         XCTAssertFalse(t.contains("DNS роутера"), t) // ложный «напрямую» недопустим
     }
 
     func testServerChosenButStaleOtherServerIsDanger() {
-        // выбрали wpn3, применяются не дали — фактически всё ещё mobbiz
-        let (t, tone) = hint(choice: "srv-2", actual: "srv-1", name: "wpn3",
-                             actualName: "mobbiz")
+        // выбрали Бета, применяются не дали — фактически всё ещё Альфа
+        let (t, tone) = hint(choice: "srv-2", actual: "srv-1", name: "Бета",
+                             actualName: "Альфа")
         XCTAssertEqual(tone, .danger)
         XCTAssertTrue(t.contains("не примен"), t)
-        XCTAssertTrue(t.contains("mobbiz"), t)
+        XCTAssertTrue(t.contains("Альфа"), t)
     }
 
     func testStaleMismatchNotFiredInOffMode() {

@@ -115,17 +115,19 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate {
                     reply(false, "выключение ядра требует подтверждения паролем администратора")
                     return
                 }
-                let msg = Supervisor.shared.sync(serversJSON: serversJSON, appsJSON: appsJSON,
-                                                  newMode: m)
-                reply(true, msg)
+                // F-1 (ревью): ok = «применено/сохранено», а не «функция вышла» —
+                // отвергнутый ядром конфиг обязан приходить в GUI как ok=false
+                let r = Supervisor.shared.sync(serversJSON: serversJSON, appsJSON: appsJSON,
+                                               newMode: m)
+                reply(r.ok, r.msg)
             }
         }
 
         func setServer(_ id: String, enabled: Bool, reply: @escaping (Bool, String) -> Void) {
             guard authenticated else { deny(reply); return }
             DispatchQueue.global(qos: .userInitiated).async {
-                let msg = Supervisor.shared.setServer(id: id, enabled: enabled)
-                reply(true, msg)
+                let r = Supervisor.shared.setServer(id: id, enabled: enabled)
+                reply(r.ok, r.msg)
             }
         }
 
@@ -143,11 +145,11 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate {
         func setGlobalTunnel(_ choice: String, reply: @escaping (Bool, String) -> Void) {
             guard authenticated else { deny(reply); return }
             DispatchQueue.global(qos: .userInitiated).async {
-                let msg = Supervisor.shared.applyGlobalChoice(choice)
+                let r = Supervisor.shared.applyGlobalChoice(choice)
                 // ok = выбор на диске совпал с запрошенным (отказ «сервера нет»
                 // не пишет → ok=false, GUI не хранит несбывшийся выбор)
                 let applied = Supervisor.shared.globalChoice == (choice.isEmpty ? "direct" : choice)
-                reply(applied, msg)
+                reply(r.ok && applied, r.msg)
             }
         }
 

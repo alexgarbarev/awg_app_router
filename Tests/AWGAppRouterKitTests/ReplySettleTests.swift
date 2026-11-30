@@ -1,0 +1,76 @@
+import XCTest
+@testable import AWGAppRouterKit
+
+/// Триаж ревью 30.11 (Геннадий): честность XPC-ответов и ожиданий GUI.
+/// F-2: режим для пуша НИКОГДА не угадываем; F-7: ожидание глобального
+/// переключения не должно висеть 25 с на уже удалённую цель.
+final class ReplySettleTests: XCTestCase {
+    private func state(actual: String, mode: TunnelMode = .running, tun: Bool = true,
+                       sealed: Bool = false, servers: [ServerState] = []) -> DaemonState {
+        DaemonState(mode: mode, tunUp: tun, sealed: sealed, servers: servers,
+                    globalActual: actual)
+    }
+    private func srv(_ id: String, _ phase: ServerPhase, enabled: Bool = true) -> ServerState {
+        ServerState(id: id, name: id, enabled: enabled, phase: phase)
+    }
+
+    // MARK: GlobalSettle — прежняя семантика сохранена
+
+    func testSettleNilNever() {
+        XCTAssertFalse(GlobalSettle.settled(choice: "direct", DaemonState(), false))
+    }
+    func testSettleDirectHappy() {
+        XCTAssertTrue(GlobalSettle.settled(choice: "direct", state(actual: "direct"), false))
+        XCTAssertFalse(GlobalSettle.settled(choice: "direct", state(actual: "srv-1"), false))
+        XCTAssertFalse(GlobalSettle.settled(choice: "direct",
+                                            state(actual: "direct", tun: false), false))
+        XCTAssertFalse(GlobalSettle.settled(choice: "direct",
+                                            state(actual: "direct", sealed: true), false))
+        XCTAssertTrue(GlobalSettle.settled(choice: "direct",
+                                           state(actual: "direct", mode: .off), false))
+    }
+    func testSettleServer() {
+        let up = state(actual: "srv-1", servers: [srv("srv-1", .up)])
+        XCTAssertTrue(GlobalSettle.settled(choice: "srv-1", up, false))
+        XCTAssertFalse(GlobalSettle.settled(choice: "srv-1",
+                                            state(actual: "srv-1", servers: [srv("srv-1", .starting)]), false))
+        XCTAssertFalse(GlobalSettle.settled(choice: "srv-1",
+                                            state(actual: "srv-1", tun: false, servers: [srv("srv-1", .up)]), false))
+        // выключенный сервер: цель — само молчание, live ждать не нужно
+        XCTAssertTrue(GlobalSettle.settled(choice: "srv-1",
+                                           state(actual: "srv-1", tun: false,
+                                                 servers: [srv("srv-1", .down, enabled: false)]), false))
+    }
+
+    // MARK: F-7 — цель удалена из GUI и из снимка: ждать нечего, это терминал
+
+    func testSettleTargetGoneIsTerminal() {
+        let s = state(actual: "block", servers: [srv("srv-1", .up)])
+        XCTAssertTrue(GlobalSettle.settled(choice: "srv-9", s, true),
+                      "удалённая цель + block = финал, не 25-секундный спиннер")
+        XCTAssertTrue(GlobalSettle.settled(choice: "srv-9",
+                                           state(actual: "", servers: []), true))
+        // демон ещё не догнал удаление (сервер в снимке) — рановато рапортовать
+        XCTAssertFalse(GlobalSettle.settled(choice: "srv-1",
+                                            state(actual: "block", servers: [srv("srv-1", .up)]), true))
+        XCTAssertFalse(GlobalSettle.settled(choice: "direct", state(actual: "block"), false))
+    }
+
+    // MARK: F-2 — режим пуша не угадываем
+
+    func testConnectSyncNeverGuesses() {
+        XCTAssertEqual(ConnectSync.decide(mode: nil), .pullFirst,
+                       "нет снимка — сначала pull; дефолт .running поднимал ядро из off (F-7 класс)")
+        XCTAssertEqual(ConnectSync.decide(mode: .off), .saveOnly,
+                       "демон в off: правки сохраняем, ядро НЕ будим без «Включить защиту»")
+        XCTAssertEqual(ConnectSync.decide(mode: .running), .apply)
+    }
+
+    // MARK: ApplyResult — ok означает «применено/сохранено», не «вызвано»
+
+    func testApplyResultSemantics() {
+        XCTAssertTrue(ApplyResult.ok("готово").ok)
+        XCTAssertFalse(ApplyResult.fail("конфиг: ядро отвергло").ok)
+        XCTAssertEqual(ApplyResult.fail("е").msg, "е")
+    }
+}

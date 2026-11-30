@@ -4,7 +4,7 @@ import Foundation
 /// Ключи в экспорте CamelCase (`HeaderProtectionKey`) — парсим регистронезависимо.
 public struct AWGProfile: Codable, Equatable {
     public var name: String
-    public var endpointHost: String      // "93.115.19.153"
+    public var endpointHost: String      // "203.0.113.7" | "vpn.example.net"
     public var endpointPort: Int         // 31101
     public var address: String           // "10.8.1.4/32"
     public var dns: String               // "172.29.172.254"

@@ -21,7 +21,7 @@ final class ConfValidationTests: XCTestCase {
 
         [Peer]
         PublicKey = \(pub)
-        Endpoint = 93.115.19.153:31101
+        Endpoint = 192.0.2.10:31101
         PersistentKeepalive = 25
         """
         if let psk { s += "\nPresharedKey = \(psk)" }

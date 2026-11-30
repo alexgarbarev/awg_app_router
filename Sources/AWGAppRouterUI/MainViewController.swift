@@ -785,13 +785,14 @@ public final class MainViewController: NSViewController {
 
     @objc private func updateDaemonAction() {
         updateButton.isEnabled = false
-        let prevMode = status?.mode ?? .running
         DaemonClient.shared.installDaemon(force: true) { [weak self] ok, msg in
             self?.updateButton.isEnabled = true
             self?.warnIfNeeded(ok, msg)
             // демон после install пересевил состояние — возвращаем его к тому,
-            // что показано в GUI (серверы, приложения, режим)
-            if ok { self?.push(mode: prevMode) } else { self?.refreshStatus() }
+            // что показано в GUI. syncNow (а не push с угаданным режимом):
+            // сначала честный pull — угаданный .running поднимал ядро из off
+            // (F-2, ревью 30.11)
+            if ok { self?.syncNow() } else { self?.refreshStatus() }
         }
     }
 
@@ -1072,17 +1073,15 @@ public final class MainViewController: NSViewController {
         }
     }
 
-    /// цель глобального переключения: туннель поднялся, не запечатан, выбор
-    /// подтверждён демоном; для выключенного сервера целью является САМО
-    /// молчание (block) — live там ждать нечего; в off выбор лишь сохранён
+    /// цель глобального переключения — чистая таблица GlobalSettle (Kit, тесты);
+    /// targetGone: сервер удалён из GUI и из снимка во время ожидания — цели
+    /// некуда приходить, молчание демона и есть финал (F-7, ревью 30.11)
     private func globalSettled(choice: String, _ s: DaemonState?) -> Bool {
-        guard let s, s.globalActual == choice else { return false }
-        if s.mode == .off { return true }
-        if choice != "direct",
-           store.servers.first(where: { $0.id == choice })?.enabled == false { return true }
-        guard s.tunUp, !s.sealed else { return false }
-        if choice == "direct" { return true }
-        return s.server(choice)?.phase == .up
+        guard let s else { return false }
+        let gone = choice != "direct"
+            && !store.servers.contains { $0.id == choice }
+            && s.server(choice) == nil
+        return GlobalSettle.settled(choice: choice, s, gone)
     }
 
     // MARK: - серверы
@@ -1191,17 +1190,33 @@ public final class MainViewController: NSViewController {
         // полный sync (а не setServer): новый сервер демон ещё не знает,
         // а конфиг перегенерируется всё равно по всему состоянию
         sender.isEnabled = false
+        // F-2 (ревью 30.11): режим пуша НЕ угадываем. Нет снимка — только pull
+        // (дефолт .running поднимал ядро из off без «Включить защиту»); в off —
+        // сервер сохраняем, ядро не будим.
+        guard let actualMode = status?.mode,
+              ConnectSync.decide(mode: actualMode) != .pullFirst else {
+            sender.isEnabled = true
+            flashStatus("демон молчит — сначала запрашиваю его состояние…")
+            refreshStatus()
+            return
+        }
         syncing = true
         DaemonClient.shared.sync(servers: store.servers, apps: store.apps,
-                                  mode: status?.mode ?? .running) { [weak self] ok, msg in
+                                  mode: actualMode) { [weak self] ok, msg in
             guard let self else { return }
             self.syncing = false
             sender.isEnabled = true
             self.warnIfNeeded(ok, msg)
             self.serversTable.reloadData()
             guard ok else { self.refreshStatus(); return }
+            if ConnectSync.decide(mode: actualMode) == .saveOnly {
+                self.flashStatus(enable
+                    ? "ядро выключено — сервер сохранён, подключится после «Включить защиту»"
+                    : "ядро выключено — изменения сохранены")
+                return
+            }
             if enable {
-                // ждём зелёного именно этой строки (+ tun) —其他 серверы не в счёт
+                // ждём зелёного именно этой строки (+ tun) — другие серверы не в счёт
                 self.startPoll(serverIDs: [spec.id], timeout: 10, check: { s in
                     guard let s, s.tunUp else { return false }
                     return s.servers.first { $0.id == spec.id }?.alive == true

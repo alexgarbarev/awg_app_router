@@ -21,7 +21,7 @@ final class StoreIsolationTests: XCTestCase {
     [Peer]
     PublicKey = RPAMt8K1rgm6gV0WM7vlh/sUk8jn953yMf65HZ8LsLw=
     PresharedKey = jLv+g4pVQQ+N04COKlUyCeAttms38cD/XBll4tOFD5s=
-    Endpoint = 93.115.19.153:31101
+    Endpoint = 192.0.2.10:31101
     PersistentKeepalive = 25
     """
 

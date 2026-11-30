@@ -22,7 +22,7 @@ if [ "$DAEMON_CHANGED" != yes ]; then
     LAST_TAG="$(git describe --tags --abbrev=0 HEAD 2>/dev/null || true)"
     if [ -n "$LAST_TAG" ]; then
         if git diff --name-only "$LAST_TAG"..HEAD \
-             | grep -qE '^Sources/(awgapprouterd|AWGAppRouterKit)/'; then
+             | grep -qE '^Sources/(awgapprouterd|AWGAppRouterKit)/|^Sources/AWGAppRouterUI/DaemonClient\.swift'; then
             echo "ОШИБКА: с $LAST_TAG менялись демон/контракт (Sources/awgapprouterd, AWGAppRouterKit) —"
             echo "нужен релиз с --daemon, иначе установленные демоны останутся без обновления."
             exit 1

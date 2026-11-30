@@ -24,7 +24,11 @@ rm -f /Library/LaunchDaemons/com.approuter.daemon.plist
 # translocation-монте — тогда не получится и снимаем с копий ниже).
 xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
 
-mkdir -p /usr/local/lib/awgapprouter /etc/awgapprouter
+# F-5 (ревью 30.11): /etc/awgapprouter с режимом СРАЗУ (install -d ставит его
+# и на существующий каталог): раньше chmod 0750 шёл после записи servers.json
+# с приватными ключами — окно world-traversable на чистой установке.
+install -d -m 0755 /usr/local/lib/awgapprouter
+install -d -m 0750 /etc/awgapprouter
 
 # Снимаем текущий демон ДО перезаписи бинарей: писать в исполняемый файл
 # живого процесса — гонка (ETXTBSY/полускопированный бинарь).

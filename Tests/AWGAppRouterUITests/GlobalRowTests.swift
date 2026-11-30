@@ -46,21 +46,21 @@ final class GlobalRowTests: XCTestCase {
     [Peer]
     PublicKey = RPAMt8K1rgm6gV0WM7vlh/sUk8jn953yMf65HZ8LsLw=
     PresharedKey = jLv+g4pVQQ+N04COKlUyCeAttms38cD/XBll4tOFD5s=
-    Endpoint = 93.115.19.153:31101
+    Endpoint = 192.0.2.10:31101
     PersistentKeepalive = 25
     """
 
     private func makeWindowOnServersTab() -> (NSWindow, MainViewController) {
         _ = NSApplication.shared
-        // свежий мир: два сервера (mobbiz включён, wpn3 выключен), выбор — wpn3
+        // свежий мир: два сервера (Альфа включён, Бета выключен), выбор — Бета
         let store = Store.shared
         for s in store.servers { store.removeServer(id: s.id) }
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("conf-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        for (n, host) in [("mobbiz", "93.115.19.153"), ("wpn3", "ltyy2.n7node.site")] {
+        for (n, host) in [("Альфа", "192.0.2.10"), ("Бета", "vpn-b.example.net")] {
             let url = dir.appendingPathComponent("\(n).conf")
-            try! confText.replacingOccurrences(of: "93.115.19.153", with: host)
+            try! confText.replacingOccurrences(of: "192.0.2.10", with: host)
                 .write(to: url, atomically: true, encoding: .utf8)
             _ = try! store.importServer(from: url)   // enabled=false — тюрьма
         }
@@ -113,24 +113,24 @@ final class GlobalRowTests: XCTestCase {
         func snap(_ g: Int, phase2: ServerPhase, enabled2: Bool, actual: String) -> DaemonState {
             DaemonState(generation: g, bootID: "test", boxRunning: true, tunUp: true,
                         servers: [
-                            ServerState(id: "srv-1", name: "mobbiz", enabled: true, phase: .up),
-                            ServerState(id: "srv-2", name: "wpn3", enabled: enabled2, phase: phase2),
+                            ServerState(id: "srv-1", name: "Альфа", enabled: true, phase: .up),
+                            ServerState(id: "srv-2", name: "Бета", enabled: enabled2, phase: phase2),
                         ],
                         globalChoice: "srv-2", globalActual: actual)
         }
 
-        // шаг 1: wpn3 выключен → ожидаем красное «МОЛЧИТ»
+        // шаг 1: Бета выключен → ожидаем красное «МОЛЧИТ»
         vc.applyStatus(snap(1, phase2: .off, enabled2: false, actual: "block"))
         win.contentView?.layoutSubtreeIfNeeded()
         XCTAssertTrue(vc.globalRowProbe.hint.contains("МОЛЧИТ"), vc.globalRowProbe.hint)
         assertLayoutSound(win, "block")
 
-        // шаг 2: wpn3 включили, но ещё не live («туннель поднимается»)
+        // шаг 2: Бета включили, но ещё не live («туннель поднимается»)
         vc.applyStatus(snap(2, phase2: .down, enabled2: true, actual: ""))
         win.contentView?.layoutSubtreeIfNeeded()
         assertLayoutSound(win, "rising")
 
-        // шаг 3: wpn3 dead (phase down, actual уже адрес) — ОРАНЖЕВОЕ «не отвечает»
+        // шаг 3: Бета dead (phase down, actual уже адрес) — ОРАНЖЕВОЕ «не отвечает»
         vc.applyStatus(snap(3, phase2: .down, enabled2: true, actual: "srv-2"))
         win.contentView?.layoutSubtreeIfNeeded()
         XCTAssertTrue(vc.globalRowProbe.hint.contains("не отвечает"), vc.globalRowProbe.hint)
@@ -143,6 +143,6 @@ final class GlobalRowTests: XCTestCase {
         XCTAssertTrue(vc.globalRowProbe.hint.contains("DNS — сервера"),
                       "рассинхрон: снимок зелёный, а строка — «\(vc.globalRowProbe.hint)»")
         assertLayoutSound(win, "live")   // баг №2: после перестройки строки геометрия цела
-        XCTAssertEqual(vc.globalRowProbe.popupTitle, "Через «wpn3»")
+        XCTAssertEqual(vc.globalRowProbe.popupTitle, "Через «Бета»")
     }
 }
