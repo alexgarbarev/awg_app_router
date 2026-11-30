@@ -34,6 +34,16 @@ public struct ConfigBuilder {
     public static let legacyClashSecret = "awgapprouter-ctl"
     /// selector для доменного запасного пути AI-сервисов (страховка утечки)
     public static let aiSelector = "sel-ai"
+    /// selector «всего остального трафика»: direct (как раньше) или выбранный
+    /// сервер; block при тюрьме/сдохнувшем выборе (решение хостки 30.11 —
+    /// как Amnezia VPN: выбрал туннель → либо туннель, либо тишина)
+    public static let globalSelector = "sel-global"
+    /// LAN/вспомогательные сети: всегда напрямую, в любой режиме («роутер
+    /// священен»: DHCP, соседи, принтеры; 100.64/10 — CGNAT, 169.254 — link-local)
+    public static let lanCIDRs = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+                                  "100.64.0.0/10", "169.254.0.0/16", "fe80::/10"]
+    /// fallback-резолвер для туннельного режима, если у сервера нет своего DNS
+    static let tunDNSTag = "tun-dns"
 
     /// сервер в конфиге: id + профиль + желаемое состояние (для default)
     public struct Endpoint {
@@ -63,13 +73,36 @@ public struct ConfigBuilder {
     /// секрет clash_api для конфига (MAJ-2): боевой путь — рандомный из
     /// Paths.apiSecret; default — только для тестов/диагностики
     public let apiSecret: String
+    /// «остальной трафик»: "direct" или id сервера ("srv-1"); default — прямое
+    /// поведение (обратная совместимость со старым GUI/демоном)
+    public let globalChoice: String
 
     public init(servers: [Endpoint], apps: [AppRule], gateway: String,
-                apiSecret: String = ConfigBuilder.legacyClashSecret) {
+                apiSecret: String = ConfigBuilder.legacyClashSecret,
+                globalChoice: String = "direct") {
         self.servers = servers
         self.apps = apps
         self.gateway = gateway
         self.apiSecret = apiSecret
+        self.globalChoice = globalChoice
+    }
+
+    /// фактический выбор sel-global: выбранный сервер (если включён),
+    /// иначе direct (явный выбор) или block (туннель выбран, но сервер
+    /// выключен/удалён — «молчит WAN», решение хостки 30.11)
+    public func globalSelection() -> String {
+        if globalChoice == "direct" { return "direct" }
+        return enabledTags.contains(globalChoice) ? globalChoice : "block"
+    }
+
+    /// DNS-режим (решение хостки 30.11): в туннельном режиме DNS — внутренний
+    /// DNS сервера (корпоративные ресурсы), без него — публичный через туннель;
+    /// в direct — роутерский (нужен для zapret/hydra на прямом трафике)
+    private var dnsFinal: String {
+        guard globalChoice != "direct",
+              let chosen = servers.first(where: { $0.id == globalChoice })
+        else { return "router-dns" }
+        return chosen.profile.dns.isEmpty ? Self.tunDNSTag : chosen.dnsTag
     }
 
     /// tun адрес стабилен: первый валидный сервер независимо от вкл/выкл —
@@ -146,6 +179,11 @@ public struct ConfigBuilder {
         let aiDefault = enabledTags.first ?? "block"
         outbounds.append(["type": "selector", "tag": Self.aiSelector,
                           "default": aiDefault, "outbounds": selectablePool])
+        // «остальной трафик»: direct — как раньше; сервер — весь WAN в туннель;
+        // default штампуется из фактического выбора (переживает рестарт ядра)
+        outbounds.append(["type": "selector", "tag": Self.globalSelector,
+                          "default": globalSelection(),
+                          "outbounds": selectablePool + ["direct"]])
 
         var dnsServers: [[String: Any]] = [
             ["type": "udp", "tag": "router-dns", "server": gateway],
@@ -154,6 +192,14 @@ public struct ConfigBuilder {
         for ep in servers where !ep.profile.dns.isEmpty {
             dnsServers.append(["type": "udp", "tag": ep.dnsTag,
                                "server": ep.profile.dns, "detour": ep.urltestTag])
+        }
+        // туннельный DNS без серверного — публичный, но через urltest выбранного
+        // сервера (detour = urltest, НЕ селектор: DNS привязан к выбору, не к
+        // мгновенному состоянию desired)
+        if dnsFinal == Self.tunDNSTag,
+           let chosen = servers.first(where: { $0.id == globalChoice }) {
+            dnsServers.append(["type": "udp", "tag": Self.tunDNSTag,
+                               "server": "1.1.1.1", "detour": chosen.urltestTag])
         }
         // AI-домены резолвит первый сервер с legacy-DNS (без него — роутер);
         // стабильно по составу, тумблы не влияют
@@ -165,6 +211,8 @@ public struct ConfigBuilder {
         var routeRules: [[String: Any]] = [
             ["action": "sniff"],
             ["action": "hijack-dns", "protocol": "dns"],
+            // LAN/роутер — напрямую в ЛЮБОМ режиме, до всего остального
+            ["action": "route", "outbound": "direct", "ip_cidr": Self.lanCIDRs],
         ]
         for (i, app) in apps.enumerated() {
             routeRules.append(app.routeRule(outbound: Self.selectorTag(appIndex: i)))
@@ -172,13 +220,16 @@ public struct ConfigBuilder {
         // доменный запасной путь для AI-сервисов (если процесс не сматчился)
         routeRules.append(["action": "route", "outbound": Self.aiSelector,
                            "domain_suffix": Self.aiDomains])
+        // catch-all: весь остаток — в sel-global (direct или выбранный сервер);
+        // route.final остаётся safety-net'ом и недостижим
+        routeRules.append(["action": "route", "outbound": Self.globalSelector])
 
         let root: [String: Any] = [
             "log": ["level": "debug", "timestamp": true],
             "dns": [
                 "servers": dnsServers,
                 "rules": dnsRules,
-                "final": "router-dns",
+                "final": dnsFinal,
             ],
             "inbounds": [[
                 "type": "tun", "tag": "tun0",
