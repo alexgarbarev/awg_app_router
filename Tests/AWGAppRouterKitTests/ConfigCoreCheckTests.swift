@@ -34,7 +34,9 @@ final class ConfigCoreCheckTests: XCTestCase {
     }
 
     private func check(_ json: String) throws -> String? {
-        guard let box = boxPath else { return "нет bin/awgapprouter-box (scripts/build-core.sh)" }
+        guard let box = boxPath else {
+            throw XCTSkip("нет bin/awgapprouter-box (собери scripts/build-core.sh) — golden-валидация ядром пропущена")
+        }
         let dir = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("awg-conf-check-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -60,6 +62,11 @@ final class ConfigCoreCheckTests: XCTestCase {
                                                  host: "203.0.113.1", dns: true), name: "s1")
         let p2 = try ConfParser.parse(text: conf(priv: "rc6dMoHMOV7YmgT1u4bShwJTH4gt+ZQeERsIRfnou84=",
                                                  host: "203.0.113.2", dns: false), name: "s2")
+        let p3 = try ConfParser.parse(text: conf(priv: "rc6dMoHMOV7YmgT1u4bShwJTH4gt+ZQeERsIRfnou84=",
+                                                 host: "203.0.113.3", dns: false)
+                                        .replacingOccurrences(of: "MTU = 1420",
+                                                              with: "DNS = ns.example.com\nMTU = 1420"),
+                                      name: "s3")
         let apps = [
             AppRule(name: "Chrome", path: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
                     bundlePath: "/Applications/Google Chrome.app"),
@@ -69,6 +76,7 @@ final class ConfigCoreCheckTests: XCTestCase {
                     ConfigBuilder.Endpoint(id: "srv-2", profile: p2, enabled: true)]
         let off2 = [ConfigBuilder.Endpoint(id: "srv-1", profile: p1, enabled: true),
                     ConfigBuilder.Endpoint(id: "srv-2", profile: p2, enabled: false)]
+        let junkDNS = [ConfigBuilder.Endpoint(id: "srv-1", profile: p3, enabled: true)]
         return [
             ("direct+оба сервера", ConfigBuilder(servers: both, apps: apps, gateway: "192.168.1.1")),
             ("туннель srv-1", ConfigBuilder(servers: both, apps: apps, gateway: "192.168.1.1",
@@ -80,6 +88,11 @@ final class ConfigCoreCheckTests: XCTestCase {
                                                     gateway: "192.168.1.1")),
             ("нет приложений", ConfigBuilder(servers: both, apps: [], gateway: "192.168.1.1",
                                              globalChoice: "srv-2")),
+            // hostname в DNS= профиля (ядро такое не принимает) → fallback обязан
+            // дать валидный 1.1.1.1
+            ("мусорный DNS=hostname", ConfigBuilder(servers: junkDNS, apps: [],
+                                                    gateway: "192.168.1.1",
+                                                    globalChoice: "srv-1")),
         ]
     }
 

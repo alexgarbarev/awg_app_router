@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 /// Генератор config.json для ядра amnezia-box — v13 «горячие тумблы»:
 ///  • system DNS не трогаем; резолвим через роутер (default_domain_resolver);
@@ -110,10 +111,23 @@ public struct ConfigBuilder {
     /// Реальный резолвер сервера (тело для dns-<shortID>): внутренний DNS из
     /// конфига или публичный fallback — в обоих случаях detour = urltest этого
     /// сервера. Presence — только от состава серверов (structural), тело hot.
+    /// profile.dns, не являющийся IP-литералом (hostname из кривого конфига),
+    /// трактуем как «своего DNS нет»: hostname без address_resolver ядро
+    /// роняет на старте, а молчаливый fallback 1.1.1.1 через туннель — честнее.
     private func serverDNSBody(_ ep: Endpoint) -> [String: Any] {
         ["type": "udp",
-         "server": ep.profile.dns.isEmpty ? Self.publicFallbackDNS : ep.profile.dns,
+         "server": Self.resolvableDNS(ep.profile.dns) ?? Self.publicFallbackDNS,
          "detour": ep.urltestTag]
+    }
+
+    /// IP-литерал (v4/v6) — единственное, что синг-box примет как server без
+    /// address_resolver; прочее (hostname, мусор из конфига) — nil.
+    static func resolvableDNS(_ s: String) -> String? {
+        let t = s.trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty else { return nil }
+        if let v4 = IPv4Address(t) { return v4.debugDescription }
+        if let v6 = IPv6Address(t) { return v6.debugDescription } // vX сам разбирает литералы;
+        return nil                                               // скобки [::1]:53 parсер не выдаёт
     }
 
     /// Тело DNS-роли по выбору (globalSelection/selection(for:) того же сущности):
@@ -180,7 +194,10 @@ public struct ConfigBuilder {
                 "private_key": p.privateKey,
                 "address": [p.address],
             ]
-            if !p.dns.isEmpty { e["dns"] = [p.dns] }   // legacy — нужно urltest-пробам
+            // legacy dns эндпоинта — netip.Addr внутри ядра: hostname из кривого
+            // конфита сюда попадать нельзя (ядро падает на декоде), пустое — как
+            // в профиле без DNS (urltest пробует без него)
+            if let dnsIP = Self.resolvableDNS(p.dns) { e["dns"] = [dnsIP] }
             if let mtu = p.mtu { e["mtu"] = mtu }
             for (k, v) in p.junkInts { e[k] = v }
             for (k, v) in p.junkStrings { e[k] = v }
@@ -236,7 +253,7 @@ public struct ConfigBuilder {
         dnsServers.append(roleBody(tag: Self.dnsRoleFinal, selection: globalSelection()))
         // AI-страховка: есть сервер с внутренним DNS — резолвим им (стабильно по
         // составу, тумблы не влияют); нет — повторяем role-final (едет за выбором)
-        if let legacy = servers.first(where: { !$0.profile.dns.isEmpty }) {
+        if let legacy = servers.first(where: { Self.resolvableDNS($0.profile.dns) != nil }) {
             dnsServers.append(roleBody(tag: Self.dnsRoleAI, selection: legacy.urltestTag))
         } else {
             dnsServers.append(roleBody(tag: Self.dnsRoleAI, selection: globalSelection()))
@@ -300,7 +317,7 @@ public struct ConfigBuilder {
 
     /// структурный срез конфига: всё, кроме hot-поверхности — «default» и
     /// «outbounds» селекторов (значения решает desired/PUT; пулы статичны —
-    /// план v2) и тел DNS-ролей (role-* — свап поPUT /dns/swap без рестарта).
+    /// план v2) и тел DNS-ролей (role-* — свап PUT /dns/swap без рестарта).
     /// Совпал — значит состав (эндпоинты/приложения/IP/реальные резолверы) не
     /// менялся: применять можно через clash PUT + свапы, без рестарта ядра.
     public static func structuralHash(of json: String) -> String? {
@@ -336,6 +353,11 @@ public struct ConfigBuilder {
         else { return nil }
         let roles = servers
             .filter { (($0["tag"] as? String) ?? "").hasPrefix("role-") }
+            // role-app-* ни на что не ссылается до шага ③ (dns.rules per-entity),
+            // а их тела меняются от перетыка приложения — страж по ним выдал бы
+            // рестарт без всякого эффекта для DNS (в v1.1.1 перетык был hot).
+            // В ③, когда правила появятся, исключение снимается.
+            .filter { !(($0["tag"] as? String) ?? "").hasPrefix("role-app-") }
             .sorted { (($0["tag"] as? String) ?? "") < (($1["tag"] as? String) ?? "") }
         guard let d = try? JSONSerialization.data(withJSONObject: roles,
                                                   options: [.sortedKeys]) else { return nil }

@@ -277,8 +277,10 @@ final class GlobalTunnelTests: XCTestCase {
     }
 
     func testGlobalDropdownFlipIsHotAfterRoles() throws {
-        // модель v2: direct↔туннель — hot (PUT селектора + свап role-final);
-        // секция dns статична по составу, desire только в телах ролей
+        // модель v2: direct↔туннель — hot (PUT селектора + свап role-final).
+        // ДО шага ⑥ демон форсит рестарт стражем appliedRoles (тест
+        // testRolesHashGuardsUntilSwapWired ниже) — здесь контрактуется
+        // структурный срез, а не фактическое поведение демона сегодня
         let h1 = ConfigBuilder.structuralHash(of: try builder(["srv-1"]).buildJSON())
         let h2 = ConfigBuilder.structuralHash(
             of: try builder(["srv-1"], globalChoice: "srv-1").buildJSON())
@@ -301,11 +303,19 @@ final class GlobalTunnelTests: XCTestCase {
         let h2 = ConfigBuilder.structuralHash(
             of: try ConfigBuilder(servers: eps, apps: [appB], gateway: "192.168.1.1").buildJSON())
         XCTAssertEqual(h1, h2, "перетыкание приложения между серверами = hot")
+        // и страж ролей его не ловит: role-app-* ни на что не ссылается до ③,
+        // рестарт из-за них был бы чистым ущербом (v1.1.1 перетык — hot)
+        XCTAssertEqual(ConfigBuilder.rolesHash(
+            of: try ConfigBuilder(servers: eps, apps: [appA], gateway: "192.168.1.1").buildJSON()),
+            ConfigBuilder.rolesHash(
+            of: try ConfigBuilder(servers: eps, apps: [appB], gateway: "192.168.1.1").buildJSON()),
+            "role-app-* исключены из стража до шага ③")
     }
 
     func testServerDNSSettingsChangeIsStructural() throws {
         // смена РЕАЛЬНОГО резолвера сервера (legacy DNS в профиле) — структура:
-        // свап тела dns-1 не спасёт, urltest/outbound тоже перепекается
+        // реальный резолвер сервера (legacy DNS в профиле) — свап dns-N тела
+        // не предусмотрен (это не роль), urltest/outbound перепекается
         let h1 = ConfigBuilder.structuralHash(of: try builder(["srv-1"]).buildJSON())
         let h2 = ConfigBuilder.structuralHash(of: try builder(["srv-1"], dnsOnServer: false).buildJSON())
         XCTAssertNotEqual(h1, h2, "смена реального резолвера сервера = рестарт")
