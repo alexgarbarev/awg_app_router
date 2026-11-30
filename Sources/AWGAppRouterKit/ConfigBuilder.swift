@@ -183,11 +183,14 @@ public struct ConfigBuilder {
         return pool.contains(app.serverID) ? app.serverID : "block"
     }
 
-    /// выбор для списка: direct легитимен (белые списки), далее как приложения
+    /// выбор для списка: direct легитимен (белые списки), далее как приложения.
+    /// Важно (ревью ④ F-2): «авто» ('') в тюрьме = block, НЕ direct — контракт
+    /// «либо туннель, либо тишина»; легальная побега белого списка — явный
+    /// serverID "direct" (он живёт и в тюрьме: роль = router-dns, default = direct)
     public func selectionForList(_ list: AddressRule) -> String {
         if list.serverID == "direct" { return "direct" }
         let pool = enabledTags
-        if list.serverID.isEmpty { return pool.first ?? "direct" }
+        if list.serverID.isEmpty { return pool.first ?? "block" }
         return pool.contains(list.serverID) ? list.serverID : "block"
     }
 
@@ -292,8 +295,11 @@ public struct ConfigBuilder {
                                        selection: selection(for: app)))
         }
         // роли списков (шаг ④): direct-роль = роутерский резолвер (roleBody
-        // сам даёт gateway), серверная — резолвер сервера через его туннель
-        for (i, list) in lists.enumerated() where !list.isEmpty {
+        // сам даёт gateway), серверная — резолвер сервера через его туннель.
+        // CIDR-only спискам роли НЕ эмитим: dns-правила у них нет, висящий
+        // тег только шумит в rolesHash (ревью ④ F-5)
+        for (i, list) in lists.enumerated()
+        where !list.isEmpty && !list.normalizedDomains.isEmpty {
             dnsServers.append(roleBody(tag: Self.dnsRoleList(listIndex: i),
                                        selection: selectionForList(list)))
         }
@@ -302,7 +308,13 @@ public struct ConfigBuilder {
         // vpn1 резолвит через vpn1 даже при глобальном direct. Правила статичны
         // по составу приложений (структурные); выбор сервера — только тело роли
         // (hot со свапом в ⑥). Затем списки (шаг ④): доменная часть списка на
-        // его роль. AI-ключевые слова — страховка после сущностей и списков.
+        // Затем списки (шаг ④): доменная часть списка на
+        // его роль. Нюанс (ревью ④ F-7): getaddrinfo-приложение с пином,
+        // идущее в домен белого списка, резолвится ролью списка (процессное
+        // dns-правило не матчит пакеты mDNSResponder) — route при этом в
+        // туннель приложения; утечки нет (домен белым списком и так наружу),
+        // возможен GeoDNS-перекос ответа. AI-ключевые слова — страховка после
+        // сущностей и списков.
         var dnsRules: [[String: Any]] = apps.enumerated().map { i, app in
             app.dnsRule(server: Self.dnsRoleApp(appIndex: i))
         }

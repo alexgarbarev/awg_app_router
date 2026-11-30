@@ -135,6 +135,15 @@ final class AddressRuleTests: XCTestCase {
         XCTAssertEqual(try sel("srv-1"), "srv-1")
         XCTAssertEqual(try sel("direct"), "direct")
         XCTAssertEqual(try sel("srv-9"), "block")
+        // тюрьма (ни одного включённого сервера): "" = block, НЕ direct —
+        // контракт «либо туннель, либо тишина», явная побега = serverID
+        // "direct" (тест ниже), авто-фолбэк в direct её бы дырявил (ревью ④ F-2)
+        XCTAssertEqual(
+            ConfigBuilder(servers: [], apps: [],
+                          lists: [AddressRule(name: "L", domains: ["a.com"], serverID: "")],
+                          gateway: "192.168.1.1")
+                .selectionForList(AddressRule(name: "L", domains: ["a.com"], serverID: "")),
+            "block", "авто в тюрьме = block")
         let off = [eps[0],
                    ConfigBuilder.Endpoint(id: "srv-2", profile: eps[1].profile, enabled: false)]
         XCTAssertEqual(
@@ -147,12 +156,16 @@ final class AddressRuleTests: XCTestCase {
 
     /// Битый CIDR роняет ядро FATAL на старте (netip.ParsePrefix в parse rule) —
     /// тот же класс, что hostname в DNS= (F-7). Мусор = «нет записи»: честнее
-    /// потерять строку списка, чем весь туннель.
+    /// потерять строку списка, чем весь туннель. Маска — только чистые ASCII
+    /// цифры без лидирующих нулей: Swift Int() принимает "08"/"+8"/"-0",
+    /// netip — нет (FATAL, ревью ④ F-1, сверено живым ядром).
     func testInvalidCIDRsAreDropped() throws {
         let l = AddressRule(name: "L", domains: [],
                             cidrs: ["10.0.0/8", "nnn", "192.168.0.0/33", "::/129",
                                     " 198.51.100.0/24 ", "fd00::/8", "::/0", "",
-                                    "010.1.1.1/8", "256.0.0.1/8"],
+                                    "010.1.1.1/8", "256.0.0.1/8",
+                                    "1.2.3.0/08", "1.2.3.0/00", "1.2.3.4/+8",
+                                    "1.2.3.4/-0", "1.2.3.4/008", "1.2.3.4/99999999999999999999"],
                             serverID: "srv-1")
         XCTAssertEqual(l.normalizedCIDRs, ["198.51.100.0/24", "fd00::/8", "::/0"],
                        "зону fe80::1%en0/64 не выбрасываем — её принимает ядро")
@@ -189,6 +202,54 @@ final class AddressRuleTests: XCTestCase {
             .contains { ($0["tag"] as? String) == "list-0" })
         XCTAssertTrue(((try root(b2)["outbounds"] as? [[String: Any]]) ?? [])
             .contains { ($0["tag"] as? String) == "list-1" })
+    }
+
+    /// CIDR-only списку dns-роль не нужна (dnsRule=nil) — эмитировать её
+    /// «на всякий случай» = висящий тег в rolesHash/hot-поверхности (ревью ④ F-5)
+    func testNoOrphanDNSRoleForCIDROnlyList() throws {
+        let b = ConfigBuilder(servers: try twoServers(), apps: [],
+                              lists: [AddressRule(name: "W", cidrs: ["198.51.100.0/24"],
+                                                  serverID: "direct"),
+                                      AddressRule(name: "D", domains: ["a.com"],
+                                                  serverID: "srv-1")],
+                              gateway: "192.168.1.1")
+        let dnsServers = (((try root(b)["dns"] as? [String: Any])?["servers"])
+                          as? [[String: Any]]) ?? []
+        XCTAssertFalse(dnsServers.contains { ($0["tag"] as? String) == "role-list-0" },
+                       "CIDR-only: тела роли нет")
+        XCTAssertTrue(dnsServers.contains { ($0["tag"] as? String) == "role-list-1" },
+                      "доменному — есть (нумерация не сдвигается)")
+    }
+
+    /// Дубли (в т.ч. после нормализации *.a.com/a.com/A.COM) схлопиваются —
+    /// конфиг чище, семантика та же (ревью ④ F-4)
+    func testDuplicateDomainsCollapse() throws {
+        let l = AddressRule(name: "L", domains: ["a.com", "A.COM", "*.a.com", ".a.com",
+                                                 "a.com", "b.net"],
+                            serverID: "srv-1")
+        XCTAssertEqual(l.normalizedDomains, ["a.com", "b.net"])
+    }
+
+    /// \n из вставленного из буфера текста (трим был по .whitespaces — \n не
+    /// резался, «мусор, который никогда не сматчится», ревью ④ F-3)
+    func testNewlineWhitespaceTrimmed() throws {
+        let l = AddressRule(name: "L", domains: ["a.com\n", "\tB.NET "],
+                            cidrs: ["\n10.0.0.0/8\t"], serverID: "srv-1")
+        XCTAssertEqual(l.normalizedDomains, ["a.com", "b.net"])
+        XCTAssertEqual(l.normalizedCIDRs, ["10.0.0.0/8"])
+    }
+
+    /// Персист — враг внешний: битый тип id в JSON не должен ронять декод
+    /// всего массива (ревью ④ F-6); «изменилось?» по Equatable не сравниваем нигде
+    func testLenientDecodeSurvivesGarbage() throws {
+        let data = Data("""
+        [{"id": 5, "name": "L", "domains": "не-массив", "serverID": "srv-1"}]
+        """.utf8)
+        let lists = try JSONDecoder().decode([AddressRule].self, from: data)
+        XCTAssertEqual(lists.count, 1)
+        XCTAssertEqual(lists[0].name, "L")
+        XCTAssertEqual(lists[0].serverID, "srv-1")
+        XCTAssertTrue(lists[0].domains.isEmpty)
     }
 
     // MARK: хэши (structural vs hot)
@@ -238,6 +299,16 @@ final class AddressRuleTests: XCTestCase {
         let body = ((dns["servers"] as? [[String: Any]]) ?? [])
             .first { ($0["tag"] as? String) == "role-list-0" }
         XCTAssertEqual(body?["detour"] as? String, "block")
+        // «авто» в тюрьме — тоже block (не direct: контракт «либо туннель,
+        // либо тишина», ревью ④ F-2)
+        let auto = ConfigBuilder(servers: [], apps: [],
+                                 lists: [AddressRule(name: "A", domains: ["a.com"],
+                                                     serverID: "")],
+                                 gateway: "192.168.1.1")
+        let dnsA = (try root(auto)["dns"] as? [String: Any]) ?? [:]
+        let bodyA = ((dnsA["servers"] as? [[String: Any]]) ?? [])
+            .first { ($0["tag"] as? String) == "role-list-0" }
+        XCTAssertEqual(bodyA?["detour"] as? String, "block")
         // direct-список в тюрьме живёт: роль = роутер, селектор = direct
         let wd = ConfigBuilder(servers: [], apps: [],
                                lists: [AddressRule(name: "W", domains: ["a.com"],

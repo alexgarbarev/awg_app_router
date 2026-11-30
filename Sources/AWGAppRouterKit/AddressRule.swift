@@ -3,7 +3,8 @@ import Network
 
 /// Строка «список» модели v2 (шаг 1.2.0-④): домены и/или CIDR, которые едут
 /// на выбранный маршрут (сервер или direct — «белые списки» в обход туннеля).
-/// serverID: "" — авто (первый включённый сервер), "direct" — напрямую,
+/// serverID: "" — авто (первый включённый сервер; нет серверов — block, как
+/// приложениям: контракт «либо туннель, либо тишина»), "direct" — напрямую,
 /// id сервера — пин (выключенный/неизвестный сервер = block, как приложениям).
 public struct AddressRule: Codable, Equatable, Identifiable {
     public let id: UUID
@@ -25,11 +26,14 @@ public struct AddressRule: Codable, Equatable, Identifiable {
 
     public init(from c: Decoder) throws {
         let k = try c.container(keyedBy: CodingKeys.self)
-        id = try k.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
-        name = try k.decodeIfPresent(String.self, forKey: .name) ?? "Список"
-        domains = try k.decodeIfPresent([String].self, forKey: .domains) ?? []
-        cidrs = try k.decodeIfPresent([String].self, forKey: .cidrs) ?? []
-        serverID = try k.decodeIfPresent(String.self, forKey: .serverID) ?? ""
+        // персист — враг внешний: НЕ только отсутствие ключа, но и битый ТИП
+        // (id: 5, domains: "строка") не должен ронять декод всего массива —
+        // иначе один испорченный элемент обнуляет все списки (ревью ④ F-6)
+        id = (try? k.decodeIfPresent(UUID.self, forKey: .id)) ?? nil ?? UUID()
+        name = (try? k.decodeIfPresent(String.self, forKey: .name)) ?? nil ?? "Список"
+        domains = (try? k.decodeIfPresent([String].self, forKey: .domains)) ?? nil ?? []
+        cidrs = (try? k.decodeIfPresent([String].self, forKey: .cidrs)) ?? nil ?? []
+        serverID = (try? k.decodeIfPresent(String.self, forKey: .serverID)) ?? nil ?? ""
     }
 
     /// Список без критериев матчил бы ВЕСЬ трафик — не генерим ничего.
@@ -39,13 +43,21 @@ public struct AddressRule: Codable, Equatable, Identifiable {
 
     /// "*.a.com", ".a.com", "a.com" -> "a.com" (domain_suffix в sing-box
     /// включает и точное совпадение — списочная семантика «домен + поддомены»).
+    /// Дубли (в т.ч. после нормализации) схлопиваются, \n из вставленного
+    /// текста тримится (ревью ④ F-3/F-4). Прочий невалидный мусор
+    /// ("a b.com", "http://x/") ядро принимает и молча никогда не матчит —
+    /// честный показ таких строк — задача GUI, не фильтровать молча больше,
+    /// чем требует ядро.
     public var normalizedDomains: [String] {
-        domains.map { d in
-            let t = d.trimmingCharacters(in: .whitespaces).lowercased()
-            if t.hasPrefix("*.") { return String(t.dropFirst(2)) }
-            if t.hasPrefix(".") { return String(t.dropFirst()) }
+        var seen = Set<String>()
+        return domains.compactMap { d in
+            var t = d.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if t.hasPrefix("*.") { t = String(t.dropFirst(2)) }
+            else if t.hasPrefix(".") { t = String(t.dropFirst()) }
+            guard !t.isEmpty, !seen.contains(t) else { return nil }
+            seen.insert(t)
             return t
-        }.filter { !$0.isEmpty }
+        }
     }
 
     /// CIDR проходит только если адрес — v4/v6-литерал, а маска в диапазоне.
@@ -54,7 +66,14 @@ public struct AddressRule: Codable, Equatable, Identifiable {
     /// честнее потерять строку списка, чем весь туннель. GUI покажет честно.
     static func validCIDR(_ s: String) -> Bool {
         let parts = s.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
-        guard parts.count == 2, let len = Int(parts[1]) else { return false }
+        guard parts.count == 2 else { return false }
+        // маска: только ASCII-цифры без лидирующих нулей — Swift Int()
+        // принимает "08"/"+8"/"-0", netip ядра нет (FATAL, ревью ④ F-1)
+        let mask = parts[1]
+        guard !mask.isEmpty,
+              mask.allSatisfy({ $0.isASCII && $0.isNumber }),
+              mask.count == 1 || mask.first != "0",
+              let len = Int(mask) else { return false }
         let addr = String(parts[0])
         if IPv4Address(addr) != nil {
             // Network принимает сокращённые формы (10.0.0 -> 10.0.0.0), а Go
@@ -75,7 +94,7 @@ public struct AddressRule: Codable, Equatable, Identifiable {
     }
 
     public var normalizedCIDRs: [String] {
-        cidrs.map { $0.trimmingCharacters(in: .whitespaces) }
+        cidrs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { Self.validCIDR($0) }
     }
 
