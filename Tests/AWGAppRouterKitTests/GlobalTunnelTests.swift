@@ -329,6 +329,26 @@ final class GlobalTunnelTests: XCTestCase {
                        ConfigBuilder.structuralHash(of: try same2.buildJSON()))
     }
 
+    // MARK: rolesHash — страж демона до шага ⑥ (PUT /dns/swap ещё не подключён)
+
+    func testRolesHashGuardsUntilSwapWired() throws {
+        // flip меняет тело role-final → rolesHash различается: демон до
+        // проводки свапа отправит такой flip на рестарт (трафик и DNS не
+        // разъедутся); со свапом страж снимут и flip станет hot
+        let direct = ConfigBuilder.structuralHash(
+            of: try builder(["srv-1"]).buildJSON())
+        let tunnel = ConfigBuilder.structuralHash(
+            of: try builder(["srv-1"], globalChoice: "srv-1").buildJSON())
+        XCTAssertEqual(direct, tunnel, "structural-состав одинаковый")
+        let r1 = ConfigBuilder.rolesHash(of: try builder(["srv-1"]).buildJSON())
+        let r2 = ConfigBuilder.rolesHash(of: try builder(["srv-1"], globalChoice: "srv-1").buildJSON())
+        XCTAssertNotNil(r1)
+        XCTAssertNotEqual(r1, r2, "роли поменялись — страж должен это увидеть")
+        // стабильность: один и тот же desired → один и тот же hash
+        let r3 = ConfigBuilder.rolesHash(of: try builder(["srv-1"], globalChoice: "srv-1").buildJSON())
+        XCTAssertEqual(r2, r3)
+    }
+
     func testDefaultGlobalChoiceKeepsLegacyBehaviorHashCompatible() throws {
         // без globalChoice конструктор = v1.0.7-поведение плюс sel-global(direct);
         // main-guard: default обязана быть "direct"

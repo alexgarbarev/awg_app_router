@@ -325,6 +325,23 @@ public struct ConfigBuilder {
         return String(data: d, encoding: .utf8)
     }
 
+    /// Хэш hot-DNS тел (ролей role-*). Отличается от structuralHash тем, что
+    /// ТЕЛА ролей сюда входят: пока демон не умеет PUT /dns/swap (шаг 1.2.0-⑥),
+    /// смена роли = структурный путь (перезапуск пекает роли заново — реальность
+    /// не врёт). С проводкой свапа этот страж снимается, и переключение станет hot.
+    public static func rolesHash(of json: String) -> String? {
+        guard let data = json.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let servers = (obj["dns"] as? [String: Any])?["servers"] as? [[String: Any]]
+        else { return nil }
+        let roles = servers
+            .filter { (($0["tag"] as? String) ?? "").hasPrefix("role-") }
+            .sorted { (($0["tag"] as? String) ?? "") < (($1["tag"] as? String) ?? "") }
+        guard let d = try? JSONSerialization.data(withJSONObject: roles,
+                                                  options: [.sortedKeys]) else { return nil }
+        return String(data: d, encoding: .utf8)
+    }
+
     /// Аварийные pf-правила: LAN/DHCP/mDNS/UDP-эндпоинты живы, остальной WAN — блок.
     /// quick обязателен (в pf без quick последнее совпадение выигрывает),
     /// вставка — ПЕРЕД anchor "com.apple/*" (см. watchdog).
