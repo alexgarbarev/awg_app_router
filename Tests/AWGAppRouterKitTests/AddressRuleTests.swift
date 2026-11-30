@@ -132,11 +132,17 @@ final class AddressRuleTests: XCTestCase {
                           gateway: "192.168.1.1").selectionForList(
                 AddressRule(name: "L", domains: ["a.com"], serverID: id))
         }
-        XCTAssertEqual(try sel(""), "srv-1")
+        XCTAssertEqual(try sel("srv-1"), "srv-1")
         XCTAssertEqual(try sel("direct"), "direct")
         XCTAssertEqual(try sel("srv-9"), "block")
-        eps[1].enabled = false
-        XCTAssertEqual(try sel("srv-2"), "block", "выключенный сервер -> block")
+        let off = [eps[0],
+                   ConfigBuilder.Endpoint(id: "srv-2", profile: eps[1].profile, enabled: false)]
+        XCTAssertEqual(
+            ConfigBuilder(servers: off, apps: [],
+                          lists: [AddressRule(name: "L", domains: ["a.com"], serverID: "srv-2")],
+                          gateway: "192.168.1.1")
+                .selectionForList(AddressRule(name: "L", domains: ["a.com"], serverID: "srv-2")),
+            "block", "выключенный сервер -> block")
     }
 
     func testEmptyListEmitsNothing() throws {

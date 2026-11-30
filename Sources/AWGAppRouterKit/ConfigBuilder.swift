@@ -57,6 +57,8 @@ public struct ConfigBuilder {
     public static let dnsRoleFinal = "role-final"
     public static let dnsRoleAI = "role-ai"
     public static func dnsRoleApp(appIndex: Int) -> String { "role-app-\(appIndex)" }
+    /// DNS-роля списка (шаг ④): presence от membership (структура), тело hot
+    public static func dnsRoleList(listIndex: Int) -> String { "role-list-\(listIndex)" }
 
     /// сервер в конфиге: id + профиль + желаемое состояние (для default)
     public struct Endpoint {
@@ -82,6 +84,8 @@ public struct ConfigBuilder {
 
     public let servers: [Endpoint]        // все валидные; порядок = приоритет
     public let apps: [AppRule]
+    /// списки-сущности (шаг ④): домены/CIDR на свой маршрут; порядок = индекс
+    public let lists: [AddressRule]
     public let gateway: String            // "192.168.1.1"
     /// секрет clash_api для конфига (MAJ-2): боевой путь — рандомный из
     /// Paths.apiSecret; default — только для тестов/диагностики
@@ -90,11 +94,13 @@ public struct ConfigBuilder {
     /// поведение (обратная совместимость со старым GUI/демоном)
     public let globalChoice: String
 
-    public init(servers: [Endpoint], apps: [AppRule], gateway: String,
+    public init(servers: [Endpoint], apps: [AppRule], lists: [AddressRule] = [],
+                gateway: String,
                 apiSecret: String = ConfigBuilder.legacyClashSecret,
                 globalChoice: String = "direct") {
         self.servers = servers
         self.apps = apps
+        self.lists = lists
         self.gateway = gateway
         self.apiSecret = apiSecret
         self.globalChoice = globalChoice
@@ -166,6 +172,9 @@ public struct ConfigBuilder {
 
     /// selector-тег i-го приложения (порядок = apps!)
     public static func selectorTag(appIndex: Int) -> String { "app-\(appIndex)" }
+    /// selector-тег i-го списка (порядок = lists; пустые списки индекс тоже
+    /// занимает — правило не эмитится, но нумерация стабильна)
+    public static func listSelectorTag(listIndex: Int) -> String { "list-\(listIndex)" }
 
     /// желаемый выбор для приложения: выключенный/неизвестный сервер → block
     public func selection(for app: AppRule) -> String {
@@ -174,9 +183,22 @@ public struct ConfigBuilder {
         return pool.contains(app.serverID) ? app.serverID : "block"
     }
 
+    /// выбор для списка: direct легитимен (белые списки), далее как приложения
+    public func selectionForList(_ list: AddressRule) -> String {
+        if list.serverID == "direct" { return "direct" }
+        let pool = enabledTags
+        if list.serverID.isEmpty { return pool.first ?? "direct" }
+        return pool.contains(list.serverID) ? list.serverID : "block"
+    }
+
     /// членство selector-группы: все urltest + block (direct приложениям нельзя)
     private var selectablePool: [String] {
         servers.map(\.urltestTag) + ["block"]
+    }
+
+    /// пул списков: серверы + block + direct (белые списки идут напрямую)
+    private var listPool: [String] {
+        selectablePool + ["direct"]
     }
 
     public func buildJSON() throws -> String {
@@ -226,6 +248,13 @@ public struct ConfigBuilder {
                               "default": selection(for: app),
                               "outbounds": selectablePool])
         }
+        // списки-сущности (шаг ④): тот же механизм, но пул с direct
+        for (i, list) in lists.enumerated() where !list.isEmpty {
+            outbounds.append(["type": "selector",
+                              "tag": Self.listSelectorTag(listIndex: i),
+                              "default": selectionForList(list),
+                              "outbounds": listPool])
+        }
         // доменный запасной путь AI-сервисов — тоже selector (тумблы без рестарта)
         let aiDefault = enabledTags.first ?? "block"
         outbounds.append(["type": "selector", "tag": Self.aiSelector,
@@ -262,13 +291,25 @@ public struct ConfigBuilder {
             dnsServers.append(roleBody(tag: Self.dnsRoleApp(appIndex: i),
                                        selection: selection(for: app)))
         }
+        // роли списков (шаг ④): direct-роль = роутерский резолвер (roleBody
+        // сам даёт gateway), серверная — резолвер сервера через его туннель
+        for (i, list) in lists.enumerated() where !list.isEmpty {
+            dnsServers.append(roleBody(tag: Self.dnsRoleList(listIndex: i),
+                                       selection: selectionForList(list)))
+        }
         // «route = DNS» (шаг ③): у каждого приложения своё dns-правило на свою
         // роль (те же процессные условия, что у route-правила) — приложение за
         // vpn1 резолвит через vpn1 даже при глобальном direct. Правила статичны
         // по составу приложений (структурные); выбор сервера — только тело роли
-        // (hot со свапом в ⑥). AI-ключевые слова — страховка после сущностей.
+        // (hot со свапом в ⑥). Затем списки (шаг ④): доменная часть списка на
+        // его роль. AI-ключевые слова — страховка после сущностей и списков.
         var dnsRules: [[String: Any]] = apps.enumerated().map { i, app in
             app.dnsRule(server: Self.dnsRoleApp(appIndex: i))
+        }
+        for (i, list) in lists.enumerated() where !list.isEmpty {
+            if let r = list.dnsRule(server: Self.dnsRoleList(listIndex: i)) {
+                dnsRules.append(r)
+            }
         }
         dnsRules.append(["action": "route", "server": Self.dnsRoleAI,
                          "domain_keyword": Self.aiDNSKeywords])
@@ -281,6 +322,10 @@ public struct ConfigBuilder {
         ]
         for (i, app) in apps.enumerated() {
             routeRules.append(app.routeRule(outbound: Self.selectorTag(appIndex: i)))
+        }
+        // списки после приложений (важнее), до AI-страховки (план v2, шаг ④)
+        for (i, list) in lists.enumerated() where !list.isEmpty {
+            routeRules.append(list.routeRule(outbound: Self.listSelectorTag(listIndex: i)))
         }
         // доменный запасной путь для AI-сервисов (если процесс не сматчился)
         routeRules.append(["action": "route", "outbound": Self.aiSelector,
