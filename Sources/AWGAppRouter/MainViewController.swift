@@ -46,6 +46,8 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
     /// - после команды — pull-страховка 1 Гц ДО ожидаемого состояния: пуш
     ///   доводит мгновенно, таймер только для старого демона без пуша.
     private var pollTimer: Timer?
+    /// фоновая сверка snapshot'ом, пока окно видимо (страховка от потери пуша)
+    private var heartbeatTimer: Timer?
     private var pollDeadline: Date?
     private var pendingCheck: ((DaemonState?) -> Bool)?
     private var pendingTimeout: TimeInterval = 10
@@ -292,11 +294,26 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
         // оставалась дефолтной «Запустить» вместо «Установить демон…»
         updateControls()
         refreshStatus()
+        // layout-нудж (ручной тест 30.11: «таблица уехала вправо, лечится
+        // ресайзом»): кадр окна приходит из autosave, а showUpdateNotice
+        // двигает его вручную — AppKit иногда оставляет подвью в старых
+        // фреймах. Программный эквивалент ручного ресайза — полный pass
+        view.window?.contentView?.layoutSubtreeIfNeeded()
+        // heartbeat-сверка (залипание «запечатано» при потерянном пуше):
+        // тот же immutable-снимок каждые 5 с, пока окно видимо. Ожидание
+        // команды (pollTimer) важнее — он сам дёргает applyStatus на тик
+        heartbeatTimer?.invalidate()
+        heartbeatTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            guard let self, self.pollTimer == nil else { return }
+            DaemonClient.shared.status { [weak self] s in self?.applyStatus(s) }
+        }
     }
 
     override func viewWillDisappear() {
         super.viewWillDisappear()
         stopPoll()
+        heartbeatTimer?.invalidate()
+        heartbeatTimer = nil
     }
 
     // MARK: - событийный refresh (см. свойства выше)
@@ -660,6 +677,9 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
         if show { f.origin.y -= d; f.size.height += d }
         else if f.size.height > 300 { f.origin.y += d; f.size.height -= d }
         w.setFrame(f, display: true, animate: true)
+        // ручной сдвиг кадра без этого leaves подвью в старых фреймах —
+        // «таблица уезжала вправо» после появления баннера (ручной тест 30.11)
+        w.contentView?.layoutSubtreeIfNeeded()
     }
 
     // MARK: - действия
@@ -911,34 +931,22 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
 
     /// честная расшифровка состояния: «молчит WAN» — самое опасное недоумение,
     /// оно должно быть написано словами (решение хостки 30.11: либо туннель,
-    /// либо тишина; побег — «Напрямую», без пароля)
+    /// либо тишина; побег — «Напрямую», без пароля). Таблица — в Kit
+    /// (GlobalHint), покрыта тестами; здесь только цвет от тона
     private func globalHintText(choice: String, actual: String) -> (String, NSColor) {
-        guard choice != "direct" else {
-            return ("напрямую через роутер — обычный режим: DNS роутера, "
-                    + "zapret/hydra работают", .secondaryLabelColor)
-        }
         let name = store.servers.first(where: { $0.id == choice })?.name
             ?? serverStatus(choice)?.name ?? "удалённый сервер"
-        if status?.mode == .off {
-            return ("ядро выключено — при включении защиты остальной трафик "
-                    + "пойдёт через «\(name)»", .secondaryLabelColor)
+        let (hint, tone) = GlobalHint.text(mode: status?.mode ?? .running,
+                                           choice: choice, actual: actual,
+                                           serverName: name,
+                                           serverPhase: choice == "direct" ? nil : serverStatus(choice)?.phase)
+        let color: NSColor
+        switch tone {
+        case .neutral: color = .secondaryLabelColor
+        case .warning: color = .systemOrange
+        case .danger:  color = .systemRed
         }
-        switch actual {
-        case "block":
-            return ("⚠ «\(name)» выключен или удалён — весь остальной трафик МОЛЧИТ "
-                    + "(не утекает наружу). Включите сервер или выберите «Напрямую»",
-                    .systemRed)
-        case "":
-            return ("туннель поднимается — до подключения остальной трафик стоит",
-                    .systemOrange)
-        default:
-            if let ph = serverStatus(choice)?.phase, ph != .up {
-                return ("через «\(name)», но сервер не отвечает — трафик молчит. "
-                        + "Побег: выберите «Напрямую»", .systemOrange)
-            }
-            return ("через «\(name)» · DNS — сервера, локальная сеть — напрямую",
-                    .secondaryLabelColor)
-        }
+        return (hint, color)
     }
 
     @objc private func globalPicked(_ sender: NSPopUpButton) {
@@ -951,8 +959,13 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
             DispatchQueue.main.async {
                 guard let self else { return }
                 if ok {
-                    // ждём, пока демон применит выбор (direct↔туннель = морг ядра)
-                    self.startPoll(serverIDs: [], timeout: 15) { $0?.globalChoice == id }
+                    // ждём ПОЛНОГО целевого состояния, а не равенства globalChoice:
+                    // он совпадает уже в первом снимке посреди мигания (tun ещё
+                    // лежит, WAN запечатан) — ожидание гасло раньше времени и UI
+                    // залипал на «запечатано» до ручного рефреша (ручной тест 30.11)
+                    self.startPoll(serverIDs: [], timeout: 25) { s in
+                        self.globalSettled(choice: id, s)
+                    }
                 } else {
                     self.flashStatus(msg)
                 }
@@ -960,6 +973,19 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
                 self.refreshGlobalRow(force: true)
             }
         }
+    }
+
+    /// цель глобального переключения: туннель поднялся, не запечатан, выбор
+    /// подтверждён демоном; для выключенного сервера целью является САМО
+    /// молчание (block) — live там ждать нечего; в off выбор лишь сохранён
+    private func globalSettled(choice: String, _ s: DaemonState?) -> Bool {
+        guard let s, s.globalActual == choice else { return false }
+        if s.mode == .off { return true }
+        if choice != "direct",
+           store.servers.first(where: { $0.id == choice })?.enabled == false { return true }
+        guard s.tunUp, !s.sealed else { return false }
+        if choice == "direct" { return true }
+        return s.server(choice)?.phase == .up
     }
 
     // MARK: - серверы

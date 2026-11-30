@@ -41,9 +41,12 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate {
         let targets = clients
         clientsLock.unlock()
         for (agent, conn) in targets where agent.authenticated {
-            let observer = conn.remoteObjectProxyWithErrorHandler { [weak self] _ in
-                self?.remove(conn)
-            } as? AWGAppRouterObserver
+            // errorHandler НЕ удаляет клиента: одна сбойная доставка (GUI во
+            // время ресайза/сна) не должна глушить пуш навсегда — при этом
+            // pull на том же соединении жив, и UI залипал на последнем снимке
+            // (ручной тест 30.11: «залипает на запечатано, рефреш обновляет»).
+            // Мёртвый пира чинят invalidationHandler/interruptionHandler.
+            let observer = conn.remoteObjectProxyWithErrorHandler { _ in } as? AWGAppRouterObserver
             observer?.stateChanged(json)
         }
     }

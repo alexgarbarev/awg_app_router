@@ -23,7 +23,17 @@ final class DaemonClient {
     private final class Observer: NSObject, AWGAppRouterObserver {
         func stateChanged(_ stateJSON: String) {
             guard let s = try? JSONDecoder().decode(DaemonState.self,
-                                                   from: Data(stateJSON.utf8)) else { return }
+                                                   from: Data(stateJSON.utf8)) else {
+                // пропуск пуша раньше был ТИХИМ — UI залипал на прошлом снимке
+                // и никто не знал почему. Логируем и сами просим pull
+                NSLog("AWGAppRouter: push: снимок не разобрался — запрашиваем pull")
+                DispatchQueue.main.async {
+                    DaemonClient.shared.status { st in
+                        if let st { DaemonClient.shared.onState?(st) }
+                    }
+                }
+                return
+            }
             DispatchQueue.main.async {
                 if !s.daemonVersion.isEmpty { DaemonClient.shared.cachedDaemonVersion = s.daemonVersion }
                 DaemonClient.shared.onState?(s)
@@ -68,6 +78,23 @@ final class DaemonClient {
 
     /// ошибка XPC — соединение протухло: сбросить кэш
     private func dropConnection() { connection = nil }
+
+    /// Синхронный pull снимка (для верификации после установки; reply приходит
+    /// на фоновой очереди XPC — допустимо ждать и на вызывающем потоке).
+    private func statusSync(timeout: TimeInterval = 3) -> DaemonState? {
+        let sem = DispatchSemaphore(value: 0)
+        var result: DaemonState?
+        let proxy = connect().remoteObjectProxyWithErrorHandler { [weak self] _ in
+            self?.dropConnection()
+            sem.signal()
+        } as? AWGAppRouterDaemon
+        proxy?.status { json in
+            result = try? JSONDecoder().decode(DaemonState.self, from: Data(json.utf8))
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + timeout)
+        return result
+    }
 
     /// Страховка от зависшего пира: если демон зарегистрирован в launchd, но
     /// его поток стоит, XPC НЕ возвращает ошибку — ни reply, ни errorHandler
@@ -305,16 +332,33 @@ final class DaemonClient {
             }
             // авторитет — живой демон, не код osascript: установка могла пройти,
             // а osascript споткнуться (гонка launchctl) — UI не должен врать.
-            // launchd поднимает демона до нескольких секунд — ждём и перепроверяем
+            // ВАЖНО (ручной тест 30.11, ложное «не удалось» при живом демоне):
+            // цикл крутится на main, поэтому полагаться на interruptionHandler
+            // нельзя (он тоже доставляется на main, а main занят циклом) —
+            // КАЖДУЮ итерацию рвём кэшированное соединение ЯВНО: probe получает
+            // свежее и честно биндится к новому демону за 1-2 итерации
             var alive = false
-            for _ in 0..<8 {
+            var fresh: DaemonState?
+            for _ in 0..<10 {
+                self.dropConnection()
                 self.cachedInstalled = nil
                 self.probe()
-                if self.cachedInstalled == true { alive = true; break }
+                if self.cachedInstalled == true {
+                    // probe подтверждает лишь «соккет отвечает» (старый демон
+                    // тоже отвечал) — берём снимок: из него версия для баннера
+                    fresh = self.statusSync()
+                    if fresh != nil { alive = true; break }
+                }
                 Thread.sleep(forTimeInterval: 1.0)
             }
             DispatchQueue.main.async {
                 self.cachedInstalled = alive
+                if let s = fresh {
+                    // кэш версии обновляем ВСЕГДА, баннер «устарел» пересчитается
+                    // по честным данным — иначе он врал ещё минуту после установки
+                    if !s.daemonVersion.isEmpty { self.cachedDaemonVersion = s.daemonVersion }
+                    self.onState?(s)
+                }
                 completion(alive, alive ? "демон установлен и запущен"
                                         : (errMsg ?? "демон не отвечает после установки"))
             }
