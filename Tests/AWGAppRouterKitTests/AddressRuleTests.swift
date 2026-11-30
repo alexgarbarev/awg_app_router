@@ -1,0 +1,220 @@
+import XCTest
+@testable import AWGAppRouterKit
+
+/// Шаг 1.2.0-④: списки-сущности (AddressRule). Строка «список» = домены и/или
+/// CIDR, едущие на выбранный маршрут (сервер или Direct). Порядок приоритета
+/// (план v2): LAN → приложения/CLI → списки → AI-страховка → else.
+/// Дедуп с else СОЗНАТЕЛЬНО не делаем: globalChoice меняется hot (PUT
+/// sel-global без пересборки конфига), и выброшенное «совпавшее» правило
+/// молча поменяло бы смысл при следующем переключении — см. тест ниже.
+final class AddressRuleTests: XCTestCase {
+
+    private func conf(host: String, dns: Bool) -> String {
+        """
+        [Interface]
+        PrivateKey = rc6dMoHMOV7YmgT1u4bShwJTH4gt+ZQeERsIRfnou84=
+        Address = 10.8.1.4/32
+        \(dns ? "DNS = 172.29.172.254" : "")
+        MTU = 1420
+
+        [Peer]
+        PublicKey = RPAMt8K1rgm6gV0WM7vlh/sUk8jn953yMf65HZ8LsLw=
+        PresharedKey = jLv+g4pVQQ+N04COKlUyCeAttms38cD/XBll4tOFD5s=
+        Endpoint = \(host):31101
+        PersistentKeepalive = 25
+        """
+    }
+
+    private func profile(_ n: Int, host: String = "203.0.113.1", dns: Bool = true) throws
+        -> AWGProfile {
+        try ConfParser.parse(text: conf(host: host, dns: dns), name: "s\(n)")
+    }
+
+    private func twoServers() throws -> [ConfigBuilder.Endpoint] {
+        [.init(id: "srv-1", profile: try profile(1), enabled: true),
+         .init(id: "srv-2", profile: try profile(2, host: "203.0.113.2", dns: false),
+               enabled: true)]
+    }
+
+    private func root(_ b: ConfigBuilder) throws -> [String: Any] {
+        try JSONSerialization.jsonObject(with: try b.buildJSON().data(using: .utf8)!)
+            as? [String: Any] ?? [:]
+    }
+
+    // MARK: модель
+
+    func testCodableRoundTripAndLegacyDecode() throws {
+        let r = AddressRule(name: "Работа", domains: ["*.corp.example.net"],
+                            cidrs: ["10.10.0.0/16"], serverID: "srv-1")
+        let data = try JSONEncoder().encode([r])
+        XCTAssertEqual(try JSONDecoder().decode([AddressRule].self, from: data), [r])
+        // старый apps-файл без поля lists — не должен ронять декод
+        let legacy = try JSONDecoder().decode([AddressRule].self, from: Data("[]".utf8))
+        XCTAssertTrue(legacy.isEmpty)
+    }
+
+    // MARK: генерация правил
+
+    func testRouteAndDNSRuleGeneration() throws {
+        let l1 = AddressRule(name: "AI-список", domains: ["*.openai.com", "example.com"],
+                             cidrs: [], serverID: "srv-1")
+        let l2 = AddressRule(name: "Сеть офиса", domains: [],
+                             cidrs: ["198.51.100.0/24"], serverID: "direct")
+        let b = ConfigBuilder(servers: try twoServers(), apps: [], lists: [l1, l2],
+                              gateway: "192.168.1.1")
+        let obj = try root(b)
+        let route = ((obj["route"] as? [String: Any])?["rules"] as? [[String: Any]]) ?? []
+        let dns = (obj["dns"] as? [String: Any]) ?? [:]
+        let dnsRules = (dns["rules"] as? [[String: Any]]) ?? []
+
+        let r1 = route.first { ($0["outbound"] as? String) == "list-0" }
+        XCTAssertNotNil(r1)
+        // и wildcard, и голый домен -> domain_suffix (списочная семантика:
+        // точное совпадение + поддомены; sing-box suffix включает exact)
+        XCTAssertEqual(r1?["domain_suffix"] as? [String], ["openai.com", "example.com"])
+        XCTAssertNil(r1?["ip_cidr"])
+
+        let r2 = route.first { ($0["outbound"] as? String) == "list-1" }
+        XCTAssertEqual(r2?["ip_cidr"] as? [String], ["198.51.100.0/24"])
+        XCTAssertNil(r2?["domain_suffix"], "ключи только заполненные")
+
+        // dns-правило — только доменным спискам; server = роль списка
+        let d1 = dnsRules.first { ($0["server"] as? String) == "role-list-0" }
+        XCTAssertNotNil(d1)
+        XCTAssertEqual(d1?["domain_suffix"] as? [String], ["openai.com", "example.com"])
+        XCTAssertFalse(dnsRules.contains { ($0["server"] as? String) == "role-list-1" },
+                       "CIDR-списку dns-правило не нужно")
+    }
+
+    func testPriorityOrder() throws {
+        let app = AppRule(name: "Chrome", path: "/A/Chrome.app/Contents/MacOS/Chrome",
+                          bundlePath: "/A/Chrome.app")
+        let list = AddressRule(name: "L", domains: ["corp.example.net"], serverID: "srv-2")
+        let b = ConfigBuilder(servers: try twoServers(), apps: [app], lists: [list],
+                              gateway: "192.168.1.1")
+        let route = ((try root(b)["route"] as? [String: Any])?["rules"]
+                     as? [[String: Any]]) ?? []
+        let outs = route.compactMap { $0["outbound"] as? String }
+        let apps_ = outs.firstIndex(of: "app-0")!, lists = outs.firstIndex(of: "list-0")!,
+            ai = outs.firstIndex(of: ConfigBuilder.aiSelector)!,
+            global = outs.firstIndex(of: ConfigBuilder.globalSelector)!
+        XCTAssertLessThan(apps_, lists, "приложения важнее списков")
+        XCTAssertLessThan(lists, ai, "списки важнее AI-страховки")
+        XCTAssertLessThan(ai, global, "else — последний")
+
+        let dnsRules = ((try root(b)["dns"] as? [String: Any])?["rules"]
+                        as? [[String: Any]]) ?? []
+        let d = dnsRules.compactMap { $0["server"] as? String }
+        XCTAssertLessThan(d.firstIndex(of: "role-app-0")!, d.firstIndex(of: "role-list-0")!)
+        XCTAssertLessThan(d.firstIndex(of: "role-list-0")!, d.firstIndex(of: "role-ai")!)
+    }
+
+    func testListSelectorDirectAllowed() throws {
+        let b = ConfigBuilder(servers: try twoServers(), apps: [],
+                              lists: [AddressRule(name: "L", domains: ["a.com"],
+                                                  serverID: "direct")],
+                              gateway: "192.168.1.1", globalChoice: "srv-1")
+        let outs = ((try root(b)["outbounds"] as? [[String: Any]]) ?? [])
+        let sel = outs.first { ($0["tag"] as? String) == "list-0" }
+        XCTAssertEqual(sel?["default"] as? String, "direct",
+                       "белый список: Direct — легитимный маршрут")
+        XCTAssertEqual(sel?["outbounds"] as? [String],
+                       ["srv-1", "srv-2", "block", "direct"],
+                       "пул списков = серверы + block + direct")
+    }
+
+    func testSelectionSemantics() throws {
+        // "" = авто (первый включённый), неизвестный/выключенный = block, direct = direct
+        var eps = try twoServers()
+        func sel(_ id: String) throws -> String {
+            ConfigBuilder(servers: eps, apps: [],
+                          lists: [AddressRule(name: "L", domains: ["a.com"], serverID: id)],
+                          gateway: "192.168.1.1").selectionForList(
+                AddressRule(name: "L", domains: ["a.com"], serverID: id))
+        }
+        XCTAssertEqual(try sel(""), "srv-1")
+        XCTAssertEqual(try sel("direct"), "direct")
+        XCTAssertEqual(try sel("srv-9"), "block")
+        eps[1].enabled = false
+        XCTAssertEqual(try sel("srv-2"), "block", "выключенный сервер -> block")
+    }
+
+    func testEmptyListEmitsNothing() throws {
+        let b = ConfigBuilder(servers: try twoServers(), apps: [],
+                              lists: [AddressRule(name: "пустой", serverID: "srv-1")],
+                              gateway: "192.168.1.1")
+        let obj = try root(b)
+        XCTAssertFalse(((obj["outbounds"] as? [[String: Any]]) ?? [])
+            .contains { ($0["tag"] as? String) == "list-0" },
+            "правило без критериев матчит всё — запрещено")
+        // нумерация не сдвигается: второй список остаётся list-1
+        let b2 = ConfigBuilder(servers: try twoServers(), apps: [],
+                               lists: [AddressRule(name: "пустой", serverID: "srv-1"),
+                                       AddressRule(name: "рабочий", domains: ["a.com"],
+                                                   serverID: "srv-1")],
+                               gateway: "192.168.1.1")
+        XCTAssertFalse(((try root(b2)["outbounds"] as? [[String: Any]]) ?? [])
+            .contains { ($0["tag"] as? String) == "list-0" })
+        XCTAssertTrue(((try root(b2)["outbounds"] as? [[String: Any]]) ?? [])
+            .contains { ($0["tag"] as? String) == "list-1" })
+    }
+
+    // MARK: хэши (structural vs hot)
+
+    func testListMembershipIsStructuralSelectionIsHot() throws {
+        let eps = try twoServers()
+        let one = ConfigBuilder(servers: eps, apps: [],
+                                lists: [AddressRule(name: "L", domains: ["a.com"],
+                                                    serverID: "srv-1")],
+                                gateway: "192.168.1.1")
+        let other = ConfigBuilder(servers: eps, apps: [],
+                                  lists: [AddressRule(name: "L", domains: ["a.com"],
+                                                      serverID: "srv-2")],
+                                  gateway: "192.168.1.1")
+        XCTAssertEqual(ConfigBuilder.structuralHash(of: try one.buildJSON()),
+                       ConfigBuilder.structuralHash(of: try other.buildJSON()),
+                       "смена сервера списка = hot (default селектора + тело роли)")
+        XCTAssertNotEqual(ConfigBuilder.rolesHash(of: try one.buildJSON()),
+                          ConfigBuilder.rolesHash(of: try other.buildJSON()),
+                          "role-list в страже: до ⑥ такой hot идёт рестартом")
+        let none = ConfigBuilder(servers: eps, apps: [], lists: [], gateway: "192.168.1.1")
+        XCTAssertNotEqual(ConfigBuilder.structuralHash(of: try one.buildJSON()),
+                          ConfigBuilder.structuralHash(of: try none.buildJSON()),
+                          "добавление списка = структура (новые теги/правила)")
+    }
+
+    /// Дедуп с else НЕ делаем (осознанно): globalChoice меняется hot, и
+    /// выброшенное правило при смене else поехало бы за ним молча.
+    func testNoDedupWithElse() throws {
+        let eps = try twoServers()
+        let list = AddressRule(name: "L", domains: ["a.com"], serverID: "srv-1")
+        let b = ConfigBuilder(servers: eps, apps: [], lists: [list],
+                              gateway: "192.168.1.1", globalChoice: "srv-1")
+        XCTAssertTrue(((try root(b)["route"] as? [String: Any])?["rules"]
+            as? [[String: Any]] ?? []).contains { ($0["outbound"] as? String) == "list-0" },
+            "список совпадает с else — правило всё равно на месте")
+    }
+
+    func testPrisonAndRoleBodies() throws {
+        // тюрьма: неизвестный сервер -> block-тело роли, default селектора block
+        let b = ConfigBuilder(servers: [], apps: [],
+                              lists: [AddressRule(name: "L", domains: ["a.com"],
+                                                  serverID: "srv-1")],
+                              gateway: "192.168.1.1")
+        let obj = try root(b)
+        let dns = (obj["dns"] as? [String: Any]) ?? [:]
+        let body = ((dns["servers"] as? [[String: Any]]) ?? [])
+            .first { ($0["tag"] as? String) == "role-list-0" }
+        XCTAssertEqual(body?["detour"] as? String, "block")
+        // direct-список в тюрьме живёт: роль = роутер, селектор = direct
+        let wd = ConfigBuilder(servers: [], apps: [],
+                               lists: [AddressRule(name: "W", domains: ["a.com"],
+                                                   serverID: "direct")],
+                               gateway: "192.168.1.1")
+        let dnsW = (try root(wd)["dns"] as? [String: Any]) ?? [:]
+        let bodyW = ((dnsW["servers"] as? [[String: Any]]) ?? [])
+            .first { ($0["tag"] as? String) == "role-list-0" }
+        XCTAssertEqual(bodyW?["server"] as? String, "192.168.1.1")
+        XCTAssertNil(bodyW?["detour"])
+    }
+}
