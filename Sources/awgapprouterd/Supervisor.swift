@@ -32,7 +32,11 @@ final class Supervisor {
     private var expectedAddr: String?
     private var emergencyRules: String?
     private var lastStart = Date.distantPast
-    private var lastError = ""
+    /// каждое изменение lastError поднимает версию — обёртка applyIntentLocked
+    /// по ней отличает ошибку, написанную В ЭТОМ ЖЕ apply, от залипшего хвоста
+    /// (F-22: сравнение текстов ломалось на повторных идентичных отказах)
+    private var lastError = "" { didSet { if lastError != oldValue { lastErrorBumps += 1 } } }
+    private var lastErrorBumps = 0
     private var pollThread: Thread?
     private var usedIPs: [String: String] = [:]
     private var dnsCheckTime = Date.distantPast
@@ -353,14 +357,17 @@ final class Supervisor {
     /// Единственная точка, где применение признано успешным: снимает
     /// «протухшие» ошибки ПРЕДЫДУЩИХ неудачных попыток (инцидент 30.11 —
     /// «конфиг: …» висело в статусе вечно после последующих успешных apply).
-    /// F-15 (ревью-раунд 3): ошибка, написанная В ЭТОМ ЖЕ вызове (hot-select
-    /// при отвергнутых PUT возвращает ok и пишет правду в lastError), — не
+    /// F-15/F-22 (ревью-раунды 3/4): ошибка, написанная В ЭТОМ ЖЕ вызове
+    /// (hot-select при отвергнутых PUT возвращает ok и пишет правду), — не
     /// трогается: стереть её = вернуть ложное «всё хорошо» (NEW-D, раунд 4).
+    /// Признак «в этом же» — счётчик записей, не текст: повторный отказ пишет
+    /// идентичный текст, и строковое сравнение стирало его как протухший.
     private func applyIntentLocked(_ reason: String) -> ApplyResult {
-        let before = lastError
+        let bumps = lastErrorBumps
         let r = applyIntentInnerLocked(reason)
         if r.ok {
-            let cleared = StaleError.clearedAfterSuccess(lastError, before: before)
+            let cleared = StaleError.clearedAfterSuccess(lastError,
+                                                         touchedDuringApply: lastErrorBumps != bumps)
             if cleared != lastError {
                 lastError = cleared
                 publishNow()   // ветки успеха публикуют снимок ДО возврата — обновить

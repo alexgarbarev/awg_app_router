@@ -95,21 +95,33 @@ final class ReplySettleTests: XCTestCase {
         XCTAssertEqual(StaleError.clearedAfterSuccess(""), "")
     }
 
-    // MARK: F-15 — ошибка, написанная в том же вызове, успехом не снимается
+    // MARK: F-15/F-22 — ошибка, написанная в том же вызове, успехом не снимается
 
     func testFreshErrorFromSameCallSurvivesSuccess() {
         // hot-select вернул ok, но в этом же вызове написал честный отказ API
         let fresh = "ядро не приняло переключение селекторов (отказ API)"
-        XCTAssertEqual(StaleError.clearedAfterSuccess(fresh, before: ""), fresh)
+        XCTAssertEqual(StaleError.clearedAfterSuccess(fresh, touchedDuringApply: true), fresh)
         let partial = "ядро приняло не все селекторы (1/2)"
-        XCTAssertEqual(StaleError.clearedAfterSuccess(partial, before: "что-то другое"), partial)
+        XCTAssertEqual(StaleError.clearedAfterSuccess(partial, touchedDuringApply: true), partial)
     }
 
     func testStaleErrorFromBeforeCallIsClearedOnSuccess() {
+        // inner ничего не писал → висит хвост ПРОШЛОЙ попытки → снимается
         let stale = "конфиг: ядро отвергло"
-        XCTAssertEqual(StaleError.clearedAfterSuccess(stale, before: stale), "")
+        XCTAssertEqual(StaleError.clearedAfterSuccess(stale, touchedDuringApply: false), "")
         // и перма-хвост не трогается
-        XCTAssertEqual(StaleError.clearedAfterSuccess("битый conf: «А»", before: "битый conf: «А»"),
+        XCTAssertEqual(StaleError.clearedAfterSuccess("битый conf: «А»", touchedDuringApply: false),
                        "битый conf: «А»")
+    }
+
+    func testIdenticalRepeatedRejectIsNotStale() {
+        // F-22 (ревью-раунд 4): повторный hot-select пишет ТОТ ЖЕ текст отказа —
+        // строковое сравнение current==before считало его stale и стирало:
+        // чётные повторы отказа показывали тихое «всё хорошо». Recognition
+        // идёт по факту записи (версия-счётчик), не по тексту.
+        let same = "ядро не приняло переключение селекторов (отказ API)"
+        XCTAssertEqual(StaleError.clearedAfterSuccess(same, touchedDuringApply: true), same)
+        // тот же текст, но inner его НЕ писал (залипший хвост) — снимается
+        XCTAssertEqual(StaleError.clearedAfterSuccess(same, touchedDuringApply: false), "")
     }
 }

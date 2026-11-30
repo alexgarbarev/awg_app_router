@@ -45,12 +45,15 @@ public enum StaleError {
         return lastError
     }
 
-    /// F-15 (ревью-раунд 3): успех apply НЕ снимает ошибку, написанную В ТОМ ЖЕ
-    /// вызове (hot-select при отвергнутых PUT пишет «ядро не приняло…» и
-    /// возвращает ok — «туннели поднимаются»): стереть её = снова ложное ok.
-    /// Снимается только то, что висело ДО вызова (протухший хвост прошлой попытки).
-    public static func clearedAfterSuccess(_ current: String, before: String) -> String {
-        current == before ? clearedAfterSuccess(current) : current
+    /// F-15/F-22 (ревью-раунды 3/4): успех apply НЕ снимает ошибку, написанную
+    /// В ТОМ ЖЕ вызове (hot-select при отвергнутых PUT пишет «ядро не приняло…»
+    /// и возвращает ok — «туннели поднимаются»): стереть её = снова ложное ok.
+    /// Признаком «написано в этом вызове» служит ФАКТ записи (версия-счётчик у
+    /// демона), а не сравнение текстов: F-22 — повторный отказ пишет идентичный
+    /// текст, и строковое сравнение стирало его как «залипший» (чётные повторы
+    /// молчали). Снимается только неизменённый хвост прошлых попыток.
+    public static func clearedAfterSuccess(_ current: String, touchedDuringApply: Bool) -> String {
+        touchedDuringApply ? current : clearedAfterSuccess(current)
     }
 }
 
