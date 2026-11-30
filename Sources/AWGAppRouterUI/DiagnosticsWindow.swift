@@ -1,4 +1,5 @@
 import AppKit
+import AWGAppRouterKit
 
 /// «Диагностика» — лог-вьювер демона + аварийные средства оживления.
 /// Появился после случая «залип демон, кнопки не меняют ничего» (28.11:
@@ -18,8 +19,11 @@ import AppKit
 public final class DiagnosticsWindow: NSObject {
     public static let shared = DiagnosticsWindow()
 
-    private var window: NSWindow!
+    var window: NSWindow!   // internal: geometry-тесты проверяют ширину/метки
     private let stateLabel = NSTextField(labelWithString: "демон: проверяю…")
+    /// U-5 (скриншот 30.11): длинная ошибка на той же строке растягивала окно
+    /// до своей ширины и не давала его уменьшить — у неё своя переносящаяся строка
+    private let errorLabel = NSTextField(wrappingLabelWithString: "")
     private let textView = NSTextView()
     private let spanPopup = NSPopUpButton()
     private let liveCheck = NSButton(checkboxWithTitle: "живой поток", target: nil, action: nil)
@@ -55,7 +59,8 @@ public final class DiagnosticsWindow: NSObject {
 
     // MARK: - layout
 
-    private func build() {
+    // internal: геометрию окна проверяет DiagnosticsLayoutTests
+    func build() {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: 480),
                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
                          backing: .buffered, defer: false)
@@ -68,6 +73,20 @@ public final class DiagnosticsWindow: NSObject {
 
         stateLabel.font = .systemFont(ofSize: 12, weight: .medium)
         stateLabel.translatesAutoresizingMaskIntoConstraints = false
+        // U-5 (скриншот 30.11): label с default-сопротивлением сжатию (750)
+        // растягивал окно под длину статуса и не давал его уменьшить — тот же
+        // рецепт, что главному окне: resisting ≈ ноль + усечение хвоста
+        stateLabel.lineBreakMode = .byTruncatingTail
+        stateLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1),
+                                                           for: .horizontal)
+        stateLabel.identifier = NSUserInterfaceItemIdentifier("diag-state")
+
+        errorLabel.font = .systemFont(ofSize: 11)
+        errorLabel.textColor = .systemRed
+        errorLabel.translatesAutoresizingMaskIntoConstraints = false
+        errorLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1),
+                                                           for: .horizontal)
+        errorLabel.identifier = NSUserInterfaceItemIdentifier("diag-error")
 
         spanPopup.addItems(withTitles: Self.spanNames)
         spanPopup.target = self
@@ -107,6 +126,7 @@ public final class DiagnosticsWindow: NSObject {
         scroll.documentView = textView
 
         content.addSubview(stateLabel)
+        content.addSubview(errorLabel)
         content.addSubview(scroll)
         content.addSubview(row)
         NSLayoutConstraint.activate([
@@ -114,7 +134,13 @@ public final class DiagnosticsWindow: NSObject {
             stateLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
             stateLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
 
-            scroll.topAnchor.constraint(equalTo: stateLabel.bottomAnchor, constant: 8),
+            // U-5: ошибка — отдельной переносящейся строкой: длинный текст
+            // не растягивает окно (сопротивление ниже) и читается целиком
+            errorLabel.topAnchor.constraint(equalTo: stateLabel.bottomAnchor, constant: 4),
+            errorLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            errorLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+
+            scroll.topAnchor.constraint(equalTo: errorLabel.bottomAnchor, constant: 8),
             scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
             scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
             scroll.bottomAnchor.constraint(equalTo: row.topAnchor, constant: -8),
@@ -128,19 +154,32 @@ public final class DiagnosticsWindow: NSObject {
 
     // MARK: - статус
 
+    /// U-5 (скриншот 30.11): статус и ошибка — РАЗНЫЕ строки. Ранее ошибка
+    /// дописывалась в ту же строку: окно растягивалось под неё и не давало
+    /// себя уменьшить. Чистая функция — тестируется без окна.
+    static func stateLines(_ s: DaemonState) -> (main: String, error: String) {
+        let main = "демон онлайн · boot \(s.bootID) · gen \(s.generation) · "
+            + "режим \(s.mode.rawValue) · box \(s.boxRunning ? "жив" : "нет") · "
+            + "tun \(s.tunUp ? "up" : "down") · pf-запечатан: \(s.sealed ? "да" : "нет")"
+        return (main, s.lastError.isEmpty ? "" : "⚠ ошибка: \(s.lastError)")
+    }
+
     private func refreshState() {
         DaemonClient.shared.status { [weak self] s in
             guard let self else { return }
             guard let s else {
                 self.stateLabel.stringValue = "демон: НЕ ОТВЕЧАЕТ — «⚠ Убить демон», launchd поднимет новый"
+                self.errorLabel.stringValue = ""
+                self.stateLabel.toolTip = nil
+                self.errorLabel.toolTip = nil
                 return
             }
-            self.stateLabel.stringValue = "демон онлайн · boot \(s.bootID) · gen \(s.generation) · "
-                + "режим \(s.mode.rawValue) · box \(s.boxRunning ? "жив" : "нет") · "
-                + "tun \(s.tunUp ? "up" : "down") · pf-запечатан: \(s.sealed ? "да" : "нет")"
-                + (s.lastError.isEmpty ? "" : " · ошибка: \(s.lastError)")
-            // label однострочный — длинная ошибка усекается, полный текст в тултипе
-            self.stateLabel.toolTip = s.lastError.isEmpty ? nil : s.lastError
+            let lines = Self.stateLines(s)
+            self.stateLabel.stringValue = lines.main
+            self.errorLabel.stringValue = lines.error
+            // строка статуса усекается по ширине окна — полный текст в тултипе
+            self.stateLabel.toolTip = lines.main
+            self.errorLabel.toolTip = lines.error.isEmpty ? nil : s.lastError
         }
     }
 
@@ -156,12 +195,19 @@ public final class DiagnosticsWindow: NSObject {
     /// команды `log show`/`log stream` для наших записей GUI (тестируется
     /// отдельно; реально запускается только в окне диагностики)
     static func unifiedLogCommand(span: String? = nil) -> (path: String, args: [String]) {
-        let predicate = "process == \"AWGAppRouter\" AND eventMessage CONTAINS \"AWGAppRouter:\""
         if let span {
             return ("/usr/bin/log", ["show", "--style", "compact", "--last", span,
-                                     "--predicate", predicate])
+                                     "--predicate", guiPredicate])
         }
-        return ("/usr/bin/log", ["stream", "--style", "compact", "--predicate", predicate])
+        return ("/usr/bin/log", ["stream", "--style", "compact", "--predicate", guiPredicate])
+    }
+
+    /// F-17 (ревью-раунд 3): правило этого файла — ОБА конца Pipe закрывать
+    /// явно на всех путях, включая отказ run() (macOS-26 +1 fd за незакрытый
+    /// конец → EMFILE, история 28.11)
+    private static func closeBoth(_ pipe: Pipe) {
+        try? pipe.fileHandleForReading.close()
+        try? pipe.fileHandleForWriting.close()
     }
 
     /// GUI-сообщения из unified log (NSLog GUI-процесса живут только там).
@@ -185,13 +231,14 @@ public final class DiagnosticsWindow: NSObject {
             do {
                 try p.run()
             } catch {
+                Self.closeBoth(pipe)
                 DispatchQueue.main.async {
                     self.append("gui: log show не запустился: \((error as NSError).localizedDescription)\n")
                 }
                 return
             }
             let data = (try? pipe.fileHandleForReading.readDataToEndOfFile()) ?? Data()
-            pipe.fileHandleForReading.closeFile()
+            Self.closeBoth(pipe)
             p.waitUntilExit()
             let raw = String(data: data, encoding: .utf8) ?? ""
             var kept = 0
@@ -277,6 +324,7 @@ public final class DiagnosticsWindow: NSObject {
             try p.run()
             tails.append((p, out))
         } catch {
+            Self.closeBoth(out)
             append("поток не поднялся (\(path) \(args.first ?? "")): \((error as NSError).localizedDescription)\n")
         }
     }

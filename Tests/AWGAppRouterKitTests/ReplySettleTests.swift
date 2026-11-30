@@ -84,10 +84,32 @@ final class ReplySettleTests: XCTestCase {
         XCTAssertEqual(StaleError.clearedAfterSuccess("ядро не отвечает на управляющий API"), "")
         XCTAssertEqual(StaleError.clearedAfterSuccess("box exited rc=1"), "")
         XCTAssertEqual(StaleError.clearedAfterSuccess("spawn box: отказ"), "")
+        // F-16 (ревью-раунд 3): partial-reject текст — тоже событийный,
+        // не должен залипать — раньше не совпадал ни с одним префиксом
+        XCTAssertEqual(StaleError.clearedAfterSuccess("ядро приняло не все селекторы (1/2)"), "")
+        XCTAssertEqual(StaleError.clearedAfterSuccess("ядро не приняло переключение селекторов (отказ API)"), "")
         // perma-family: живут в текущем состоянии мира, успех apply их не отменяет
         XCTAssertEqual(StaleError.clearedAfterSuccess("битый conf: «А»"), "битый conf: «А»")
         XCTAssertEqual(StaleError.clearedAfterSuccess("не разрешился эндпоинт: h"),
                        "не разрешился эндпоинт: h")
         XCTAssertEqual(StaleError.clearedAfterSuccess(""), "")
+    }
+
+    // MARK: F-15 — ошибка, написанная в том же вызове, успехом не снимается
+
+    func testFreshErrorFromSameCallSurvivesSuccess() {
+        // hot-select вернул ok, но в этом же вызове написал честный отказ API
+        let fresh = "ядро не приняло переключение селекторов (отказ API)"
+        XCTAssertEqual(StaleError.clearedAfterSuccess(fresh, before: ""), fresh)
+        let partial = "ядро приняло не все селекторы (1/2)"
+        XCTAssertEqual(StaleError.clearedAfterSuccess(partial, before: "что-то другое"), partial)
+    }
+
+    func testStaleErrorFromBeforeCallIsClearedOnSuccess() {
+        let stale = "конфиг: ядро отвергло"
+        XCTAssertEqual(StaleError.clearedAfterSuccess(stale, before: stale), "")
+        // и перма-хвост не трогается
+        XCTAssertEqual(StaleError.clearedAfterSuccess("битый conf: «А»", before: "битый conf: «А»"),
+                       "битый conf: «А»")
     }
 }

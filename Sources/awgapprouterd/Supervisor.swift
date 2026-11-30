@@ -351,13 +351,16 @@ final class Supervisor {
     // MARK: - применение намерения (единственная точка, под applyQ)
 
     /// Единственная точка, где применение признано успешным: снимает
-    /// «протухшие» ошибки предыдущей неудачной попытки (инцидент 30.11 —
-    /// «конфиг: …» висело в статусе вечно после последующих успешных apply,
-    /// т.к. clear был только у family «ядро не приняло/не отвечает»)
+    /// «протухшие» ошибки ПРЕДЫДУЩИХ неудачных попыток (инцидент 30.11 —
+    /// «конфиг: …» висело в статусе вечно после последующих успешных apply).
+    /// F-15 (ревью-раунд 3): ошибка, написанная В ЭТОМ ЖЕ вызове (hot-select
+    /// при отвергнутых PUT возвращает ok и пишет правду в lastError), — не
+    /// трогается: стереть её = вернуть ложное «всё хорошо» (NEW-D, раунд 4).
     private func applyIntentLocked(_ reason: String) -> ApplyResult {
+        let before = lastError
         let r = applyIntentInnerLocked(reason)
         if r.ok {
-            let cleared = StaleError.clearedAfterSuccess(lastError)
+            let cleared = StaleError.clearedAfterSuccess(lastError, before: before)
             if cleared != lastError {
                 lastError = cleared
                 publishNow()   // ветки успеха публикуют снимок ДО возврата — обновить

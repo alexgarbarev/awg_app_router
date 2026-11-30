@@ -38,11 +38,19 @@ public enum GlobalSettle {
 public enum StaleError {
     private static let transientPrefixes = [
         "конфиг:", "не могу разложить", "ядро не отвечает", "ядро не приня",
-        "box exited", "spawn box",
+        "ядро приняло", "box exited", "spawn box",
     ]
     public static func clearedAfterSuccess(_ lastError: String) -> String {
         for p in transientPrefixes where lastError.hasPrefix(p) { return "" }
         return lastError
+    }
+
+    /// F-15 (ревью-раунд 3): успех apply НЕ снимает ошибку, написанную В ТОМ ЖЕ
+    /// вызове (hot-select при отвергнутых PUT пишет «ядро не приняло…» и
+    /// возвращает ok — «туннели поднимаются»): стереть её = снова ложное ok.
+    /// Снимается только то, что висело ДО вызова (протухший хвост прошлой попытки).
+    public static func clearedAfterSuccess(_ current: String, before: String) -> String {
+        current == before ? clearedAfterSuccess(current) : current
     }
 }
 
