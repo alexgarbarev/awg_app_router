@@ -34,36 +34,41 @@ public struct AppRule: Codable, Equatable, Identifiable {
         serverID = try c.decodeIfPresent(String.self, forKey: .serverID) ?? ""
     }
 
-    /// sing-box route rule для этого приложения на указанный outbound.
+    /// Ядро процессных условий сущности (общее для route- и DNS-правил — дрейф
+    /// расхождения поймает PerEntityDNSTests.testDNSRuleMirrorsRouteRuleConditions).
     /// Хелперы (Chromium/Electron: main, GPU, Renderer, network service) живут в
     /// Contents/Frameworks/ — их ловит ТОЛЬКО regex по корню бандла, не по бинарю.
-    /// DNS-правило той же сущности (шаг 1.2.0-③ «route = DNS»)：те же
-    /// процессные условия, что у routeRule, но server = DNS-роль приложения.
-    /// Матчинг идёт по metadata владельца DNS-запроса (того же процесса),
-    /// поэтому «за туннелем» и «резолвит через туннель» — одна монета.
-    public func dnsRule(server: String) -> [String: Any] {
-        var r: [String: Any]
+    private func processConditions() -> [String: Any] {
         if isCLI {
-            r = ["process_name": name]
-        } else if includeChildren, let bundle = bundlePath ?? Self.bundleFromPath(path) {
-            r = ["process_path_regex": "^" + AWGProfileTools.regexEscaped(bundle) + "/.*"]
-        } else {
-            r = ["process_path": path]
+            return ["process_name": name]
         }
+        if includeChildren, let bundle = bundlePath ?? Self.bundleFromPath(path) {
+            return ["process_path_regex": "^" + AWGProfileTools.regexEscaped(bundle) + "/.*"]
+        }
+        return ["process_path": path]
+    }
+
+    /// sing-box route rule для этого приложения на указанный outbound.
+    public func routeRule(outbound: String) -> [String: Any] {
+        var r = processConditions()
         r["action"] = "route"
-        r["server"] = server
+        r["outbound"] = outbound
         return r
     }
 
-    public func routeRule(outbound: String) -> [String: Any] {
-        if isCLI {
-            return ["action": "route", "outbound": outbound, "process_name": name]
-        }
-        if includeChildren, let bundle = bundlePath ?? Self.bundleFromPath(path) {
-            return ["action": "route", "outbound": outbound,
-                    "process_path_regex": "^" + AWGProfileTools.regexEscaped(bundle) + "/.*"]
-        }
-        return ["action": "route", "outbound": outbound, "process_path": path]
+    /// DNS-правило той же сущности (шаг 1.2.0-③ «route = DNS»): те же
+    /// процессные условия, что у routeRule, но server = DNS-роль приложения.
+    /// ОГРАНИЧЕНИЕ (ревью ③, F-2/F-3): матчинг — по ВЛАДЕЛЬЦУ UDP-сокета
+    /// запроса. Работает для приложений со своим резолвером (Chromium/Electron,
+    /// Go, dig); приложения на getaddrinfo резолвит общий mDNSResponder — его
+    /// запросы идут в role-final (и кэшируются системно), per-app DNS для них
+    /// принципиально недостижим на TUN-архитектуре. Трафик при этом пинится
+    /// всегда (route-пакеты принадлежат самому процессу).
+    public func dnsRule(server: String) -> [String: Any] {
+        var r = processConditions()
+        r["action"] = "route"
+        r["server"] = server
+        return r
     }
 
     /// Самолечение для записей, сохранённых старыми сборками (bundlePath nil).

@@ -5,8 +5,11 @@ import XCTest
 /// слова, приложение за vpn1 резолвит ВСЁ (кроме AI) через общий role-final —
 /// при глобальном direct это тихая утечка к провайдеру (хостка 30.11). Модель
 /// v2 «route = DNS»: у каждой сущности своё dns-правило на свою роль с ТЕМИ ЖЕ
-/// процессными условиями, что и route-правило (матчинг идёт по metadata
-/// владельца DNS-запроса — того же процесса).
+/// процессными условиями, что и route-правило.
+/// ОГРАНИЧЕНИЕ (ревью ③, F-2): матчинг по владельцу UDP-сокета запроса —
+/// закрывает утечку для приложений со своим резолвером (Chromium/Electron, Go,
+/// dig); getaddrinfo-приложения резолвит общий mDNSResponder, их DNS идёт в
+/// role-final (тест ниже документирует ожидание, а не баг).
 final class PerEntityDNSTests: XCTestCase {
 
     private func conf(host: String, dns: Bool) -> String {
@@ -88,7 +91,7 @@ final class PerEntityDNSTests: XCTestCase {
 
     /// Матрица хэшей: пин/перетык/вкл-выкл сервера — тела ролей (hot, ⑥);
     /// состав приложений — структурный (правила компилируются)
-    func testAppSelectionChangesStayHotInHash() throws {
+    func testAppRepinKeepsStructuralHashSame() throws {
         let eps = [
             ConfigBuilder.Endpoint(id: "srv-1", profile: try profile(1), enabled: true),
             ConfigBuilder.Endpoint(id: "srv-2", profile: try profile(2, host: "203.0.113.2"),
