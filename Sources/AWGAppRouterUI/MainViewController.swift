@@ -204,8 +204,11 @@ public final class MainViewController: NSViewController {
         globalHint.lineBreakMode = .byWordWrapping
         gRow.setContentCompressionResistancePriority(.required, for: .vertical)
         globalHint.setContentCompressionResistancePriority(.required, for: .vertical)
-        serversStack.addArrangedSubview(gRow)
-        serversStack.addArrangedSubview(globalHint)
+        // UX хостки 30.11: переключатель «Остальной трафик» — на ГЛАВНОЙ
+        // вкладке под таблицей приложений (там смотрят на туннель каждый день;
+        // на вкладке серверов он терялся)
+        appsStack.addArrangedSubview(gRow)
+        appsStack.addArrangedSubview(globalHint)
         serversStack.addArrangedSubview(srvScroll)
 
         // ---- низ ----
@@ -279,6 +282,14 @@ public final class MainViewController: NSViewController {
         // из ручного теста 30.11. Словил WindowGeometryTests на широком окне.
         for row in [topBar, container, bottomStack, appsStack, serversStack] {
             row.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        }
+        // То же на уровень ниже: NSStackView/label по горизонтали hugging 750,
+        // а row-width у родителя — приоритет 75. С реальными текстами кнопок
+        // bottomStack сжимался до них и уезжал вправо («перекосило экран»,
+        // ручной тест 30.11; поймал GlobalRowTests с заполненным Store)
+        for child in [bottomBar, updateNotice, versionLabel, appsBar, appsScroll,
+                      srvBar, gRow, globalHint, srvScroll] {
+            child.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         }
         root.addSubview(outer)
         NSLayoutConstraint.activate([
@@ -470,7 +481,8 @@ public final class MainViewController: NSViewController {
         }
     }
 
-    private func applyStatus(_ s: DaemonState?) {
+    /// internal (не private) — тесты гоняют ровно production-путь доставки снимка
+    func applyStatus(_ s: DaemonState?) {
         guard let s else {
             // offline: XPC-дедлайн сработал — показать это и разблокировать
             // управление (демон в launchd есть, а не отвечает = завис)
@@ -928,6 +940,10 @@ public final class MainViewController: NSViewController {
         let actual = status?.globalActual ?? ""
         let sig = "\(choice)|\(actual)|\(status?.mode.rawValue ?? "")|"
             + store.servers.map { "\($0.id):\($0.name)" }.joined(separator: ",")
+            // фаза/включённость из СНИМКА: без них «сервер не отвечает» залипало
+            // при зелёном статусе (рассинхрон ручного теста 30.11, шаг down→up)
+            + "|" + (status?.servers.map { "\($0.id):\($0.phase):\($0.enabled)" }
+                .joined(separator: ",") ?? "")
         if !force, sig == globalSig { return }
         globalSig = sig
         globalPopup.removeAllItems()
@@ -947,6 +963,12 @@ public final class MainViewController: NSViewController {
         let (hint, color) = globalHintText(choice: choice, actual: actual)
         globalHint.stringValue = hint
         globalHint.textColor = color
+    }
+
+    /// состояние строки «Остальной трафик» глазами UI — для регрессионных
+    /// тестов (рассинхрон подписи и снимка ловится именно здесь)
+    var globalRowProbe: (hint: String, popupTitle: String) {
+        (globalHint.stringValue, globalPopup.titleOfSelectedItem ?? "")
     }
 
     /// честная расшифровка состояния: «молчит WAN» — самое опасное недоумение,

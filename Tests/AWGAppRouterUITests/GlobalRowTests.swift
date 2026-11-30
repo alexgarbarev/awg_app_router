@@ -1,0 +1,132 @@
+import AppKit
+import XCTest
+import AWGAppRouterKit
+@testable import AWGAppRouterUI
+
+/// Изоляция HOME: тесты НЕ должны трогать реальный state.json пользователя
+enum TestSandbox {
+    static func isolate() {
+        let home = NSTemporaryDirectory() + "awgapprouter-tests-\(getuid())"
+        try? FileManager.default.createDirectory(
+            atPath: home + "/Library/Application Support", withIntermediateDirectories: true)
+        setenv("HOME", home, 1)
+    }
+}
+
+/// Регрессии ручного теста 30.11 (вторая итерация):
+/// №1 — подписи «сервер не отвечает» залипали при зелёном снимке: дедуп
+///      перерисовки не учитывал фазу сервера (снимок сменился — строка нет);
+/// №2 — после block→включили сервер экран «перекосило» (коллапс ширины).
+final class GlobalRowTests: XCTestCase {
+    override class func setUp() { TestSandbox.isolate() }
+
+    private let confText = """
+    [Interface]
+    PrivateKey = aAAbBBcCCdDDeE FFgGhHkK3nNoPqR8sStTuUvV32wX4yz0ABcDefGhIkLm=
+    Address = 10.66.0.2/32
+    DNS = 172.29.172.254
+    MTU = 1420
+
+    [Peer]
+    PublicKey = qK1GkK8sGdJdJ9nN0mMlLkKjJiIhHgGfFeEdDcCbBaA==
+    PresharedKey = yKKsS7dDfFgGhHjJkKlLmMnNoOpPqQrRsStTuUvVwWxXyYzZ0123456789AB=
+    Endpoint = 93.115.19.153:31101
+    PersistentKeepalive = 25
+    """
+
+    private func makeWindowOnServersTab() -> (NSWindow, MainViewController) {
+        _ = NSApplication.shared
+        // свежий мир: два сервера (mobbiz включён, wpn3 выключен), выбор — wpn3
+        let store = Store.shared
+        for s in store.servers { store.removeServer(id: s.id) }
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("conf-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for (n, host) in [("mobbiz", "93.115.19.153"), ("wpn3", "ltyy2.n7node.site")] {
+            let url = dir.appendingPathComponent("\(n).conf")
+            try! confText.replacingOccurrences(of: "93.115.19.153", with: host)
+                .write(to: url, atomically: true, encoding: .utf8)
+            _ = try! store.importServer(from: url)   // enabled=false — тюрьма
+        }
+        store.setServerEnabled("srv-1", true)
+        store.setGlobalChoice("srv-2")
+
+        let vc = MainViewController()
+        let win = NSWindow(contentViewController: vc)
+        win.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        win.setContentSize(NSSize(width: 985, height: 778))
+        func findSegment(_ v: NSView) -> NSSegmentedControl? {
+            if let s = v as? NSSegmentedControl { return s }
+            for sub in v.subviews { if let s = findSegment(sub) { return s } }
+            return nil
+        }
+        win.contentView?.layoutSubtreeIfNeeded()
+        let seg = findSegment(win.contentView!)!
+        seg.selectedSegment = 1
+        _ = seg.target!.perform(seg.action!)
+        win.contentView?.layoutSubtreeIfNeeded()
+        return (win, vc)
+    }
+
+    /// инварианты ширины на вкладке серверов (тот же класс, что у geometry)
+    private func assertLayoutSound(_ win: NSWindow, _ tag: String,
+                                   file: StaticString = #filePath, line: UInt = #line) {
+        guard let content = win.contentView,
+              let outer = content.subviews.first as? NSStackView else {
+            return XCTFail("\(tag): нет outer stack", file: file, line: line)
+        }
+        let b = content.bounds
+        for v in outer.arrangedSubviews where !v.isHidden {
+            let r = v.convert(v.bounds, to: content)
+            if ProcessInfo.processInfo.environment["GEOM_DEBUG"] == "1" {
+                print("GEOM \(tag): \(type(of: v)) x=\(r.minX) w=\(r.width)")
+            }
+            XCTAssertEqual(r.minX, 12, accuracy: 1.5,
+                           "\(tag): \(type(of: v)) съехала по X → minX=\(r.minX) (коллапс?)",
+                           file: file, line: line)
+            XCTAssertEqual(r.width, b.width - 24, accuracy: 1.5,
+                           "\(tag): \(type(of: v)) не на всю ширину → w=\(r.width) vs \(b.width - 24)",
+                           file: file, line: line)
+        }
+    }
+
+    func testHintTracksPhaseWithoutStalenessAndWithoutCollapse() {
+        let (win, vc) = makeWindowOnServersTab()
+        defer { win.close() }
+
+        func snap(_ g: Int, phase2: ServerPhase, enabled2: Bool, actual: String) -> DaemonState {
+            DaemonState(generation: g, bootID: "test", boxRunning: true, tunUp: true,
+                        servers: [
+                            ServerState(id: "srv-1", name: "mobbiz", enabled: true, phase: .up),
+                            ServerState(id: "srv-2", name: "wpn3", enabled: enabled2, phase: phase2),
+                        ],
+                        globalChoice: "srv-2", globalActual: actual)
+        }
+
+        // шаг 1: wpn3 выключен → ожидаем красное «МОЛЧИТ»
+        vc.applyStatus(snap(1, phase2: .off, enabled2: false, actual: "block"))
+        win.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertTrue(vc.globalRowProbe.hint.contains("МОЛЧИТ"), vc.globalRowProbe.hint)
+        assertLayoutSound(win, "block")
+
+        // шаг 2: wpn3 включили, но ещё не live («туннель поднимается»)
+        vc.applyStatus(snap(2, phase2: .down, enabled2: true, actual: ""))
+        win.contentView?.layoutSubtreeIfNeeded()
+        assertLayoutSound(win, "rising")
+
+        // шаг 3: wpn3 dead (phase down, actual уже адрес) — ОРАНЖЕВОЕ «не отвечает»
+        vc.applyStatus(snap(3, phase2: .down, enabled2: true, actual: "srv-2"))
+        win.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertTrue(vc.globalRowProbe.hint.contains("не отвечает"), vc.globalRowProbe.hint)
+        assertLayoutSound(win, "dead")
+
+        // шаг 4 (баг №1): СМЕНИЛАСЬ ТОЛЬКО ФАЗА down→up — подпись обязана
+        // перекраситься в нейтральную; раньше дедуп по sig её «съедал»
+        vc.applyStatus(snap(4, phase2: .up, enabled2: true, actual: "srv-2"))
+        win.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertTrue(vc.globalRowProbe.hint.contains("DNS — сервера"),
+                      "рассинхрон: снимок зелёный, а строка — «\(vc.globalRowProbe.hint)»")
+        assertLayoutSound(win, "live")   // баг №2: после перестройки строки геометрия цела
+        XCTAssertEqual(vc.globalRowProbe.popupTitle, "Через «wpn3»")
+    }
+}
