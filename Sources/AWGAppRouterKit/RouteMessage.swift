@@ -135,3 +135,24 @@ public enum RouteMessage {
         return String(cString: buf)
     }
 }
+
+public extension RouteEvent {
+    /// «Про НАШ туннель?» — строгий фильтр пробуждения супервизора (риск-реестр
+    /// docs/plan-event-model.md: без фильтра проснёмся на каждый DHCP).
+    /// Адресные события — точное совпадение с expectedAddr (без /маски, как
+    /// хранит демон); attach/detach — только utun (других туннельных у нас
+    /// нет); IFINFO имени не несёт — false, его дедуплицирует резервный
+    /// таймер. Неточные срабатывания (тот же IP на en0) безвредны: событие
+    /// только УСКОРЯЕТ тик, решение принимает tunUp() внутри него.
+    func matchesTun(expectedAddr: String?) -> Bool {
+        guard let want = expectedAddr?.split(separator: "/").first else { return false }
+        switch self {
+        case let .newAddress(_, _, a), let .delAddress(_, _, a):
+            return a.contains(String(want))
+        case let .interfaceAttached(_, n), let .interfaceDetached(_, n):
+            return n.hasPrefix("utun")
+        case .interfaceChanged:
+            return false
+        }
+    }
+}

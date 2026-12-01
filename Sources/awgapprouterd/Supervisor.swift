@@ -71,6 +71,17 @@ final class Supervisor {
     // backoff bounce tun и watchdog «box мёртв» — все паузы в одном месте
     private var desired: [String: String] = [:]     // selector tag -> target
     private let applyQ = DispatchQueue(label: "awgapprouter.apply")
+    /// LR-27: сериализующая очередь супервизорного тика. События (PF_ROUTE,
+    /// смерть ядра) и 1-Гц heartbeat въезжают в машину состояний по одному
+    /// рельсу: тик никогда не исполняется параллельно самому себе, а GCD
+    /// очередь, как и applyQ, сливает autorelease-пул после каждого блока
+    /// (U-4). applyQ остаётся отдельной — её блоки могут ждать lock, тик не может.
+    private let eventQ = DispatchQueue(label: "awgapprouter.event", qos: .utility)
+    private var routeFD: Int32 = -1
+    private var routeSource: DispatchSourceRead?
+    /// debug-гейт живых векторов парсера (файл etcDir/route-debug): дампы первых
+    /// сообщений в лог — снять настоящие NEWADDR/DELADDR при первом bounce
+    private var routeDebugLeft = 24
     // «залипшие» direct-сокеты приложений: pf tuple-kill по событию
     private let resetQueue = DispatchQueue(label: "awgapprouter.socket-reset")
     private var resetInFlight = false
@@ -158,6 +169,7 @@ final class Supervisor {
         }
         publishNow()
         startPolling()
+        startRouteMonitor()
     }
 
     /// старые одно-серверные файлы -> servers.json
@@ -941,19 +953,69 @@ final class Supervisor {
         let t = Thread { [weak self] in
             while true {
                 Thread.sleep(forTimeInterval: 1)
-                // U-4: Thread(block) оборачивает АВТОРИЛИЗ-пулом весь блок
-                // целиком — без пула на итерацию всё autoleleased из ObjC-вызовов
-                // тика (Process/Pipe/pfctl/JSON) копится вечно: замер 30.11 —
-                // без пула +113 МБ на 300k итераций, с пулом плоский график.
-                // RSS демона раздувался до ~700 МБ за сутки (пользовательский
-                // репорт). GCD-очереди (applyQ) такой проблемы не имеют —
-                // они сливают пул после каждого блока.
-                autoreleasepool { self?.tick() }
+                // U-4 (переосмыслен в LR-27): тело тика уехало на eventQ —
+                // GCD-очередь сливает autorelease-пул после каждого блока,
+                // как и applyQ (замер 30.11: без пула +113 МБ/300k итераций).
+                // Этот поток теперь только будильник: спит и не аллоцирует.
+                self?.tickNow()
             }
         }
         t.name = "supervisor"
         pollThread = t
         t.start()
+    }
+
+    /// LR-27: единая точка входа тика. Heartbeat-поток, PF_ROUTE-события и
+    /// terminationHandler ядра въезжают в машину состояний по одному рельсу
+    //  (eventQ сериализует): тик не исполняется параллельно самому себе,
+    //  повторные тики — дешёвые no-op (tunUp/fingerprint дедуплицируют).
+    private func tickNow() {
+        eventQ.async { [weak self] in
+            autoreleasepool { self?.tick() }
+        }
+    }
+
+    // MARK: - LR-27: PF_ROUTE-монитор (переходы tun — событием, а не опросом)
+
+    /// socket(PF_ROUTE) читается и без root — но демон и так root. Ошибка
+    /// открытия НЕ фатальна: остаёмся на прежнем heartbeat (деградация,
+    /// не поломка). bind с фильтром darwin не принимает — фильтрация строгая
+    /// по содержимому (matchesTun), иначе проснёмся на каждый DHCP.
+    private func startRouteMonitor() {
+        let fd = socket(AF_ROUTE, SOCK_RAW, 0)
+        guard fd >= 0 else {
+            NSLog("awgapprouterd: PF_ROUTE не открыт (errno %d) — переходы tun на прежнем heartbeat", errno)
+            return
+        }
+        routeFD = fd
+        let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: eventQ)
+        src.setEventHandler { [weak self] in self?.drainRouteSocket() }
+        src.setCancelHandler { close(fd) }
+        src.resume()
+        routeSource = src
+    }
+
+    private func drainRouteSocket() {
+        var buf = [UInt8](repeating: 0, count: 65_536)
+        let n = read(routeFD, &buf, buf.count)
+        guard n > 0 else { return }
+        let data = Data(bytes: buf, count: n)
+        // живой вектор парсера: touch etcDir/route-debug — и первые 24
+        // сообщения (hex) уйдут в лог; снять настоящие NEWADDR/DELADDR при
+        // первом же bounce и вшить в тесты вместо кроеных по структурам
+        if routeDebugLeft > 0,
+           FileManager.default.fileExists(atPath: Paths.etcDir + "/route-debug") {
+            routeDebugLeft -= 1
+            NSLog("awgapprouterd: route-debug %@",
+                  data.map { String(format: "%02x", $0) }.joined())
+        }
+        let want = expectedAddr
+        for ev in RouteMessage.parse(data) where ev.matchesTun(expectedAddr: want) {
+            // событие только УСКОРЯЕТ решение (лаг tun-перехода 1 с → доли
+            // секунды); само решение — по-прежнему за tick()/tunUp()
+            tickNow()
+            break
+        }
     }
 
     // MARK: - залипшие сокеты (kernel route cache)
@@ -1125,7 +1187,11 @@ final class Supervisor {
         lock.lock()
         let m = mode
         lock.unlock()
-        guard m != .off else { publishIfChanged(); return }
+        // LR-27 шаг2: в off computeState был чистой «полупустой» работой —
+        // всё видимое в off меняют только XPC-команды, а они публикуют сами
+        // (publishNow на каждой мутации), GUI-подключению снимок отдаёт
+        // status() (pull тоже publishIfChanged). Поллинг в off — ноль.
+        guard m != .off else { return }
         if tunUp() {
             tunMismatch = 0
             if !lastTunUp {
@@ -1358,6 +1424,9 @@ final class Supervisor {
             if self.trackedBoxPid == Int(proc.processIdentifier) { self.trackedBoxPid = 0 }
             self.pidLock.unlock()
             NSLog("awgapprouterd: box завершился rc=%d", proc.terminationStatus)
+            // LR-27: смерть ядра — событие; тик не ждут секунду (реанимация
+            // внутри тика тот же, дедуплицированный)
+            self.tickNow()
         }
         do {
             try p.run()
