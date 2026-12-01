@@ -14,14 +14,18 @@ public struct AddressRule: Codable, Equatable, Identifiable {
     public var domains: [String]
     public var cidrs: [String]
     public var serverID: String
+    /// LR-25: выключенный список не эмитит правил (см. AppRule.enabled);
+    /// старые JSON без ключа = включён
+    public var enabled: Bool
 
     public init(id: UUID = UUID(), name: String, domains: [String] = [],
-                cidrs: [String] = [], serverID: String = "") {
+                cidrs: [String] = [], serverID: String = "", enabled: Bool = true) {
         self.id = id
         self.name = name
         self.domains = domains
         self.cidrs = cidrs
         self.serverID = serverID
+        self.enabled = enabled
     }
 
     public init(from c: Decoder) throws {
@@ -34,6 +38,7 @@ public struct AddressRule: Codable, Equatable, Identifiable {
         domains = (try? k.decodeIfPresent([String].self, forKey: .domains)) ?? nil ?? []
         cidrs = (try? k.decodeIfPresent([String].self, forKey: .cidrs)) ?? nil ?? []
         serverID = (try? k.decodeIfPresent(String.self, forKey: .serverID)) ?? nil ?? ""
+        enabled = (try? k.decodeIfPresent(Bool.self, forKey: .enabled)) ?? nil ?? true
     }
 
     /// Список без критериев матчил бы ВЕСЬ трафик — не генерим ничего.

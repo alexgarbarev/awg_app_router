@@ -9,6 +9,11 @@ public struct AppRule: Codable, Equatable, Identifiable {
     public var includeChildren: Bool  // хелперы Electron/Chromium матчатся regex по каталогу .app
     public var isCLI: Bool            // матчится по process_name (basename), без пути
     public var serverID: String       // "srv-1"; "" = первый включённый сервер
+    /// LR-25: строка «на тумблере» — выключенное правило не эмитит route/dns
+    /// правил в конфиг (трафик идёт ordinary путём). Селектор и DNS-роль
+    /// остаются (нумерация app-<i> стабильна). Старые state.json без ключа =
+    /// включена: поведение до LR-25 побайтово.
+    public var enabled: Bool
     /// Шаг 1.2.0-⑨ «включая дерево процессов»: ВТОРОЕ правило движка с
     /// process_chain_regex (патч awg-process-chain) — трафик и DNS процессов,
     /// ПОРОЖДЁННЫХ этим приложением (Claude→bash→curl), едут тем же маршрутом.
@@ -18,7 +23,7 @@ public struct AppRule: Codable, Equatable, Identifiable {
 
     public init(name: String, path: String, bundlePath: String? = nil,
                 includeChildren: Bool = true, isCLI: Bool = false, serverID: String = "",
-                processTree: Bool = false) {
+                processTree: Bool = false, enabled: Bool = true) {
         self.name = name
         self.path = path
         self.bundlePath = bundlePath
@@ -26,11 +31,12 @@ public struct AppRule: Codable, Equatable, Identifiable {
         self.isCLI = isCLI
         self.serverID = serverID
         self.processTree = processTree
+        self.enabled = enabled
     }
 
-    // старые state.json без serverID/processTree — decodeIfPresent
+    // старые state.json без serverID/processTree/enabled — decodeIfPresent
     private enum CodingKeys: String, CodingKey {
-        case name, path, bundlePath, includeChildren, isCLI, serverID, processTree
+        case name, path, bundlePath, includeChildren, isCLI, serverID, processTree, enabled
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -41,6 +47,7 @@ public struct AppRule: Codable, Equatable, Identifiable {
         isCLI = try c.decodeIfPresent(Bool.self, forKey: .isCLI) ?? false
         serverID = try c.decodeIfPresent(String.self, forKey: .serverID) ?? ""
         processTree = try c.decodeIfPresent(Bool.self, forKey: .processTree) ?? false
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
     }
 
     /// Ядро процессных условий сущности (общее для route- и DNS-правил — дрейф

@@ -20,6 +20,11 @@ public final class MainViewController: NSViewController {
                                               trackingMode: .selectOne, target: nil, action: nil)
     private let statusLabel = NSTextField(labelWithString: "—")
 
+    // LR-26: тип перетаскивания строк таблицы (не путать с fileURL из Finder);
+    // payload «app:<row>»/«list:<row>» — чтобы drag из «Списков» не долетал
+    // до «Приложений» и наоборот
+    static let rowDragType = NSPasteboard.PasteboardType("dev.amnezia.awgapprouter.row")
+
     // таблица приложений
     private let appsTable = NSTableView()
     private let appsStack = NSStackView()
@@ -142,13 +147,14 @@ public final class MainViewController: NSViewController {
 
         // суммарная ширина колонок должна влезать в «сжато в минимум» окна
         // (WindowGeometryTests): с появлением «Дерева» (шаг ⑨) остальные
-        // поджатны, бюджет 560-24 не превышаем
-        for (id, title, width) in [("name", "Приложение", CGFloat(132)),
-                                    ("server", "Сервер", CGFloat(100)),
-                                    ("conns", "Соединения", CGFloat(84)),
-                                    ("kids", "Хелперы", CGFloat(58)),
-                                    ("tree", "Дерево", CGFloat(58)),
-                                    ("path", "Путь", CGFloat(140))] {
+        // поджатны; LR-25 добавил первый столбец-тумбл — бюджет держим
+        for (id, title, width) in [("on", "Вкл", CGFloat(24)),
+                                    ("name", "Приложение", CGFloat(124)),
+                                    ("server", "Сервер", CGFloat(96)),
+                                    ("conns", "Соединения", CGFloat(78)),
+                                    ("kids", "Хелперы", CGFloat(50)),
+                                    ("tree", "Дерево", CGFloat(50)),
+                                    ("path", "Путь", CGFloat(130))] {
             let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
             col.title = title
             col.width = width
@@ -157,7 +163,9 @@ public final class MainViewController: NSViewController {
         appsTable.dataSource = self
         appsTable.delegate = self
         appsTable.rowSizeStyle = .small
-        appsTable.registerForDraggedTypes([.fileURL])
+        // LR-26: перетаскивание строк (порядок = приоритет) + drop файлов из
+        // Finder сосуществуют: два pasteboard-типа на одной таблице
+        appsTable.registerForDraggedTypes([.fileURL, Self.rowDragType])
         appsTable.draggingDestinationFeedbackStyle = .regular
         // удаление — контекстным меню (кнопка «−» остаётся как быстрый путь)
         let appMenu = NSMenu()
@@ -266,9 +274,10 @@ public final class MainViewController: NSViewController {
         listsBar.orientation = .horizontal
         listsBar.spacing = 8
 
-        for (id, title, width) in [("lname", "Список", CGFloat(140)),
-                                    ("lentries", "Записи", CGFloat(150)),
-                                    ("lroute", "Куда", CGFloat(190))] {
+        for (id, title, width) in [("lon", "Вкл", CGFloat(24)),
+                                    ("lname", "Список", CGFloat(130)),
+                                    ("lentries", "Записи", CGFloat(140)),
+                                    ("lroute", "Куда", CGFloat(170))] {
             let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
             col.title = title
             col.width = width
@@ -277,6 +286,9 @@ public final class MainViewController: NSViewController {
         listsTable.dataSource = self
         listsTable.delegate = self
         listsTable.rowSizeStyle = .small
+        // LR-26: списки тоже переставляются (порядок = приоритет)
+        listsTable.registerForDraggedTypes([Self.rowDragType])
+        listsTable.draggingDestinationFeedbackStyle = .regular
         listsTable.doubleAction = #selector(editSelectedList)
         listsTable.target = self
         let listMenu = NSMenu()
@@ -1099,6 +1111,35 @@ public final class MainViewController: NSViewController {
         syncNow()
     }
 
+    /// LR-25: тумбл «включена» — вся строка перекрашивается (dim + дизейбл
+    /// контролов рисуются в viewFor/didAdd, нужен reloadData)
+    @objc private func toggleAppEnabled(_ sender: NSButton) {
+        store.setAppEnabled(sender.state == .on, at: sender.tag)
+        appsTable.reloadData()
+        syncNow()
+    }
+
+    @objc private func toggleListEnabled(_ sender: NSButton) {
+        store.setListEnabled(sender.state == .on, at: sender.tag)
+        listsTable.reloadData()
+        syncNow()
+    }
+
+    /// LR-26: итог drag-операции (тот же путь идёт из performDragOperation).
+    /// AppKit передаёт draggingDestinationRowIndex уже скорректированным под
+    /// удаление источника — Store.move принимает как есть.
+    func moveAppRow(from: Int, to: Int) {
+        store.moveApp(from: from, to: to)
+        appsTable.reloadData()
+        syncNow()
+    }
+
+    func moveListRow(from: Int, to: Int) {
+        store.moveList(from: from, to: to)
+        listsTable.reloadData()
+        syncNow()
+    }
+
     @objc private func serverPicked(_ sender: NSPopUpButton) {
         let row = sender.tag
         guard appsTable.numberOfRows > 0, row < store.apps.count,
@@ -1132,6 +1173,17 @@ public final class MainViewController: NSViewController {
         guard store.lists.indices.contains(row) else { return nil }
         let list = store.lists[row]
         switch id {
+        case "lon":
+            // LR-25: тумбл «включена» (см. колонку «on» у приложений)
+            let cb = NSButton(checkboxWithTitle: "", target: self,
+                              action: #selector(toggleListEnabled(_:)))
+            cb.tag = row
+            cb.state = list.enabled ? .on : .off
+            cb.toolTip = list.enabled
+                ? "Список включён. Снять галочку — правила списка исчезнут из конфига "
+                    + "ядра (рестарт ядра)."
+                : "Список выключен — в ядре его нет. Включите, чтобы редактировать."
+            return cell(cb, inset: 2)
         case "lname":
             let tf = NSTextField(labelWithString: list.name)
             tf.lineBreakMode = .byTruncatingTail
@@ -1170,6 +1222,7 @@ public final class MainViewController: NSViewController {
             let r = ListsUI.routeText(list: list, state: st, items: items)
             popup.toolTip = r.toolTip + " · в ядре: \(r.text)" + (r.apply ? " (применяю…)" : "")
             popup.contentTintColor = Self.routeColor(r.color)
+            popup.isEnabled = list.enabled   // LR-25: выключенный список не кликабелен
             return cell(popup, inset: 2)
         default:
             return nil
@@ -1463,9 +1516,45 @@ public final class MainViewController: NSViewController {
 
     // MARK: - NSDraggingDestination
 
-    public func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { .copy }
+    public func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        Self.rowDragPayload(sender.draggingPasteboard) != nil ? .move : .copy
+    }
+
+    public func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo,
+                          proposedRow row: Int,
+                          proposedDropOperation dropOperation: NSTableView.DropOperation)
+        -> NSDragOperation {
+        if let payload = Self.rowDragPayload(info.draggingPasteboard) {
+            // перестановка «своей» таблицы: drag из «Списков» не принимаем
+            // в «Приложениях» и наоборот (payload «kind:index»)
+            let mine = (payload.kind == "app" && tableView === appsTable)
+                || (payload.kind == "list" && tableView === listsTable)
+            return mine ? .move : []
+        }
+        return tableView === appsTable && segment.selectedSegment == 0 ? .copy : []
+    }
 
     public func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        // LR-26: сначала перестановка строк (источник — наша таблица)
+        if let payload = Self.rowDragPayload(sender.draggingPasteboard),
+           let src = sender.draggingSource as? NSTableView {
+            // курсор над строкой/под полями: row(at:) в координатах таблицы,
+            // мимо строк (-1) — прижать к концу
+            let local = src.convert(sender.draggingLocation, from: nil)
+            let destination = src.row(at: local)
+            let to = Self.adjustedDropIndex(from: payload.index,
+                                            destination: destination,
+                                            rowCount: src.numberOfRows)
+            if payload.kind == "app", src === appsTable {
+                moveAppRow(from: payload.index, to: to)
+                return true
+            }
+            if payload.kind == "list", src === listsTable {
+                moveListRow(from: payload.index, to: to)
+                return true
+            }
+            return false
+        }
         guard segment.selectedSegment == 0,
               let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self],
                                                                options: nil) as? [URL],
@@ -1474,12 +1563,59 @@ public final class MainViewController: NSViewController {
         return true
     }
 
+    // MARK: - LR-26: перетаскивание строк (порядок = приоритет)
+
+    public func tableView(_ tableView: NSTableView,
+                          pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
+        let kind: String
+        if tableView === appsTable { kind = "app" }
+        else if tableView === listsTable { kind = "list" }
+        else { return nil }   // «Серверы» не переставляются
+        let item = NSPasteboardItem()
+        item.setData(Data("\(kind):\(row)".utf8), forType: Self.rowDragType)
+        return item
+    }
+
+    /// payload из pasteboard: («app»|«list», индекс) или nil, если это не наш drag
+    static func rowDragPayload(_ pb: NSPasteboard) -> (kind: String, index: Int)? {
+        guard let data = pb.data(forType: rowDragType),
+              let text = String(data: data, encoding: .utf8) else { return nil }
+        let parts = text.split(separator: ":")
+        guard parts.count == 2, parts[0] == "app" || parts[0] == "list",
+              let idx = Int(parts[1]) else { return nil }
+        return (String(parts[0]), idx)
+    }
+
+    /// курсор сообщает, над КАКОЙ СТРОКОЙ висит drag; итоговый индекс после
+    /// удаления источника — на единицу меньше, если вставка ниже источника
+    /// (семантика яблочного TableTool). destination == -1 — бросок мимо
+    /// строк, прижимаем к концу.
+    static func adjustedDropIndex(from: Int, destination: Int, rowCount: Int) -> Int {
+        if destination < 0 { return max(rowCount - 1, 0) }
+        return destination > from ? destination - 1 : destination
+    }
+
     // MARK: - таблица
 
     public func numberOfRows(in tableView: NSTableView) -> Int {
         if tableView == appsTable { return store.apps.count }
         if tableView == listsTable { return store.lists.count }
         return store.servers.count
+    }
+
+    /// LR-25: выключенная строка — полупрозрачная (визуальный сигнал «в ядре
+    /// её нет»; кликабельность контролов отсекается в viewFor/listCell)
+    public func tableView(_ tableView: NSTableView, didAdd rowView: NSTableRowView,
+                          forRow row: Int) {
+        let enabled: Bool
+        if tableView === appsTable {
+            enabled = store.apps.indices.contains(row) ? store.apps[row].enabled : true
+        } else if tableView === listsTable {
+            enabled = store.lists.indices.contains(row) ? store.lists[row].enabled : true
+        } else {
+            return
+        }
+        rowView.alphaValue = enabled ? 1.0 : 0.45
     }
 
     // MARK: - бейджи колонки «Приложение»
@@ -1544,6 +1680,18 @@ public final class MainViewController: NSViewController {
         if tableView == appsTable {
             let app = store.apps[row]
             switch id {
+            case "on":
+                // LR-25: тумбл «включена» — выключенное правило не попадает
+                // в конфиг (структурная смена: рестарт ядра, как «Дерево»)
+                let cb = NSButton(checkboxWithTitle: "", target: self,
+                                  action: #selector(toggleAppEnabled(_:)))
+                cb.tag = row
+                cb.state = app.enabled ? .on : .off
+                cb.toolTip = app.enabled
+                    ? "Правило включено. Снять галочку — правило исчезнет из конфига "
+                        + "ядра, трафик пойдёт обычным путём (рестарт ядра)."
+                    : "Правило выключено — в ядре его нет. Включите, чтобы редактировать."
+                return cell(cb, inset: 2)
             case "name":
                 // иконка приложения / рисуемый бейдж «$» для CLI — одинаковой
                 // ширины (16), левый край выровнен
@@ -1582,6 +1730,7 @@ public final class MainViewController: NSViewController {
                     }
                 }
                 popup.selectItem(at: ListsUI.popupSelectionIndex(id: app.serverID, items: items))
+                popup.isEnabled = app.enabled   // LR-25: выключенная строка не кликабельна
                 return cell(popup)
             case "conns":
                 // established-сокеты приложения. tun — зелёный, direct при живой
@@ -1633,6 +1782,7 @@ public final class MainViewController: NSViewController {
                                   action: #selector(toggleChildren(_:)))
                 cb.tag = row
                 cb.state = app.includeChildren ? .on : .off
+                cb.isEnabled = app.enabled   // LR-25
                 return cell(cb, inset: 2)
             case "tree":
                 // шаг ⑨: «включая дерево процессов» — порождённые приложением
@@ -1648,6 +1798,7 @@ public final class MainViewController: NSViewController {
                     + (app.isCLI ? "\nДля CLI совпадение по имени бинаря: любой предок "
                                  + "или сам процесс с basename «\(app.name)»." : "")
                     + "\nСмена требует рестарта ядра (правила движка)."
+                cb.isEnabled = app.enabled   // LR-25
                 return cell(cb, inset: 2)
             default:
                 let tf = NSTextField(labelWithString: app.path)

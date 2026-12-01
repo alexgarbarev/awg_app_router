@@ -133,6 +133,23 @@ final class Store {
         save()
     }
 
+    /// LR-25: тумбл «включена» — выключенное правило не эмитит правил в конфиг
+    func setAppEnabled(_ value: Bool, at index: Int) {
+        guard apps.indices.contains(index) else { return }
+        apps[index].enabled = value
+        save()
+    }
+
+    /// LR-26: перетаскивание строк. Порядок таблицы = порядок правил в конфиге
+    /// = приоритет (живой кейс 01.12), поэтому move — обычная мутация с save().
+    /// `to` — итоговый индекс в новом массиве; за краем прижимаем.
+    func moveApp(from: Int, to: Int) {
+        guard apps.indices.contains(from) else { return }
+        let rule = apps.remove(at: from)
+        apps.insert(rule, at: min(max(to, 0), apps.count))
+        save()
+    }
+
     // MARK: списки
 
     /// пустой список матчил бы весь трафик — не заводим (ядро таких правил не
@@ -160,6 +177,21 @@ final class Store {
     func removeList(at index: Int) {
         guard lists.indices.contains(index) else { return }
         lists.remove(at: index)
+        save()
+    }
+
+    /// LR-25: тумбл «включен» у списка (см. setAppEnabled)
+    func setListEnabled(_ value: Bool, at index: Int) {
+        guard lists.indices.contains(index) else { return }
+        lists[index].enabled = value
+        save()
+    }
+
+    /// LR-26: перестановка списков (порядок = приоритет, как у приложений)
+    func moveList(from: Int, to: Int) {
+        guard lists.indices.contains(from) else { return }
+        let rule = lists.remove(at: from)
+        lists.insert(rule, at: min(max(to, 0), lists.count))
         save()
     }
 

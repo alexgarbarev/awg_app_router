@@ -332,10 +332,9 @@ public struct ConfigBuilder {
         // туннель приложения; утечки нет (домен белым списком и так наружу),
         // возможен GeoDNS-перекос ответа. AI-ключевые слова — страховка после
         // сущностей и списков.
-        var dnsRules: [[String: Any]] = apps.enumerated().flatMap { i, app in
-            app.dnsRules(server: Self.dnsRoleApp(appIndex: i))
-        }
-        for (i, list) in lists.enumerated() where !list.isEmpty {
+        var dnsRules: [[String: Any]] = apps.enumerated().filter(\.element.enabled)
+            .flatMap { i, app in app.dnsRules(server: Self.dnsRoleApp(appIndex: i)) }
+        for (i, list) in lists.enumerated() where !list.isEmpty && list.enabled {
             if let r = list.dnsRule(server: Self.dnsRoleList(listIndex: i)) {
                 dnsRules.append(r)
             }
@@ -349,11 +348,11 @@ public struct ConfigBuilder {
             // LAN/роутер — напрямую в ЛЮБОМ режиме, до всего остального
             ["action": "route", "outbound": "direct", "ip_cidr": Self.lanCIDRs],
         ]
-        for (i, app) in apps.enumerated() {
+        for (i, app) in apps.enumerated() where app.enabled {
             routeRules.append(contentsOf: app.routeRules(outbound: Self.selectorTag(appIndex: i)))
         }
         // списки после приложений (важнее), до AI-страховки (план v2, шаг ④)
-        for (i, list) in lists.enumerated() where !list.isEmpty {
+        for (i, list) in lists.enumerated() where !list.isEmpty && list.enabled {
             routeRules.append(list.routeRule(outbound: Self.listSelectorTag(listIndex: i)))
         }
         // доменный запасной путь для AI-сервисов (если процесс не сматчился)
