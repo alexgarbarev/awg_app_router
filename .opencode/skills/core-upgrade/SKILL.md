@@ -36,8 +36,12 @@ description: Ритуал обновления ядра (amnezia-box / amneziawg
      server_port, peer_public_key, psk…), route (rules, default_mode?), dns
      (servers/rule-set), `clash_api` (external_controller, secret);
    - REST: `GET /proxies` (`now` у urltest/selector), `PUT /proxies/<tag>`
-     `{"name":…}` → 204, Bearer-секрет. Это же и для будущего WS `/proxies`
-     (план 1.2.0, событийная модель);
+     `{"name":…}` → 204, Bearer-секрет. WS `/proxies` (1.2.0, событийная
+     модель — ПРОВЕРЕНО живьём 01.12 на форке): апгрейд принимается с
+     `Authorization: Bearer` (без/с bogus → 401; `?token=` НЕ нужен и нами
+     не шлётся), сервер пушит на сменах выбора; СДЕЛКА: пуш — чистый будильник,
+     payload никогда не парсим, истина всегда за `GET /proxies` (деградация
+     без WS или при malformed-потоке — heartbeat демона, не поломка);
    - REST (наш патч): `PUT /dns/swap` телом `{tag,type,…опции}` → 204 и
      `GET /dns/query` по тому же имени показывает новый резолвер (свап по
      существующему тегу hot: `matchDNS` резолвит транспорт по тегу per-query;
