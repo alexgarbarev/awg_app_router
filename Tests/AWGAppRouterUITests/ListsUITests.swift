@@ -17,7 +17,9 @@ final class ListsUITests: XCTestCase {
         let items = ListsUI.popupItems(servers: [srv("srv-1", "Амстердам"),
                                                  srv("srv-2", "Рига", enabled: false)])
         XCTAssertEqual(items.map(\.id), ["", "direct", "srv-1", "srv-2"])
-        XCTAssertEqual(items.map(\.title), ["Авто (первый включённый)", "Direct",
+        // LR-20 (живое замечание): англизм «Direct» в русском UI — пишем
+        // «Напрямую» (в попапе «Остальной трафик» уже так)
+        XCTAssertEqual(items.map(\.title), ["Авто (первый включённый)", "Напрямую",
                                             "Амстердам", "Рига (выключен)"])
     }
 
@@ -104,7 +106,7 @@ final class ListsUITests: XCTestCase {
         let direct = ListRouteState(name: "L", selector: "list-0", desired: "direct",
                                     actual: "direct", carrying: false)
         let d = ListsUI.routeText(list: l, state: direct, items: Self.items)
-        XCTAssertEqual(d.text, "Direct")
+        XCTAssertEqual(d.text, "Напрямую")
     }
 
     /// нет снимка (старый демон/пустой generation) — рисуем ЖЕЛАЕМОЕ из Store,
