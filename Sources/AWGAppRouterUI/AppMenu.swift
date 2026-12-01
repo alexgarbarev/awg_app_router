@@ -46,6 +46,14 @@ public enum AppMenu {
 
     private static var dynamic: Dynamic?
 
+    /// Подменю «Управление» — тот же экземпляр, который трей показывает через
+    /// statusItem.menu (один комплект пунктов, LR-13). Ищем по identifier, а
+    /// не «последнее подменю» — позиционная эвристика ломается при добавлении
+    /// нового верхнего уровня.
+    public static let controlID = NSUserInterfaceItemIdentifier("awg.control")
+    private static var control: NSMenu?
+    public static var controlMenu: NSMenu? { control }
+
     /// Хост-делегат обновляет заголовки динамических пунктов перед открытием
     public protocol Validating: NSObjectProtocol {
         func appMenuWillOpen(_ dynamic: Dynamic)
@@ -92,6 +100,7 @@ public enum AppMenu {
         let ctrlItem = NSMenuItem()
         main.addItem(ctrlItem)
         let ctrl = NSMenu(title: "Управление")
+        ctrl.identifier = AppMenu.controlID
         ctrlItem.submenu = ctrl
         var status: NSMenuItem?
         var connect: NSMenuItem?
@@ -107,6 +116,7 @@ public enum AppMenu {
             ctrl.addItem(it)
         }
         ctrl.delegate = Shared.shared
+        control = ctrl
 
         dynamic = Dynamic(statusItem: status ?? NSMenuItem(), connectItem: connect ?? NSMenuItem())
         validator = host

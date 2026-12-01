@@ -56,7 +56,9 @@ final class AppMenuTests: XCTestCase {
     // MARK:Extras = бывший трей (LR-13: ЕДИНСТВЕННОЕ меню, второго комплекта пунктов нет)
 
     private func controlMenu(_ main: NSMenu) -> NSMenu? {
-        main.items.compactMap(\.submenu).last
+        // контракт, на который опирается AppDelegate (statusItem.menu):
+        // подменю ищется по identifier, а не «последнее подменю»
+        main.items.compactMap(\.submenu).first { $0.identifier == AppMenu.controlID }
     }
 
     func testExtrasBecomeControlMenuItems() {
@@ -65,6 +67,8 @@ final class AppMenuTests: XCTestCase {
         let main = AppMenu.main(extras: [status, .separator, connect])
         let ctrl = try? XCTUnwrap(controlMenu(main))
         XCTAssertNotNil(ctrl, "extras обязаны собраться в подменю «Управление»")
+        XCTAssertTrue(ctrl === AppMenu.controlMenu,
+            "трей берёт меню из AppMenu.controlMenu — тест и AppDelegate обязаны видеть один экземпляр")
         XCTAssertNotNil(ctrl?.items.first { $0.action == Selector(("connectToggled")) })
         XCTAssertNotNil(ctrl?.items.first { $0.isSeparatorItem }, ".separator обязан стать разделителем")
     }

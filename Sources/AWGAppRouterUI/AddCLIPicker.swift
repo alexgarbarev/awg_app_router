@@ -135,7 +135,6 @@ final class AddCLIPicker: NSObject, NSWindowDelegate, NSSearchFieldDelegate,
         table.nextKeyView = searchField
         window.initialFirstResponder = searchField
         window.center()
-        window.initialFirstResponder = searchField
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(searchField)
 

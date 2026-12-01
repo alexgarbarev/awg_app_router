@@ -104,28 +104,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppM
         if let button = statusItem.button {
             button.image = trayImage("tray-off")   // до первого статуса — «выкл»
         }
-        // LR-13: у кнопки НЕТ statusItem.menu — клик открывает главное меню
-        // приложения (единый комплект пунктов). Меню на кнопке-статусе
-        // конфликтовало бы с mainMenu за key equivalents и first responder.
-        statusItem.button?.action = #selector(openMainMenuFromTray)
-        statusItem.button?.target = self
-    }
-
-    /// клик по трею: показать главное меню под кнопкой — тот же NSMenu, что
-    /// в строке меню (один источник правды, динамические пункты обновит
-    /// menuNeedsUpdate → appMenuWillOpen)
-    @objc private func openMainMenuFromTray() {
-        guard let menu = NSApp.mainMenu, let button = statusItem.button else { return }
-        // меню «Управление» — третий пункт верхнего уровня
-        let ctrl = menu.items.compactMap(\.submenu).last
-        guard let ctrl, let event = NSApp.currentEvent else {
-            NSApp.activate(ignoringOtherApps: true)
-            return
-        }
-        menu.update()
-        ctrl.popUp(positioning: nil,
-                   at: NSPoint(x: 0, y: button.bounds.height + 4), in: button)
-        _ = event
+        // LR-13 (триаж ревью): у кнопки Т О Т ЖЕ экземпляр подменю «Управление»,
+        // что живёт в mainMenu, — один комплект пунктов, расходиться нечему.
+        // statusItem.menu предпочтительнее action+popUp: открытие на mouseDown,
+        // подсветка кнопки и гарантированный menuNeedsUpdate перед показом
+        // (динамические заголовки обновятся всегда, без ручного menu.update()).
+        statusItem.menu = AppMenu.controlMenu
     }
 
     @objc func showWindow() {
