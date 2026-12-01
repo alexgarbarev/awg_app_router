@@ -1,31 +1,20 @@
 import XCTest
 @testable import AWGAppRouterUI
 
-/// gui-лог диагностики: вместо фантомного gui-watchdog.log (писателя файла не
-/// существовало ни в одной версии — пользовательский баг 30.11) читается
-/// настоящий unified log наших процессов.
+/// LR-14: «gui (unified)» был фантомом — на macOS 26 NSLog в unified log не
+/// попадает (проверено экспериментально), секция всегда печатала «0 строк».
+/// diagnostic-контракт теперь: gui-секция читает НАШ файловый journal
+/// (тот же timestampFilter-формат, что и лог демона) — историей (readTail)
+/// и живьём (tail -F), без /usr/bin/log вовсе.
 final class DiagnosticsLogTests: XCTestCase {
-    func testShowCommandFiltersToOurProcessAndPrefix() {
-        let cmd = DiagnosticsWindow.unifiedLogCommand(span: "30m")
-        XCTAssertEqual(cmd.path, "/usr/bin/log")
-        XCTAssertEqual(cmd.args.first, "show")
-        XCTAssertTrue(cmd.args.contains("30m"))
-        let predicate = cmd.args[safeIndex: cmd.args.firstIndex(of: "--predicate").map { $0 + 1 }] ?? ""
-        XCTAssertTrue(predicate.contains("AWGAppRouter"), predicate)
-        // без фильтра по префиксу в срез лезет системный шум процесса
-        XCTAssertTrue(predicate.contains("eventMessage CONTAINS"), predicate)
+    func testGuiSourceIsOurOwnJournal() {
+        XCTAssertEqual(DiagnosticsWindow.journalPath, GuiLog.path,
+                       "Диагностика обязана читать ровно тот файл, который пишет GUI")
     }
 
-    func testStreamCommandIsLive() {
-        let cmd = DiagnosticsWindow.unifiedLogCommand()
-        XCTAssertEqual(cmd.args.first, "stream")
-        XCTAssertFalse(cmd.args.contains("--last"))
-    }
-}
-
-private extension Array {
-    subscript(safeIndex i: Int?) -> Element? {
-        guard let i, indices.contains(i) else { return nil }
-        return self[i]
+    func testLiveStreamIsPlainTailFollow() {
+        let cmd = DiagnosticsWindow.tailCommand(DiagnosticsWindow.journalPath)
+        XCTAssertEqual(cmd.path, "/usr/bin/tail")
+        XCTAssertEqual(cmd.args, ["-F", DiagnosticsWindow.journalPath])
     }
 }
