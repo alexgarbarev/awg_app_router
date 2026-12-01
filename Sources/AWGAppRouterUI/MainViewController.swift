@@ -1524,36 +1524,52 @@ public final class MainViewController: NSViewController {
                           proposedRow row: Int,
                           proposedDropOperation dropOperation: NSTableView.DropOperation)
         -> NSDragOperation {
+        let what = tableView === appsTable ? "Приложения"
+            : tableView === listsTable ? "Списки" : "другая"
+        defer { GuiLog.line("drop: validate таблица=\(what) row=\(row) "
+            + "op=\(dropOperation == .on ? "on" : "gap") → результат") }
         if let payload = Self.rowDragPayload(info.draggingPasteboard) {
             // перестановка «своей» таблицы: drag из «Списков» не принимаем
             // в «Приложениях» и наоборот (payload «kind:index»)
             let mine = (payload.kind == "app" && tableView === appsTable)
                 || (payload.kind == "list" && tableView === listsTable)
+            GuiLog.line("drop: payload=\(payload.kind):\(payload.index) mine=\(mine)")
             return mine ? .move : []
         }
         return tableView === appsTable && segment.selectedSegment == 0 ? .copy : []
     }
 
+    /// Some AppKit versions silently skip performDragOperation without an
+    /// explicit prepare — возвращаем явно и пишем, дошла ли вообще drag-сессия
+    public func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        GuiLog.line("drop: prepare (payload="
+            + (Self.rowDragPayload(sender.draggingPasteboard).map { "\($0.kind):\($0.index)" }
+               ?? "нет") + ")")
+        return true
+    }
+
     public func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        // LR-26: сначала перестановка строк (источник — наша таблица)
-        if let payload = Self.rowDragPayload(sender.draggingPasteboard),
-           let src = sender.draggingSource as? NSTableView {
+        // LR-26: сначала перестановка строк. Кросс-табличный drop отсечён ещё
+        // validateDrop, поэтому таблицу выбираем по kind payload'а, НЕ по
+        // draggingSource (у внутреннего drag'а NSTableView источник иногда
+        // не таблица — на него полагаться нельзя)
+        if let payload = Self.rowDragPayload(sender.draggingPasteboard) {
+            let table = payload.kind == "app" ? appsTable : listsTable
             // курсор над строкой/под полями: row(at:) в координатах таблицы,
             // мимо строк (-1) — прижать к концу
-            let local = src.convert(sender.draggingLocation, from: nil)
-            let destination = src.row(at: local)
+            let local = table.convert(sender.draggingLocation, from: nil)
+            let destination = table.row(at: local)
             let to = Self.adjustedDropIndex(from: payload.index,
                                             destination: destination,
-                                            rowCount: src.numberOfRows)
-            if payload.kind == "app", src === appsTable {
+                                            rowCount: table.numberOfRows)
+            GuiLog.line("drop: perform \(payload.kind):\(payload.index) loc=\(sender.draggingLocation)"
+                + " local=\(local) над строкой=\(destination) → итог \(to)")
+            if payload.kind == "app" {
                 moveAppRow(from: payload.index, to: to)
-                return true
-            }
-            if payload.kind == "list", src === listsTable {
+            } else {
                 moveListRow(from: payload.index, to: to)
-                return true
             }
-            return false
+            return true
         }
         guard segment.selectedSegment == 0,
               let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self],
