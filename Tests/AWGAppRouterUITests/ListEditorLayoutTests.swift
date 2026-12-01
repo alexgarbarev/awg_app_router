@@ -242,6 +242,32 @@ final class ListEditorLayoutTests: XCTestCase {
         }
     }
 
+    /// LR-15b (живой live-иерархия 1.1.8, снята lldb с процесса пользователя):
+    /// FirstMouseTextView f=(0,0,0,168) при clip 421×168 — по высоте наш tile
+    /// защитил, но ширина сжала в 0: пустой текст → sizeToFit подгоняет ШИРИНУ
+    /// под содержимое (пустое ⇒ 0), minSize.width никто не выставлял. Оверханг
+    /// (0,0,421,168) закрыл весь бокс — «поля не кликабельны» вернулись теми
+    /// же скринами. Контракт: tile обязан гарантировать обеим осям documentView
+    /// размеры не меньше видимой области clip (текстовые поля у нас без
+    /// горизонтального скролла — ширина вью == ширина вьюпорта).
+    func testTextFieldsFillWidthToo() throws {
+        let d = try dialog(buildEditor())
+        for (name, scroll) in [("Домены", d.dScroll), ("IP", d.cScroll)] {
+            let clip = scroll.contentView
+            let tv = try XCTUnwrap(scroll.documentView as? NSTextView)
+            XCTAssertGreaterThan(clip.bounds.width, 40, "\(name): clip не залейоутен")
+            // live-сжатие ширины текстовой системой (пустой текст) —
+            // воспроизводим сами, статичный XCTest его не дождётся
+            tv.frame.size.width = 0
+            tv.minSize.width = 0
+            scroll.tile()
+            XCTAssertGreaterThanOrEqual(tv.frame.width, clip.bounds.width - eps,
+                "\(name): после тайлинга documentView обязан занять всю ширину — пустой sizeToFit сжимает её в 0 и оверханг съедает бокс (live 1.1.8: f=(0,0,0,168))")
+            XCTAssertGreaterThanOrEqual(tv.minSize.width, clip.bounds.width - eps,
+                "\(name): minSize.width не защищён — поле сожмётся при первой перерисовке")
+        }
+    }
+
     /// LR-9 (тот же скрин): у СОВЕРШЕННО пустого редактора сводка не должна
     /// врать «не уедут в ядро: 1 домен(ов)» — одна пустая строка в пустом
     /// поле это не «мусор», это ничего.
