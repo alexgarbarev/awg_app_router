@@ -80,12 +80,22 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
         let dTitle = NSTextField(labelWithString: "Домены (и поддомены)")
         let cTitle = NSTextField(labelWithString: "IP / CIDR")
-        for l in [dTitle, cTitle] { l.font = .systemFont(ofSize: 11, weight: .semibold) }
+        for l in [dTitle, cTitle] {
+            l.font = .systemFont(ofSize: 11, weight: .semibold)
+            // LR-4, второй корень: прямые дети content без этого флага живут
+            // по маске — оба заголовка падали в левый нижний угол и наслоились
+            l.translatesAutoresizingMaskIntoConstraints = false
+        }
         let rTitle = NSTextField(labelWithString: "Куда")
         rTitle.font = .systemFont(ofSize: 11, weight: .semibold)
         let routeRow = NSStackView(views: [rTitle, routePopup, NSView()])
         routeRow.orientation = .horizontal
         routeRow.spacing = 6
+        // LR-4: этот флаг отсутствовал — AppKit добавил стеку автоконстрейнты
+        // от нулевого frame, конфликт resolution снёс вертикальную цепочку:
+        // скроллы схлопнулись, ряд кнопок уехал за нижний край, пустые вьюхи
+        // перехватывали клики
+        routeRow.translatesAutoresizingMaskIntoConstraints = false
 
         let content = NSView()
         for v in [nameField, dTitle, dScroll, cTitle, cScroll, routeRow, buttons] {
@@ -130,6 +140,27 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         let want = initial?.serverID ?? ListsUI.autoID
         routePopup.selectItem(at: ListsUI.popupSelectionIndex(id: want, items: items))
         refreshSummary()
+        sizeWindowToFittingContent()
+    }
+
+    /// Высота окна = ровно столько, сколько требует цепочка констрейнтов
+    /// (LR-4: фиксированные 520 не хватало многострочной честной сводке —
+    /// кнопки залезали за нижний край). Верх окна фиксируем: рост/сжатие
+    /// идут вниз, диалог не «прыгает» под курсором.
+    /// Ресайз окну не отдаём: высоты скроллов — required-константы,
+    /// пользовательский сдвиг грани вернул бы тот же конфликт (отдельная
+    /// идея — приоритизировать их перед включением .resizable).
+    private func sizeWindowToFittingContent() {
+        guard let content = window.contentView else { return }
+        content.layoutSubtreeIfNeeded()
+        let fit = content.fittingSize.height
+        guard fit > 1 else { return }
+        let delta = fit - content.bounds.height
+        guard abs(delta) > 0.5 else { return }
+        var frame = window.frame
+        frame.origin.y -= delta        // не flipped: содержимое растёт вверх, держим верх
+        frame.size.height += delta
+        window.setFrame(frame, display: false)
     }
 
     private func textScroll(_ tv: NSTextView, placeholder: String) -> NSScrollView {
@@ -183,6 +214,9 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         }
         okButton.isEnabled = !assemble().isEmpty
         okButton.toolTip = okButton.isEnabled ? nil : "пустой список матчил бы весь трафик — не сохраняем"
+        // сводка меняет intrinsic height ряда кнопок — высота окна обязана
+        // следить за ней, иначе тот же LR-4, только «на лету»
+        sizeWindowToFittingContent()
     }
 
     func textDidChange(_ notification: Notification) { refreshSummary() }
