@@ -98,6 +98,28 @@ final class AppMenuTests: XCTestCase {
         XCTAssertEqual(connectItem?.title, "Отключиться", "заголовок-переключатель обязан обновиться")
     }
 
+    /// LR-16 (скрин пользователя: трей серый в фоне + нет «Выйти»): стандартный
+    /// комплект обязан быть с ЯВНЫМИ целями — в фоновом процессе nil-target
+    /// не валидируется (repro в spike/ui-probe, фаза LR-16), и обязан включать
+    /// «Выйти»: accessory-режим без Quit — тупик
+    func testControlExtrasHaveExplicitTargetsAndQuit() throws {
+        final class Host {}
+        let host = Host()
+        let extras = AppMenu.controlExtras(host: host)
+        for name in ["showWindow", "connectToggled", "showDiagnosticsWindow:"] {
+            let x = try XCTUnwrap(extras.first { $0.action == Selector((name)) },
+                                  "комплект обязан нести \(name)")
+            XCTAssertTrue(x.target === host,
+                "\(name): явная цель на хост обязательна — nil-target в фоновом процессе серый")
+        }
+        let quit = try XCTUnwrap(
+            extras.first { $0.action == #selector(NSApplication.terminate(_:)) },
+            "трей обязан нести «Выйти» (регресс LR-13)")
+        XCTAssertTrue(quit.target === NSApplication.shared,
+            "«Выйти» — явная цель на NSApp")
+        XCTAssertEqual(quit.keyEquivalent.lowercased(), "q")
+    }
+
     /// статус-строка и connect — пункты с action, т.е. не «заглушки на nil»;
     /// showWindow/connectToggled/... живут в responder chain приложения
     func testControlSelectorsMatchAppContract() {

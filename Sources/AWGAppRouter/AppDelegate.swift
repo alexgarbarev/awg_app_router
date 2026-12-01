@@ -64,10 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppM
             AppMenu.Extra(title: "…", action: Selector(("updateAppMenuStatus:")),
                           target: self),
             .separator,
-            AppMenu.Extra(title: "Показать", action: Selector(("showWindow")), keyEquivalent: "s"),
-            AppMenu.Extra(title: "Подключиться", action: Selector(("connectToggled"))),
-            AppMenu.Extra(title: "Диагностика…", action: Selector(("showDiagnosticsWindow:"))),
-        ], host: self)
+        ] + AppMenu.controlExtras(host: self), host: self)
 
         mainVC.onStatusUpdate = { [weak self] text, connected in
             self?.miStatus = text

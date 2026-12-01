@@ -24,13 +24,25 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
     private var items: [ListsUI.PopupItem] = []
     private var original: AddressRule?
     private(set) var window: NSWindow!
+    private var completion: ((AddressRule?) -> Void)?
+    /// window.delegate — слабая ссылка: редактор держим сами, ровно один
+    /// открытый экземпляр (повторный present закрывает прежний отменой)
+    private static var open: ListEditor?
 
-    /// Модально. nil — отмена. initial != nil — правка существующего.
-    static func present(initial: AddressRule?, servers: [ServerSpec]) -> AddressRule? {
+    /// НЕ модально: onResult вызывается ровно один раз — rule или nil (отмена).
+    /// Прежний app-modal (NSApp.runModal) казнил всё приложение: пока редактор
+    /// открыт, пункты меню не валидируются и sendAction не проходит (LR-16,
+    /// repro в spike/ui-probe) — а окно редактора терялось за другими окнами и
+    /// пользователь получал «серый трей» без выхода на неопределённо.
+    static func present(initial: AddressRule?, servers: [ServerSpec],
+                        onResult: @escaping (AddressRule?) -> Void) {
+        open?.finish(nil)              // честная отмена прежнего, не подвес
         let e = ListEditor()
+        e.completion = onResult
         e.build(initial: initial, servers: servers)
+        open = e
         // порядок важен: окно показывают и делают key ДО activate — иначе
-        // в accessory-приложении модалка может остаться неключевой
+        // в accessory-приложении оно может остаться неключевым
         // (LR-12: «Tab мёртв» = окна без key; ревью ListEditor)
         e.window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -42,10 +54,15 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
                 + "active=\(NSApp.isActive) responder=\(e.window.firstResponder.map { String(describing: type(of: $0)) } ?? "nil")")
         }
         RunLoop.main.add(stateProbe, forMode: .common)
-        let resp = NSApp.runModal(for: e.window)
-        e.window.orderOut(nil)   // гигиена (ревью): не полагаться на ARC-деаллокацию
-        if resp == .OK { return e.assemble() }
-        return nil
+    }
+
+    /// единственная дверь наружу: результат (nil = отмена), окно закрыто,
+    /// статический держатель отпущен
+    private func finish(_ result: AddressRule?) {
+        completion?(result)
+        completion = nil
+        window.orderOut(nil)
+        ListEditor.open = nil
     }
 
     // MARK: - layout
@@ -291,11 +308,11 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
     @objc private func okPressed() {
         guard !assemble().isEmpty else { return }
-        NSApp.stopModal(withCode: .OK)
+        finish(assemble())
     }
-    @objc private func cancelPressed() { NSApp.stopModal(withCode: .cancel) }
+    @objc private func cancelPressed() { finish(nil) }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        NSApp.stopModal(withCode: .cancel)
+        finish(nil)
         return true
     }
 }

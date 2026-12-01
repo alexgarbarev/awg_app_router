@@ -35,14 +35,19 @@ final class AddCLIPicker: NSObject, NSWindowDelegate, NSSearchFieldDelegate,
 
     // MARK: - present
 
-    /// Модально. nil — отмена.
-    static func present() -> (name: String, path: String)? {
+    /// НЕ модально (LR-16, см. ListEditor.present): onPicked ровно один раз,
+    /// nil — отмена.
+    private var completion: (((name: String, path: String)?) -> Void)?
+    private static var open: AddCLIPicker?
+
+    static func present(onPicked: @escaping ((name: String, path: String)?) -> Void) {
+        open?.finish(.cancel)
         let picker = AddCLIPicker()
+        picker.completion = onPicked
         picker.build()
+        open = picker
         NSApp.activate(ignoringOtherApps: true)
-        let resp = NSApp.runModal(for: picker.window)
-        if resp == .OK, let c = picker.chosen { return (c.name, c.path) }
-        return nil
+        picker.window.makeKeyAndOrderFront(nil)
     }
 
     // MARK: - layout
@@ -320,10 +325,12 @@ final class AddCLIPicker: NSObject, NSWindowDelegate, NSSearchFieldDelegate,
 
     private func finish(_ resp: NSApplication.ModalResponse) {
         window.orderOut(nil)
-        // ВАЖНО: stopModal() без кода — runModal вернёт .stopModal, а не .OK:
-        // тогда present() считает любой выбор отменой и «ничего не происходит»
-        NSApp.stopModal(withCode: resp)
         if resp == .cancel { chosen = nil }
+        let result: ((name: String, path: String))?
+        if resp == .OK, let c = chosen { result = (c.name, c.path) } else { result = nil }
+        completion?(result)
+        completion = nil
+        AddCLIPicker.open = nil
     }
 
     // MARK: - делегаты

@@ -1014,11 +1014,13 @@ public final class MainViewController: NSViewController {
 
     @objc private func addCLI() {
         // свой пикер: поле с autocomplete по $PATH — вместо file-панели
-        guard let picked = AddCLIPicker.present() else { return }
-        store.addApp(AppRule(name: picked.name, path: picked.path,
-                              includeChildren: false, isCLI: true))
-        appsTable.reloadData()
-        syncNow()   // без этого CLI-приложение жило только в GUI и ходил direct
+        AddCLIPicker.present { [weak self] picked in
+            guard let self, let picked else { return }
+            self.store.addApp(AppRule(name: picked.name, path: picked.path,
+                                      includeChildren: false, isCLI: true))
+            self.appsTable.reloadData()
+            self.syncNow()   // без этого CLI-приложение жило только в GUI и ходил direct
+        }
     }
 
     @objc private func removeSelected() {
@@ -1138,21 +1140,31 @@ public final class MainViewController: NSViewController {
     }
 
     @objc private func addList() {
-        guard let rule = ListEditor.present(initial: nil, servers: store.servers) else { return }
-        store.addList(rule)
-        listsTable.reloadData()
-        syncNow()
+        ListEditor.present(initial: nil, servers: store.servers) { [weak self] rule in
+            guard let self, let rule else { return }
+            self.store.addList(rule)
+            self.listsTable.reloadData()
+            self.syncNow()
+        }
     }
 
     /// двойной клик и контекстное меню: clickedRow важнее выделения
     @objc private func editSelectedList() {
         let row = listsTable.clickedRow >= 0 ? listsTable.clickedRow : listsTable.selectedRow
         guard store.lists.indices.contains(row) else { return }
-        guard let rule = ListEditor.present(initial: store.lists[row],
-                                            servers: store.servers) else { return }
-        store.replaceList(at: row, rule)
-        listsTable.reloadData()
-        syncNow()
+        let editing = store.lists[row]
+        // редактор не модальный (LR-16) — пока открыт, строка могла уехать/исчезнуть:
+        // вставляем по имени, не найдя — как новый список
+        ListEditor.present(initial: editing, servers: store.servers) { [weak self] rule in
+            guard let self, let rule else { return }
+            if let i = self.store.lists.firstIndex(where: { $0.name == editing.name }) {
+                self.store.replaceList(at: i, rule)
+            } else {
+                self.store.addList(rule)
+            }
+            self.listsTable.reloadData()
+            self.syncNow()
+        }
     }
 
     @objc private func removeSelectedList() {

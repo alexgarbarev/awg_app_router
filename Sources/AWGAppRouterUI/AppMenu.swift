@@ -54,6 +54,25 @@ public enum AppMenu {
     private static var control: NSMenu?
     public static var controlMenu: NSMenu? { control }
 
+    /// Стандартный комплект «Управления» (треевских) пунктов. ЦЕЛЬНЫЕ цели —
+    /// не косметика (LR-16, скрин пользователя + repro в probe): в ФОНОВОМ
+    /// процессе (нет key window, меню-бар не наш) nil-target валидация не
+    /// дотягивается до делегата — весь трей сереет и клики не доставляются,
+    /// ровно когда трей и нужен. С явной целью пункт активен всегда.
+    /// «Выйти» здесь же: до LR-13 он жил в трее, при унификации меню я его
+    /// потерял — для accessory-режима это тупик без выхода.
+    public static func controlExtras(host: AnyObject) -> [Extra] {
+        [
+            Extra(title: "Показать", action: Selector(("showWindow")),
+                  keyEquivalent: "s", target: host),
+            Extra(title: "Подключиться", action: Selector(("connectToggled")), target: host),
+            Extra(title: "Диагностика…", action: Selector(("showDiagnosticsWindow:")), target: host),
+            .separator,
+            Extra(title: "Выйти", action: #selector(NSApplication.terminate(_:)),
+                  keyEquivalent: "q", target: NSApplication.shared),
+        ]
+    }
+
     /// Хост-делегат обновляет заголовки динамических пунктов перед открытием
     public protocol Validating: NSObjectProtocol {
         func appMenuWillOpen(_ dynamic: Dynamic)

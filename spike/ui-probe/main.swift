@@ -15,8 +15,22 @@ func findView(_ root: NSView, _ id: String) -> NSView? {
     return nil
 }
 
+// LR-16: зонд запускается бандлом через `open` (LaunchServices) — stderr
+// в терминал тогда не доезжает, поэтому лог ещё и в файл (--out <path>),
+// который читает scripts/ui-probe.sh
+let outHandle: FileHandle? = {
+    guard let i = CommandLine.arguments.firstIndex(of: "--out"),
+          CommandLine.arguments.indices.contains(i + 1),
+          FileManager.default.createFile(atPath: CommandLine.arguments[i + 1], contents: nil),
+          let h = FileHandle(forWritingAtPath: CommandLine.arguments[i + 1])
+    else { return nil }
+    return h
+}()
+
 func log(_ m: String) {
-    FileHandle.standardError.write(("PROBE " + m + "\n").data(using: .utf8)!)
+    let d = ("PROBE " + m + "\n").data(using: .utf8)!
+    FileHandle.standardError.write(d)
+    outHandle?.write(d)
 }
 
 var failures = 0
@@ -54,31 +68,34 @@ final class ProbeApp: NSObject, NSApplicationDelegate {
 }
 
 let app = NSApplication.shared
-app.setActivationPolicy(.accessory)          // как LSUIElement у бандла
+app.setActivationPolicy(.regular)           // ОТКЛОНЕНИЕ от боевого бандла
+                                            // (LSUIElement/accessory) сознательное:
+                                            // agent-приложения LaunchServices не
+                                            // выносит на foreground, а зонду без
+                                            // активации нельзя — key window не
+                                            // появляется.
+                                            // Проверяемые механизмы (key/responder/
+                                            // валидация меню) от политики не зависят
 var tabBefore = "nil"
 var tabBeforeID: ObjectIdentifier?
 let host = ProbeApp()
 app.delegate = host
-// боевой комплект: то же меню, что ставит AppDelegate
+// боевой комплект: то же меню, что ставит AppDelegate (LR-16: зеркалим
+// AppDelegate один в один — controlExtras с явными целями)
 NSApp.mainMenu = AppMenu.main(extras: [
     AppMenu.Extra(title: "…", action: Selector(("updateAppMenuStatus:")), target: host),
     .separator,
-    AppMenu.Extra(title: "Показать", action: Selector(("showWindow")), keyEquivalent: "s"),
-    AppMenu.Extra(title: "Подключиться", action: Selector(("connectToggled"))),
-    AppMenu.Extra(title: "Диагностика…", action: Selector(("showDiagnosticsWindow:"))),
-], host: nil)
+] + AppMenu.controlExtras(host: host), host: nil)
 
 let e = ListEditor()
 e.build(initial: nil, servers: [ServerSpec(id: "s1", name: "офис", confText: "x", enabled: true)])
 let win = e.window!
 
 // LR-16: настоящий statusItem ровно в AppState AppDelegate (statusItem.menu =
-// общее меню «Управление»): живой скрин пользователя — при открытом МОДАЛЬНОМ
-// «Новый список» весь трей серый и нет «Выйти»
+// общее меню «Управление»): живой скрин пользователя — весь трей серый и нет
+// «Выйти»; фаза LR-16 ниже и есть этот сценарий (фон + открытый редактор)
 let tray = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
 tray.menu = AppMenu.controlMenu
-
-NSApp.activate(ignoringOtherApps: true)
 
 // клик по центру «Домены» на 0.6с; фокус+⌘A на 1.0с; Tab на 1.05с; ⌘, на 1.6с;
 // фаза LR-8 (фон+первый клик) 2.0–2.5с; финал 2.5с
@@ -91,12 +108,20 @@ after(0.6) {
     let p = win.contentView!.convert(NSPoint(x: scroll.bounds.midX, y: scroll.bounds.midY), from: scroll)
     let hit = win.contentView!.hitTest(p)
     log("hit=\(String(describing: hit.map { String(describing: type(of: $0)) })) tvInView=\(tv.window === win)")
-    for t: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
-        if let ev = NSEvent.mouseEvent(with: t, location: p, modifierFlags: [], timestamp: 0,
-                                       windowNumber: win.windowNumber, context: nil,
-                                       eventNumber: 0, clickCount: 1, pressure: 1) {
-            NSApp.postEvent(ev, atStart: false)
-        }
+    // Механизм LR-8 (нижняя фаза), здесь для KEY-окна: down — напрямую в
+    // win.sendEvent, up — в очередь (заберёт трекер внутри mouseDown).
+    // postEvent-маршрутизация мыши идёт по позиции на экране, windowNumber —
+    // фиктивная подсказка; в модальную эру runModal маршрутизировал сам, без
+    // него «вежливо posted» событие ни в какое окно не приземлялось
+    if let up = NSEvent.mouseEvent(with: .leftMouseUp, location: p, modifierFlags: [], timestamp: 0,
+                                   windowNumber: win.windowNumber, context: nil,
+                                   eventNumber: 0, clickCount: 1, pressure: 1) {
+        NSApp.postEvent(up, atStart: false)
+    }
+    if let down = NSEvent.mouseEvent(with: .leftMouseDown, location: p, modifierFlags: [], timestamp: 0,
+                                     windowNumber: win.windowNumber, context: nil,
+                                     eventNumber: 0, clickCount: 1, pressure: 1) {
+        win.sendEvent(down)
     }
 }
 after(1.0) {
@@ -126,6 +151,14 @@ after(1.05) {
     log("tab: before=\(tabBefore) id=\(tabBeforeID.map { String(describing: $0) } ?? "nil")")
     guard let ev = keyEvent("\t", [], code: 48) else { return }
     NSApp.postEvent(ev, atStart: false)
+    // вынуть и доставить через НАСТОЯЩУЮ диспетчеризацию NSApp: без NSApp.run
+    // (и без прежнего runModal, который качал очередь сам) postEvent — только
+    // постановка в очередь, до key window никто её не доносил
+    if let queued = NSApp.nextEvent(matching: .keyDown,
+                                    until: Date().addingTimeInterval(0.1),
+                                    inMode: .common, dequeue: true) {
+        NSApp.sendEvent(queued)
+    }
 }
 after(1.25) {
     // сравнение ЛИЧНОСТЕЙ (ObjectIdentifier): соседи по форме одного класса,
@@ -149,8 +182,9 @@ after(1.6) {
 // окну. Раньше клик прилетал в уже key-окно — сам гейт acceptsFirstMouse
 // сценарием не проверялся. Симуляция фона: приложение уходит из active,
 // окно теряет Key; клик обязан и приняться, и вернуть окну Key/Active.
-// Координаты — экранные (win.convertToScreen): диспетчеризация postEvent
-// идёт по ним, как у настоящей мыши, а не по windowNumber-подсказке.
+// Координаты событий — оконные, НО down доставляется напрямую win.sendEvent:
+// postEvent-маршрутизация мыши смотрит на позицию на экране и игнорит
+// windowNumber-подсказку (синтетикой экран не подделать — пряем в окно).
 var nonKeyAtClick = false
 after(2.0) {
     // LR-15: до клика фокус ОБЯЗАНО быть не на «Домены» — иначе чек «фокус
@@ -196,37 +230,39 @@ after(2.05) {
     }
 }
 // ── фаза LR-16 (живой скрин: трей весь серый при открытом «Новый список»).
-// Настоящий statusItem открыт, пока главный тред в runModal редактора — ровно
-// состояние пользователя. Первый прогон показал: в модали, но ACTIVE-приложении
-// пункты живы (умирает только отсутствующий terminate:). Живой же тред — в
-// ФОНОВОМ (по-настоящему неактивном) процессе. Активируем Finder и проверяем
-// валидацию уже из реального фона: синтетический deactivate() процесса из
-// терминала фокус не отдаёт (active=true после него) — ложная симуляция.
+// Настоящий statusItem, фон (Finder активен), редактор открыт. До LR-16
+// редактор был app-modal (runModal) — и казнил валидацию/доставку трея даже
+// при явных целях (доказано двумя фазами репро: фон+модалка мертва, фон без
+// модалки жив). Теперь редактор безмодален — этот чек и есть пользовательский
+// сценарий: трей обязан быть жив при открытом окне.
 after(2.35) {
     _ = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder")
         .first?.activate(options: [])
 }
 after(2.45) {
-    log("LR-16: фон? active=\(NSApp.isActive) key=\(win.isKeyWindow)")
+    log("LR-16: фон? active=\(NSApp.isActive) редактор открыт=\(win.isVisible)")
     guard let m = tray.menu else {
         check(false, "меню на statusItem есть")
-        check(false, "клик трея в фоновой модали доставлен хосту")
+        check(false, "клик трея в фоновом редакторе доставлен хосту")
         return
     }
     m.update()
+    log("items: " + m.items.map {
+        "\($0.title)|\(String(describing: $0.action))|t=\($0.target != nil)|e=\($0.isEnabled)"
+    }.joined(separator: "  "))
     let sels = ["showWindow", "showDiagnosticsWindow:", "terminate:"]
     let dead = sels.filter { name in
         !m.items.contains { $0.action == Selector((name)) && $0.isEnabled }
     }
     check(dead.isEmpty,
-          "трей жив в фоновой модали (Показать/Диагностика…/Выйти enabled), мёртвые: \(dead)")
+          "трей жив в фоне при открытом редакторе (Показать/Диагностика…/Выйти enabled), мёртвые: \(dead)")
     let sent: Bool
     if let it = m.items.first(where: { $0.action == Selector(("showWindow")) }),
        let a = it.action {
         sent = NSApp.sendAction(a, to: it.target, from: it)
     } else { sent = false }
     check(sent && host.showWindowOpens == 1,
-          "клик «Показать» в фоновой модали доставлен хосту (showWindowOpens=\(host.showWindowOpens))")
+          "клик «Показать» в фоне при открытом редакторе доставлен хосту (showWindowOpens=\(host.showWindowOpens))")
 }
 after(2.5) {
     guard let scroll = findView(win.contentView!, "le-dscroll") as? NSScrollView,
@@ -243,7 +279,7 @@ after(2.5) {
     check((fr as AnyObject?) === tv,
           "первый клик по НЕключевому окну принят (acceptsFirstMouse): фокус на «Домены» "
           + "(key после клика=\(win.isKeyWindow) active=\(NSApp.isActive))")
-    NSApp.stopModal(withCode: .cancel)
+    win.performClose(nil)   // закрываем редактор как пользователь (delegate-путь)
 }
 
 // защита от зависания
@@ -253,7 +289,15 @@ after(8) {
 }
 
 win.makeKeyAndOrderFront(nil)
-_ = NSApp.runModal(for: win)
+NSApp.activate(ignoringOtherApps: true)   // порядок как в ListEditor.present:
+                                          // сначала key, потом activate
+// activate «до первого витка ранлупа» не действует (для LS приложение ещё не
+// запущено) — key приходит со второй попытки. живой пользователь даёт
+// активацию сам (его клик); зонду нужен вот этот мостик:
+after(0.3) { NSApp.activate(ignoringOtherApps: true) }
+// LR-16: редактор больше НЕ модульный (runModal казнил трей) — сценарий гоняет
+// обычный ранлуп; «фон» наступает реально (Finder активирован на 2.35)
+RunLoop.main.run(until: Date().addingTimeInterval(7.5))
 if ranChecks != expectedChecks {
     log("FAIL прогон incomplete: отработало \(ranChecks) чеков из \(expectedChecks) — сценарий не дошёл до финала (ложный зелёный!)")
     failures += 1
