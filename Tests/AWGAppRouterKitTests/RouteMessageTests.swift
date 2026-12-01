@@ -244,4 +244,33 @@ final class RouteMessageTests: XCTestCase {
         XCTAssertEqual(ev.count, 1)
         XCTAssertEqual(ev.first?.addresses, [])
     }
+
+    /// РЕАЛЬНЫЕ кадры с живой машины (2.12.2026, macOS Tahoe, дамп debug-гейта
+    /// route-debug: spike/out/20261202-053536). Генератор — ядро, не тест:
+    /// это и есть та сетевая правда, под которую сверялись offsetof (урок
+    /// первой ревьюшки). Состав: lo0 alias ±10.255.255.1 (контроль рассылки)
+    /// и utun5 ±10.8.1.4 (полное выключение/включение ядра в GUI). Фильтр
+    /// expectedAddr должен давать match ТОЛЬКО по utun5.
+    func testLiveKernelFramesFromLiveCapture() {
+        func hex(_ s: String) -> Data {
+            var d = Data(); var it = s.makeIterator()
+            while let a = it.next(), let b = it.next() { d.append(UInt8(String([a, b]), radix: 16)!) }
+            return d
+        }
+        let tun = "10.8.1.4"
+        let loNew = hex("5000050cb400000000000000010000000000000005000000ff00000014120100180300006c6f30000000000000000000100200000affff010000000000000000100200000affff010000000000000000")
+        let loDel = hex("5000050db400000001000000010000000000000005000000ff00000014120100180300006c6f30000000000000000000100200000affff010000000000000000100200000affff010000000000000000")
+        let tunDel = hex("5000050db400000001000000190000000000000008020000ffffffff14121900010500007574756e3500000000000000100200000a0801040000000000000000100200000a0801040000000000000000")
+        let tunNew = hex("5000050cb400000000000000190000000000000008020000ffffffff14121900010500007574756e3500000000000000100200000a0801040000000000000000100200000a0801040000000000000000")
+
+        XCTAssertEqual(RouteMessage.parse(loNew),
+                       [.newAddress(index: 1, name: "lo0", addresses: ["10.255.255.1", "10.255.255.1"])])
+        XCTAssertEqual(RouteMessage.parse(loDel).first?.matchesTun(expectedAddr: tun), false)
+
+        // смерть tun = RTM_DELADDR нашего адреса — именно он будит супервизор
+        XCTAssertEqual(RouteMessage.parse(tunDel),
+                       [.delAddress(index: 25, name: "utun5", addresses: ["10.8.1.4", "10.8.1.4"])])
+        XCTAssertEqual(RouteMessage.parse(tunDel).first?.matchesTun(expectedAddr: tun), true)
+        XCTAssertEqual(RouteMessage.parse(tunNew).first?.matchesTun(expectedAddr: tun), true)
+    }
 }
