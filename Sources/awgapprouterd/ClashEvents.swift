@@ -64,7 +64,14 @@ final class ClashEventsClient {
                 continue
             }
             autoreleasepool {
-                if connectAndServe() { backoff = 2 }   // жил — начинаем дешево
+                // N-5 (контрольный ревью): сброс backoff — только за ЖИВУЮ
+                // сессию. malformed-шторм (злой локальный сервер на clash-порте
+                // рвёт поток за миллисекунды) иначе держал бы демона в
+                // перманентном 2-с реконнект-цикле — доступность и трафик
+                let started = Date()
+                if connectAndServe(), Date().timeIntervalSince(started) >= 30 {
+                    backoff = 2
+                }
             }
             guard !isStopped else { break }            // G-9: только через лок
             Thread.sleep(forTimeInterval: backoff)
@@ -72,7 +79,8 @@ final class ClashEventsClient {
         }
     }
 
-    /// true — сессия была установленна и отработала (честно сбросить backoff)
+    /// true — сессия была установленна и отработала; достаточно ли она ЖИВА
+    /// для сброса backoff — решает вызывающий (N-5 в run)
     private func connectAndServe() -> Bool {
         let parts = ConfigBuilder.clashAPI.split(separator: ":")
         guard parts.count == 2, let port = UInt16(parts[1]) else { return false }

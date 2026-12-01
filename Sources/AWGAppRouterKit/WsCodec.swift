@@ -79,6 +79,10 @@ public struct WsCodec {
             switch op {
             case 0: // продолжение
                 frag.append(payload)
+                // N-1 (контрольный ревью): потолок и для СУММЫ фрагментов —
+                // wave из continuation-рамок каждая ≤ потолка иначе растит
+                // frag бесконечно (обход ровно того потолка, что закрыл G-5)
+                if frag.count > Self.maxFrame { return fail() }
                 if fin {
                     out.append(Frame(opcode: fragOp, payload: frag))
                     frag = Data(); fragOp = 0
