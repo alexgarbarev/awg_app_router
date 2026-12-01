@@ -214,6 +214,32 @@ final class ListEditorLayoutTests: XCTestCase {
         XCTAssertTrue(name is FirstMouseTextField, "ожидается FirstMouseTextField, got \(type(of: name))")
     }
 
+    /// LR-15 (живой журнал 1.1.6 с машины пользователя): КАЖДЫЙ клик в бокс
+    /// «Домены»/«IP» приземлялся в hit=_NSClipViewOverhangView. Причина:
+    /// isVerticallyResizable NSTextView в NSScrollView занимает только высоту
+    /// текста (пустое поле ≈ строка ~20pt), остальная видимая площадь коробки
+    /// — кайма clip view, клик туда не достигает поля. Живой tiling так делает
+    /// ВСЕГДА, а статичный XCTest этого не видел (tv ещё не сжимался) — hence
+    /// контракт на уровне hook'а, который live-тайлинг обязан использовать:
+    /// clip view обязан отдавать documentView высоту не меньше видимой области.
+    func testTextFieldsFillTheirBoxes() throws {
+        let d = try dialog(buildEditor())
+        for (name, scroll) in [("Домены", d.dScroll), ("IP", d.cScroll)] {
+            let clip = scroll.contentView
+            XCTAssertGreaterThan(clip.bounds.height, 40,
+                "\(name): clip не залейоутен — тест слепой")
+            let tv = try XCTUnwrap(scroll.documentView as? NSTextView)
+            // live-сжатие текстовой системой (пустой текст → одна строка);
+            // статичный XCTest его не дожидается, поэтому воспроизводим сами
+            tv.frame.size.height = 20
+            scroll.tile()   // ровно то, что AppKit вызывает при live-тайлинге
+            XCTAssertGreaterThanOrEqual(tv.frame.height, clip.bounds.height - eps,
+                "\(name): после тайлинга documentView обязан занять всю видимую высоту — иначе клик в пустой части бокса ловит оверханг (live-журнал: hit=_NSClipViewOverhangView)")
+            XCTAssertGreaterThanOrEqual(tv.minSize.height, clip.bounds.height - eps,
+                "\(name): minSize не защищён — текстовая система сожмёт поле обратно при первой перерисовке")
+        }
+    }
+
     /// LR-9 (тот же скрин): у СОВЕРШЕННО пустого редактора сводка не должна
     /// врать «не уедут в ядро: 1 домен(ов)» — одна пустая строка в пустом
     /// поле это не «мусор», это ничего.
