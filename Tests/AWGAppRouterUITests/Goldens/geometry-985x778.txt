@@ -18,7 +18,7 @@ NSView x=0 y=0 w=985 h=778
           NSProgressIndicator x=911 y=713 w=16 h=16
           NSButton x=934 y=706 w=40 h=29
             NSButtonBezelView x=934 y=709 w=40 h=23
-            NSButtonImageView x=946 y=712 w=17 h=20
+            NSButtonImageView x=947 y=714 w=14 h=17
         NSScrollView x=12 y=110 w=961 h=590
           _NSScrollViewContentBackgroundView x=13 y=111 w=959 h=588
             NSVisualEffectView x=13 y=111 w=959 h=588

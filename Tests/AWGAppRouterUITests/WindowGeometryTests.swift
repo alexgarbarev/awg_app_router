@@ -143,7 +143,9 @@ final class WindowGeometryTests: XCTestCase {
               let target = seg.target, let action = seg.action else {
             return XCTFail("сегмент вкладок не найден")
         }
-        seg.selectedSegment = 1
+        // по label, а не индексом: порядок вкладок менялся (LR-22), тест
+        // обязан переключить ИМЕННО «Серверы»
+        seg.selectedSegment = (0..<seg.segmentCount).first { seg.label(forSegment: $0) == "Серверы" } ?? -1
         target.perform(action)
         win.contentView?.layoutSubtreeIfNeeded()
         assertInsideContent(win, "вкладка Серверы")

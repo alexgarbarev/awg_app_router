@@ -14,7 +14,9 @@ public final class MainViewController: NSViewController {
     }
     required init?(coder: NSCoder) { super.init(coder: coder) }
 
-    private let segment = NSSegmentedControl(labels: ["Приложения", "Серверы", "Списки"],
+    // LR-22 (живое UX-замечание): редкое управление серверами — последним,
+    // рабочие сущности (приложения, списки) первыми
+    private let segment = NSSegmentedControl(labels: ["Приложения", "Списки", "Серверы"],
                                               trackingMode: .selectOne, target: nil, action: nil)
     private let statusLabel = NSTextField(labelWithString: "—")
 
@@ -564,11 +566,12 @@ public final class MainViewController: NSViewController {
     }
 
     @objc private func switchTab() {
+        // порядок сегментов LR-22: 0=приложения, 1=списки, 2=серверы
         let tab = segment.selectedSegment
         appsStack.isHidden = tab != 0
-        serversStack.isHidden = tab != 1
-        listsStack.isHidden = tab != 2
-        [appsTable, serversTable, listsTable][tab].reloadData()
+        listsStack.isHidden = tab != 1
+        serversStack.isHidden = tab != 2
+        [appsTable, listsTable, serversTable][tab].reloadData()
     }
 
     // MARK: - статус
