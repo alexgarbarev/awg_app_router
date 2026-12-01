@@ -18,7 +18,7 @@
 /// release.sh: `release.sh X.Y.Z` — bump appReleaseVersion (UI-only);
 /// `release.sh X.Y.Z --daemon` — поднимает ещё daemonVersion и
 /// minDaemonVersion (изменения в демоне обязательны для этого GUI).
-public let appReleaseVersion = "1.1.2"
+public let appReleaseVersion = "1.1.3"
 public let daemonVersion = "1.1.2"
 public let minDaemonVersion = "1.1.2"
 
