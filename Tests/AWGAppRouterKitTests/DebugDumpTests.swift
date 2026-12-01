@@ -31,6 +31,15 @@ final class DebugDumpTests: XCTestCase {
         XCTAssertEqual(DebugDump.hex(Data()), "")
     }
 
+    /// время в дампе — epoch с миллисекундами: сопоставляем с независимым
+    /// наблюдателем (pf-watch) по одной шкале, локальные таймзоны не мешают
+    func testStamp() {
+        XCTAssertEqual(DebugDump.stamp(Date(timeIntervalSince1970: 1_764_630_000.25)),
+                       "1764630000.250")
+        XCTAssertTrue(DebugDump.stamp().range(of: #"^\d{10}\.\d{3}$"#,
+                                              options: .regularExpression) != nil)
+    }
+
     func testBudgetAndLines() throws {
         let p = testPath()
         let d = DebugDump(path: p, budget: 2)
