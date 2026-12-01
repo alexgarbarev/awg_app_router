@@ -16,6 +16,7 @@
 | `GET /proxies` clash_api (TCP connect + JSON) | каждые 2 с | ~43k коннектов/сутки; GUI/трей — единственный потребитель |
 | `getifaddrs()` (tunUp) | ×2 за тик | дёшево, но слушаемый источник |
 | `runningBoxPid()` (kill 0) | до 2 раз за тик | ядро — прямой ребёнок, само сообщает о смерти |
+| `refreshConnCounts` → fork+exec `/bin/ps -axo pid=,comm=` + `/usr/sbin/lsof -nP -i -sTCP:ESTABLISHED -p …` (счётчики direct/tun в GUI) | каждые 2 с | ДОПИСАНО 01.12: доминанта НЕ только pfctl — пара спавнов ~43k/сутки, не покрыта ни PF_ROUTE, ни WS; лекарство — libproc IN-PROCESS: pid-маппинг `proc_listpids`+`proc_pidpath`, сокеты `proc_pidfdinfo(PROC_PIDLISTFDS→PROC_PIDFDSOCKETINFO)` (local/remote/proto есть; парсинг lsof-вывода с IPv6-краями уходит в юнит-тесты на sockaddr) |
 | DNS-перепроверка эндпоинтов / адресов | 300 с / 60 с | уже gates, ок |
 | bounce-триггеры (tun mismatch 10 с, apiReject 10 тиков) | тиковые счётчики | это «таймеры на поллинге», станут обычными Timer по событию |
 
