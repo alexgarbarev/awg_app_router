@@ -30,7 +30,9 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
     // MARK: - layout
 
-    private func build(initial: AddressRule?, servers: [ServerSpec]) {
+    // internal-видимость: тесты геометрии (ListEditorLayoutTests) собирают
+    // окно офф-скрин без runModal; поведение не меняет
+    func build(initial: AddressRule?, servers: [ServerSpec]) {
         original = initial
         items = ListsUI.popupItems(servers: servers, orphan: initial?.serverID ?? "")
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 470, height: 520),
