@@ -13,6 +13,7 @@ let package = Package(
         .executableTarget(name: "AWGAppRouter", dependencies: ["AWGAppRouterUI"]),
         .executableTarget(name: "awgapprouterd", dependencies: ["AWGAppRouterKit"]),
         .testTarget(name: "AWGAppRouterKitTests", dependencies: ["AWGAppRouterKit"]),
-        .testTarget(name: "AWGAppRouterUITests", dependencies: ["AWGAppRouterUI"]),
+        .testTarget(name: "AWGAppRouterUITests", dependencies: ["AWGAppRouterUI"],
+                    exclude: ["Goldens"]),
     ]
 )
