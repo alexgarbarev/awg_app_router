@@ -1072,18 +1072,36 @@ final class Supervisor {
 
     /// pid'ы защищённых приложений → selector-тег. Тот же матчинг, что и в
     /// конфиге: точный путь бинаря + (если включено) helper'ы из бандла.
+    /// LR-27 шаг6: перепись процессов через libproc вместо спавна `ps`
+    /// (стабильное API; root видит чужие процессы; proc_pidpath == ps comm
+    /// по семантике — полный путь исполняемого). Сбой pidpath (гонка смерти) —
+    /// пропускаем процесс, как и ps: пропущенный pid просто не попадёт в tally.
     private func appPidMap(_ apps: [AppRule]) -> [String: String] {
-        let ps = capture("/bin/ps", ["-axo", "pid=,comm="])
-        var map: [String: String] = [:]
-        for line in ps.split(separator: "\n") {
-            let parts = line.split(separator: " ", maxSplits: 1,
-                                  omittingEmptySubsequences: true)
-            guard parts.count == 2 else { continue }
-            let comm = String(parts[1])
-            for (i, app) in apps.enumerated() where app.path == comm
-                || (app.includeChildren && app.bundlePath.map { comm.hasPrefix($0 + "/") } == true) {
-                map[String(parts[0])] = ConfigBuilder.selectorTag(appIndex: i)
+        let matches = apps.map {
+            AppMatch(path: $0.path, bundlePath: $0.bundlePath,
+                     includeChildren: $0.includeChildren)
+        }
+        guard !matches.isEmpty else { return [:] }
+        var procs: [(pid: Int, path: String)] = []
+        var capacity = max(Int(proc_listallpids(nil, 0)) / MemoryLayout<pid_t>.size * 2 + 64, 256)
+        var pids = [pid_t](repeating: 0, count: capacity)
+        var got = Int(proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size)))
+            / MemoryLayout<pid_t>.size
+        if got >= pids.count {   // всплеск влез ровно впритык — один повтор вдвое
+            pids = [pid_t](repeating: 0, count: capacity * 2)
+            got = Int(proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size)))
+                / MemoryLayout<pid_t>.size
+        }
+        for pid in pids.prefix(max(got, 0)) where pid > 0 {
+            // PROC_PIDPATHINFO_MAXSIZE — макрос libproc.h в Swift не виден: 4096
+            var pathBuf = [CChar](repeating: 0, count: 4096)
+            if proc_pidpath(pid, &pathBuf, UInt32(pathBuf.count)) > 0, pathBuf[0] != 0 {
+                procs.append((Int(pid), String(cString: pathBuf)))
             }
+        }
+        var map: [String: String] = [:]
+        for (pid, idx) in PidMatcher.match(procs, apps: matches) {
+            map[String(pid)] = ConfigBuilder.selectorTag(appIndex: idx)
         }
         return map
     }
