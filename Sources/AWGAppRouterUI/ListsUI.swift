@@ -21,7 +21,9 @@ enum ListsUI {
         if !orphan.isEmpty, orphan != directID, !servers.contains(where: { $0.id == orphan }) {
             items.append(PopupItem(title: "⚠ \(orphan) (сервер удалён)", id: orphan))
         }
-        items.append(PopupItem(title: "Direct", id: directID))
+        // LR-20 (живое замечание): в русском UI — «Напрямую» (так же в
+        // «Остальном трафике»), id остаётся технический "direct"
+        items.append(PopupItem(title: "Напрямую", id: directID))
         items += servers.map { PopupItem(title: $0.enabled ? $0.name : "\($0.name) (выключен)",
                                           id: $0.id) }
         return items
@@ -79,7 +81,7 @@ enum ListsUI {
         switch st.actual {
         case "":     base = ("ждём туннель…", .orange)
         case "block": base = ("молчит (сервер недоступен)", .red)
-        case directID: base = ("Direct", .green)
+        case directID: base = ("Напрямую", .green)
         default:     base = (st.carrying ? "туннель · \(title(st.actual))"
                                          : "туннель · \(title(st.actual)) (не жив)",
                              st.carrying ? .green : .orange)

@@ -42,13 +42,16 @@ public final class MainViewController: NSViewController {
     /// версии в углу: «app X · демон Y» — честная расшифровка «устарел/свеж»
     /// одним взглядом (сверка релизных версий, не байтов)
     private let versionLabel = NSTextField(labelWithString: "")
-    /// кнопка ручного refresh — по одной в each баре (серверы/приложения)
-    private let refreshButtons: [NSButton] = [NSButton(), NSButton()]
-    private let refreshIndicators: [NSProgressIndicator] = [NSProgressIndicator(), NSProgressIndicator()]
+    /// кнопка ручного refresh — по одной в каждый бар (серверы/приложения/
+    /// списки — LR-18: на «Списках» её потеряли, единственный бар без ⟳)
+    private let refreshButtons: [NSButton] = [NSButton(), NSButton(), NSButton()]
+    private let refreshIndicators: [NSProgressIndicator] = [NSProgressIndicator(), NSProgressIndicator(), NSProgressIndicator()]
     private var serversRefreshButton: NSButton { refreshButtons[0] }
     private var appsRefreshButton: NSButton { refreshButtons[1] }
+    private var listsRefreshButton: NSButton { refreshButtons[2] }
     private var serversIndicator: NSProgressIndicator { refreshIndicators[0] }
     private var appsIndicator: NSProgressIndicator { refreshIndicators[1] }
+    private var listsIndicator: NSProgressIndicator { refreshIndicators[2] }
 
     private var status: DaemonState?
     /// последний статус-вызов не получил ответа (демон зарегистрирован, но молчит)
@@ -90,7 +93,11 @@ public final class MainViewController: NSViewController {
         updateNotice.font = .systemFont(ofSize: 11, weight: .semibold)
         updateNotice.textColor = .systemOrange
         updateNotice.isHidden = true
-        for b in refreshButtons { configureRefresh(b) }
+        for (i, b) in refreshButtons.enumerated() {
+            configureRefresh(b)
+            b.identifier = NSUserInterfaceItemIdentifier(
+                ["refresh-servers", "refresh-apps", "refresh-lists"][i])
+        }
         for iv in refreshIndicators {
             iv.style = .spinning
             iv.controlSize = .small
@@ -251,8 +258,9 @@ public final class MainViewController: NSViewController {
                                       action: #selector(editSelectedList))
         let delListButton = NSButton(title: "−", target: self,
                                      action: #selector(removeSelectedList))
+        // LR-18: ⟳ справа, как в баре серверов (spacer → индикатор → кнопка)
         let listsBar = NSStackView(views: [addListButton, editListButton, delListButton,
-                                             NSView()])
+                                             NSView(), listsIndicator, listsRefreshButton])
         listsBar.orientation = .horizontal
         listsBar.spacing = 8
 
@@ -790,7 +798,7 @@ public final class MainViewController: NSViewController {
                 }
             } else {
                 primaryButton.title = store.servers.isEmpty ? "Добавь сервер" : "Подключить сервер"
-                let globalWord = (status?.globalChoice ?? "direct") != "direct" ? "остальное молчит" : "остальное direct"
+                let globalWord = (status?.globalChoice ?? "direct") != "direct" ? "остальное молчит" : "остальное напрямую"
                 statusLabel.stringValue = "🔒 защита · \(appsCount) приложений block · \(globalWord) · tun \(status?.tunUp == true ? "✓" : "…")"
             }
         case .off:
@@ -1090,6 +1098,16 @@ public final class MainViewController: NSViewController {
         syncNow()
     }
 
+    /// LR-19: выбор маршрута в колонке «Куда» применяется сразу, как в
+    /// «Приложениях» (без «Изменить…»)
+    @objc private func listRoutePicked(_ sender: NSPopUpButton) {
+        let row = sender.tag
+        guard store.lists.indices.contains(row),
+              let id = sender.selectedItem?.identifier?.rawValue else { return }
+        store.setListServer(id, at: row)
+        syncNow()
+    }
+
     // MARK: - списки
 
     private static func routeColor(_ c: ListsUI.RouteColor) -> NSColor {
@@ -1124,16 +1142,26 @@ public final class MainViewController: NSViewController {
             }
             return cell(tf, inset: 2)
         case "lroute":
-            let items = ListsUI.popupItems(servers: store.servers)
+            // LR-19 (живой UX-ревью): dropdown как в «Приложениях» — сменить
+            // маршрут прямо в строке. Честная факт-строка (routeText: что в
+            // ядре сейчас, «применяю…») переезжает в тултип; подсветка —
+            // tint по фактическому состоянию
+            let items = ListsUI.popupItems(servers: store.servers, orphan: list.serverID)
+            let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+            popup.tag = row
+            popup.target = self
+            popup.action = #selector(listRoutePicked(_:))
+            for it in items {
+                popup.addItem(withTitle: it.title)
+                popup.lastItem?.identifier = NSUserInterfaceItemIdentifier(it.id)
+            }
+            popup.selectItem(at: ListsUI.popupSelectionIndex(id: list.serverID, items: items))
             let tag = ConfigBuilder.listSelectorTag(listIndex: row)
             let st = status?.listRoutes.first { $0.selector == tag }
             let r = ListsUI.routeText(list: list, state: st, items: items)
-            let tf = NSTextField(labelWithString: r.text + (r.apply ? " · применяю…" : ""))
-            tf.font = .systemFont(ofSize: 10)
-            tf.textColor = Self.routeColor(r.color)
-            tf.lineBreakMode = .byTruncatingTail
-            tf.toolTip = r.toolTip
-            return cell(tf, inset: 2)
+            popup.toolTip = r.toolTip + " · в ядре: \(r.text)" + (r.apply ? " (применяю…)" : "")
+            popup.contentTintColor = Self.routeColor(r.color)
+            return cell(popup, inset: 2)
         default:
             return nil
         }
@@ -1559,7 +1587,7 @@ public final class MainViewController: NSViewController {
                     }
                     if t > 0 { s.append(NSAttributedString(string: "● \(t)", attributes: attrs(.systemGreen, false))) }
                     if t > 0 && d > 0 { s.append(NSAttributedString(string: " · ", attributes: attrs(.secondaryLabelColor, false))) }
-                    if d > 0 { s.append(NSAttributedString(string: "⚠ \(d) direct", attributes: attrs(.systemOrange, true))) }
+                    if d > 0 { s.append(NSAttributedString(string: "⚠ \(d) напрямую", attributes: attrs(.systemOrange, true))) }
                     let tf = NSTextField(labelWithAttributedString: s)
                     tf.toolTip = "через туннель: \(t)" + (d > 0
                         ? "\n⚠ \(d) идут мимо туннеля (открыты до его подъёма, ядро держит их на физическом интерфейсе) — перезапустите приложение"
@@ -1570,7 +1598,7 @@ public final class MainViewController: NSViewController {
                 tf.font = .systemFont(ofSize: 10)
                 tf.textColor = .tertiaryLabelColor
                 tf.toolTip = protect ? "нет активных соединений"
-                    : "защита выключена — весь трафик идёт direct, это штатно"
+                    : "защита выключена — весь трафик идёт напрямую, это штатно"
                 return cell(tf, inset: 2)
             case "kids":
                 if app.isCLI { return cell(NSTextField(labelWithString: "—")) }

@@ -148,6 +148,14 @@ final class Store {
         save()
     }
 
+    /// LR-19: dropdown маршрута в таблице — меняем только serverID (правило
+    /// «пустой список не сохраняем» здесь ни при чём: строка уже существует)
+    func setListServer(_ id: String, at index: Int) {
+        guard lists.indices.contains(index) else { return }
+        lists[index].serverID = id
+        save()
+    }
+
     func removeList(at index: Int) {
         guard lists.indices.contains(index) else { return }
         lists.remove(at: index)
