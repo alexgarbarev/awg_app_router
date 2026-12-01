@@ -29,7 +29,20 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
     static func present(initial: AddressRule?, servers: [ServerSpec]) -> AddressRule? {
         let e = ListEditor()
         e.build(initial: initial, servers: servers)
+        // порядок важен: окно показывают и делают key ДО activate — иначе
+        // в accessory-приложении модалка может остаться неключевой
+        // (LR-12: «Tab мёртв» = окна без key; ревью ListEditor)
+        e.window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        // Diagnosis-щуп (LR-12): фактическое состояние через 0.4с после
+        // показа — key/active различает живые механизмы «поля мертвы»
+        // (офф-скрин-тесты тут слепы, данные нужны с машины пользователя)
+        let stateProbe = Timer(timeInterval: 0.4, repeats: false) { _ in
+            NSLog("AWGAppRouter: ListEditor: открыт: key=%d active=%d responder=%@",
+                  e.window.isKeyWindow ? 1 : 0, NSApp.isActive ? 1 : 0,
+                  e.window.firstResponder.map { NSStringFromClass(type(of: $0)) } ?? "nil")
+        }
+        RunLoop.main.add(stateProbe, forMode: .common)
         let resp = NSApp.runModal(for: e.window)
         e.window.orderOut(nil)   // гигиена (ревью): не полагаться на ARC-деаллокацию
         if resp == .OK { return e.assemble() }
@@ -165,6 +178,14 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         ])
         window.contentView = content
 
+        // LR-12: key view loop в программном UI пуст, пока его не соберёшь, —
+        // без него Tab не ходит даже там, где поля его пропускают
+        nameField.nextKeyView = domainsView
+        domainsView.nextKeyView = cidrsView
+        cidrsView.nextKeyView = routePopup
+        routePopup.nextKeyView = nameField
+        window.initialFirstResponder = initial == nil ? nameField : domainsView
+
         if let ini = initial {
             nameField.stringValue = ini.name
             domainsView.string = ini.domains.joined(separator: "\n")
@@ -276,21 +297,4 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         NSApp.stopModal(withCode: .cancel)
         return true
     }
-}
-
-// MARK: - первый клик (LR-8, живой ревью 1.1.3)
-
-/// NSTextView по умолчанию НЕ принимает первый клик в неактивном окне
-/// (acceptsFirstMouse=false), а NSButton — принимает. Для модального
-/// диалога в LSUIElement-приложении это ровно живой симптом: кнопки
-/// нажимаются, а текстовые поля «не кликабельны» — каждый клик уходит в
-/// активацию и до view не доходит. Поля обязаны принимать клик всегда.
-private final class FirstMouseTextView: NSTextView {
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-}
-
-/// То же для поля имени: клик в неактивный диалог обязан открывать
-/// редактирование, иначе «поле не кликабельно» поднимется снова.
-private final class FirstMouseTextField: NSTextField {
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }

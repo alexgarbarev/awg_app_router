@@ -1,0 +1,125 @@
+import AppKit
+
+/// Единое главное меню приложения (LR-11, живой ревью 1.1.4: «cmd+a не
+/// выделяет, v c z не работают» — key equivalents в AppKit живут ТОЛЬКО в
+/// NSApp.mainMenu; без меню текстовые поля всего приложения слепы к буферу
+/// обмена, а «Настройки» unreachable из модальных окон).
+///
+/// Хост (AppDelegate) устанавливает единственный экземпляр:
+/// `NSApp.mainMenu = AppMenu.main(extras:)` — трей-меню как второго
+/// комплекта пунктов не существует (урок LR-13: два меню с дублирующимися
+/// key equivalents конфликтуют за first responder и ломают Tab; один
+/// источник правды исключает расхождение status/enabled между меню).
+///
+/// Пункты nil-target: активны ровно когда responder chain умеет селектор
+/// (поле в фокусе — Clipboard жив; нет — пункт сам гаснет). Селекторы
+/// менюшного слоя хоста (строкой, чтобы UI-слой не знал о приложении):
+/// showWindow / connectToggled / showDiagnosticsWindow / showSettingsWindow.
+public enum AppMenu {
+    public struct Extra {
+        public let title: String
+        public let action: Selector
+        public let keyEquivalent: String
+        /// nil = «живёт по responder chain»; non-nil = всегда активно и дёргает
+        /// указанный объект (так живут статус-строка с динамическим title)
+        public let target: AnyObject?
+
+        public init(title: String, action: Selector, keyEquivalent: String = "",
+             target: AnyObject? = nil) {
+            self.title = title
+            self.action = action
+            self.keyEquivalent = keyEquivalent
+            self.target = target
+        }
+
+        public static var separator: Extra {
+            Extra(title: "", action: Selector(("placeholderNone:")))
+        }
+    }
+
+    /// statusItem — информационная строка (title обновляет делегат валидации),
+    /// connectItem — переключатель с динамическим заголовком
+    public struct Dynamic {
+        public let statusItem: NSMenuItem
+        public let connectItem: NSMenuItem
+    }
+
+    private static var dynamic: Dynamic?
+
+    /// Хост-делегат обновляет заголовки динамических пунктов перед открытием
+    public protocol Validating: NSObjectProtocol {
+        func appMenuWillOpen(_ dynamic: Dynamic)
+    }
+    private static weak var validator: Validating?
+
+    @discardableResult
+    public static func main(extras: [Extra] = [], host: Validating? = nil) -> NSMenu {
+        let main = NSMenu()
+
+        // App-меню: первый пункт macOS всегда показывает жирным именем процесса
+        let appItem = NSMenuItem()
+        main.addItem(appItem)
+        let appMenu = NSMenu(title: "AWG App Router")
+        appItem.submenu = appMenu
+        appMenu.addItem(withTitle: "О программе",
+                        action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
+                        keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Настройки…",
+                        action: Selector(("showSettingsWindow:")), keyEquivalent: ",")
+        appMenu.addItem(withTitle: "Скрыть",
+                        action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Выйти",
+                        action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+
+        // Edit-меню: без него Clipboard-горячих клавиш не существует вовсе
+        let editItem = NSMenuItem()
+        main.addItem(editItem)
+        let edit = NSMenu(title: "Правка")
+        editItem.submenu = edit
+        edit.addItem(withTitle: "Отменить", action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = edit.addItem(withTitle: "Повторить", action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Вырезать", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Копировать", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Вставить", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Удалить", action: Selector(("delete:")), keyEquivalent: "")
+        edit.addItem(withTitle: "Выделить всё", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+
+        // Управление (бывшее трей-меню): те же пункты, единственный экземпляр
+        let ctrlItem = NSMenuItem()
+        main.addItem(ctrlItem)
+        let ctrl = NSMenu(title: "Управление")
+        ctrlItem.submenu = ctrl
+        var status: NSMenuItem?
+        var connect: NSMenuItem?
+        for x in extras {
+            if x.action == Selector(("placeholderNone:")) && x.title.isEmpty {
+                ctrl.addItem(.separator())
+                continue
+            }
+            let it = NSMenuItem(title: x.title, action: x.action, keyEquivalent: x.keyEquivalent)
+            it.target = x.target
+            if x.action == Selector(("updateAppMenuStatus:")) { status = it }
+            if x.action == Selector(("connectToggled")) { connect = it }
+            ctrl.addItem(it)
+        }
+        ctrl.delegate = Shared.shared
+
+        dynamic = Dynamic(statusItem: status ?? NSMenuItem(), connectItem: connect ?? NSMenuItem())
+        validator = host
+        return main
+    }
+
+    /// делегат живёт в singleton: NSMenu держит delegate слабо, а mainMenu
+    /// собирается один раз за жизнь процесса
+    private final class Shared: NSObject, NSMenuDelegate {
+        static let shared = Shared()
+        func menuNeedsUpdate(_ menu: NSMenu) {
+            guard let d = dynamic else { return }
+            validator?.appMenuWillOpen(d)
+        }
+    }
+}

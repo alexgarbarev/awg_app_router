@@ -24,7 +24,7 @@ public final class DiagnosticsWindow: NSObject {
     /// U-5 (скриншот 30.11): длинная ошибка на той же строке растягивала окно
     /// до своей ширины и не давала его уменьшить — у неё своя переносящаяся строка
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
-    private let textView = NSTextView()
+    private let textView = FirstMouseTextView()
     private let spanPopup = NSPopUpButton()
     private let liveCheck = NSButton(checkboxWithTitle: "живой поток", target: nil, action: nil)
     private var tails: [(proc: Process, pipe: Pipe)] = []

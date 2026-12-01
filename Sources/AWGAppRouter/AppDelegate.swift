@@ -3,7 +3,7 @@ import AWGAppRouterUI
 import AWGAppRouterKit
 
 @main
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppMenu.Validating {
     private var statusItem: NSStatusItem!
     private var window: NSWindow!
     private let mainVC = MainViewController()
@@ -11,6 +11,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// две «дороги»: верхняя ветка — приложения (⊖/✕), нижняя линия — остальной
     /// трафик (сплошная=direct, ⊖=через сервер, разрыв с ✕=не работает)
     private var trayImgs: [String: NSImage] = [:]
+    /// динамический заголовок пункта «Подключиться/Отключиться» (меню
+    /// подхватывает при открытии через appMenuWillOpen)
+    private var connectTitle = "Подключиться"
 
     private func trayImage(_ name: String) -> NSImage {
         if let c = trayImgs[name] { return c }
@@ -40,8 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         return img
     }
 
-    private var miStatus: NSMenuItem!
-    private var miConnect: NSMenuItem!
+    private var miStatus: String = "…"
 
     static func main() {
         let app = NSApplication.shared
@@ -52,9 +54,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // LR-11/LR-13: ЕДИНСТВЕННОЕ меню приложения. Без mainMenu key
+        // equivalents (⌘A/⌘C/⌘V/⌘Q/⌘,) не существовали вовсе; второй комплект
+        // пунктов в трее конфликтовал с ним за first responder (Tab).
+        NSApp.mainMenu = AppMenu.main(extras: [
+            AppMenu.Extra(title: "…", action: Selector(("updateAppMenuStatus:")),
+                          target: self),
+            .separator,
+            AppMenu.Extra(title: "Показать", action: Selector(("showWindow")), keyEquivalent: "s"),
+            AppMenu.Extra(title: "Подключиться", action: Selector(("connectToggled"))),
+            AppMenu.Extra(title: "Диагностика…", action: Selector(("showDiagnosticsWindow:"))),
+        ], host: self)
+
         mainVC.onStatusUpdate = { [weak self] text, connected in
-            self?.miStatus?.title = text
-            self?.miConnect?.title = connected ? "Отключиться" : "Подключиться"
+            self?.miStatus = text
+            self?.connectTitle = connected ? "Отключиться" : "Подключиться"
             self?.refreshIndicator()
         }
 
@@ -90,39 +104,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let button = statusItem.button {
             button.image = trayImage("tray-off")   // до первого статуса — «выкл»
         }
-
-        let menu = NSMenu()
-        menu.delegate = self
-        miStatus = NSMenuItem(title: "…", action: nil, keyEquivalent: "")
-        miStatus.isEnabled = false
-        menu.addItem(miStatus)
-        menu.addItem(.separator())
-        let show = NSMenuItem(title: "Показать", action: #selector(showWindow), keyEquivalent: "s")
-        show.target = self
-        menu.addItem(show)
-        miConnect = NSMenuItem(title: "Подключиться", action: #selector(connectToggled), keyEquivalent: "")
-        miConnect.target = self
-        menu.addItem(miConnect)
-        let settings = NSMenuItem(title: "Настройки…", action: #selector(showSettings), keyEquivalent: ",")
-        settings.target = self
-        menu.addItem(settings)
-        let diag = NSMenuItem(title: "Диагностика…", action: #selector(showDiagnostics), keyEquivalent: "")
-        diag.target = self
-        menu.addItem(diag)
-        menu.addItem(.separator())
-        let quit = NSMenuItem(title: "Выход", action: #selector(quit), keyEquivalent: "q")
-        quit.target = self
-        menu.addItem(quit)
-
-        statusItem.menu = menu
+        // LR-13: у кнопки НЕТ statusItem.menu — клик открывает главное меню
+        // приложения (единый комплект пунктов). Меню на кнопке-статусе
+        // конфликтовало бы с mainMenu за key equivalents и first responder.
+        statusItem.button?.action = #selector(openMainMenuFromTray)
+        statusItem.button?.target = self
     }
 
-    /// статус актуален на момент открытия меню
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        mainVC.refreshStatus()
+    /// клик по трею: показать главное меню под кнопкой — тот же NSMenu, что
+    /// в строке меню (один источник правды, динамические пункты обновит
+    /// menuNeedsUpdate → appMenuWillOpen)
+    @objc private func openMainMenuFromTray() {
+        guard let menu = NSApp.mainMenu, let button = statusItem.button else { return }
+        // меню «Управление» — третий пункт верхнего уровня
+        let ctrl = menu.items.compactMap(\.submenu).last
+        guard let ctrl, let event = NSApp.currentEvent else {
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        menu.update()
+        ctrl.popUp(positioning: nil,
+                   at: NSPoint(x: 0, y: button.bounds.height + 4), in: button)
+        _ = event
     }
 
-    @objc private func showWindow() {
+    @objc func showWindow() {
         // accessory-режим не пускает окно в Cmd-Tab и не даёт иконку в Dock —
         // вернуть .regular ДО показа, чтобы окноилось как обычное приложение
         NSApp.setActivationPolicy(.regular)
@@ -130,7 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    @objc private func connectToggled() {
+    @objc func connectToggled() {
         if mainVC.trayConnected {
             mainVC.trayDisconnect()
         } else {
@@ -138,17 +144,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
 
-    @objc private func quit() {
-        // защищённость остаётся в демоне — выход из GUI её не снимает
-        NSApp.terminate(nil)
-    }
+    /// статус-строка меню: action существует, чтобы пункт был активен и
+    /// не сереет как «мёртвый» (контракт имени задан строкой в AppMenu.Extra)
+    @objc func updateAppMenuStatus(_ sender: Any?) {}
 
-    @objc private func showDiagnostics() {
+    @objc func showDiagnosticsWindow(_ sender: Any?) {
         DiagnosticsWindow.shared.show()
     }
 
+    /// пункт «Настройки…» главного меню (LR-11): nil-target идёт по responder
+    /// chain до делегата
+    @objc func showSettingsWindow(_ sender: Any?) { showSettings() }
+
     @objc private func showSettings() {
         SettingsWindow.shared.show()
+    }
+
+    /// меню «Управление» открывается: заголовки живых пунктов актуальны
+    /// (колбэк из AppMenu по NSMenuDelegate.menuNeedsUpdate)
+    func appMenuWillOpen(_ dynamic: AppMenu.Dynamic) {
+        dynamic.statusItem.title = miStatus
+        dynamic.connectItem.title = connectTitle
     }
 
     /// Иконка рисует РЕЖИМ двух дорог (верх — приложения, низ — остальной

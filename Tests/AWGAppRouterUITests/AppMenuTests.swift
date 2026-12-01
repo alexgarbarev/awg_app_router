@@ -52,6 +52,65 @@ final class AppMenuTests: XCTestCase {
                 "пункты Edit обязаны быть nil-target (responder chain), got \(String(describing: it.target))")
         }
     }
+
+    // MARK:Extras = бывший трей (LR-13: ЕДИНСТВЕННОЕ меню, второго комплекта пунктов нет)
+
+    private func controlMenu(_ main: NSMenu) -> NSMenu? {
+        main.items.compactMap(\.submenu).last
+    }
+
+    func testExtrasBecomeControlMenuItems() {
+        let status = AppMenu.Extra(title: "…", action: Selector(("updateAppMenuStatus:")))
+        let connect = AppMenu.Extra(title: "Подключиться", action: Selector(("connectToggled")))
+        let main = AppMenu.main(extras: [status, .separator, connect])
+        let ctrl = try? XCTUnwrap(controlMenu(main))
+        XCTAssertNotNil(ctrl, "extras обязаны собраться в подменю «Управление»")
+        XCTAssertNotNil(ctrl?.items.first { $0.action == Selector(("connectToggled")) })
+        XCTAssertNotNil(ctrl?.items.first { $0.isSeparatorItem }, ".separator обязан стать разделителем")
+    }
+
+    /// динамические заголовки (статус, «Подключиться/Отключиться») обновляются
+    /// при открытии меню — колбэк валидации хоста обязан вызываться
+    func testDynamicTitlesRefreshOnOpen() {
+        final class Host: NSObject, AppMenu.Validating {
+            var fired = 0
+            func appMenuWillOpen(_ dynamic: AppMenu.Dynamic) {
+                fired += 1
+                dynamic.statusItem.title = "туннель активен"
+                dynamic.connectItem.title = "Отключиться"
+            }
+        }
+        let host = Host()
+        let status = AppMenu.Extra(title: "…", action: Selector(("updateAppMenuStatus:")))
+        let connect = AppMenu.Extra(title: "Подключиться", action: Selector(("connectToggled")))
+        let main = AppMenu.main(extras: [status, connect], host: host)
+        let ctrl = controlMenu(main)
+        // NSMenu.update() НЕ дёргает menuNeedsUpdate (только updateItem:…);
+        // menuNeedsUpdate шлёт трекинг при открытии — зовём делегат напрямую,
+        // живой путь открытия проверяет spike/ui-probe
+        (ctrl?.delegate as? NSMenuDelegate)?.menuNeedsUpdate?(ctrl!)
+        XCTAssertEqual(host.fired, 1, "открытие меню обязано позвать хоста")
+        let connectItem = ctrl?.items.first { $0.action == Selector(("connectToggled")) }
+        XCTAssertEqual(connectItem?.title, "Отключиться", "заголовок-переключатель обязан обновиться")
+    }
+
+    /// статус-строка и connect — пункты с action, т.е. не «заглушки на nil»;
+    /// showWindow/connectToggled/... живут в responder chain приложения
+    func testControlSelectorsMatchAppContract() {
+        let main = AppMenu.main(extras: [
+            AppMenu.Extra(title: "…", action: Selector(("updateAppMenuStatus:"))),
+            AppMenu.Extra(title: "Показать", action: Selector(("showWindow")), keyEquivalent: "s"),
+            AppMenu.Extra(title: "Подключиться", action: Selector(("connectToggled"))),
+            AppMenu.Extra(title: "Диагностика…", action: Selector(("showDiagnosticsWindow:"))),
+        ])
+        let ctrl = controlMenu(main)
+        for name in ["showWindow", "connectToggled", "showDiagnosticsWindow:",
+                     "updateAppMenuStatus:"] {
+            let sel = Selector((name))
+            XCTAssertNotNil(ctrl?.items.first { $0.action == sel },
+                "контракт селекторов менюшного слоя нарушен: \(name)")
+        }
+    }
 }
 
 private extension NSMenu {

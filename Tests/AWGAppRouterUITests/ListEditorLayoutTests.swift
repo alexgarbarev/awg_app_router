@@ -191,36 +191,27 @@ final class ListEditorLayoutTests: XCTestCase {
         }
     }
 
-    /// Живой путь LR-8: КЛИК мышью (NSEvent → window.sendEvent → hitTest →
-    /// mouseDown:) обязан захватить фокус. Реальный корень, который офф-скрин
-    /// геометрия не видит: NSTextView по умолчанию НЕ принимает первый клик в
-    /// неактивном окне (acceptsFirstMouse=false), а NSButton — принимает. В
-    /// LSUIElement-приложении с модальным диалогом это ровно симптом живого
-    /// ревью: «кнопки работают, а поля не кликабельны». Офф-скрин окно сюда
-    /// и не становится key — тот же gate, что ловил пользователя.
-    func testClickAtCenterFocusesTextView() throws {
-        let e = try buildEditor()
-        let d = try dialog(e)
-        let win = try XCTUnwrap(e.window)
-        win.makeKeyAndOrderFront(nil)
-        for (name, scroll) in [("Домены", d.dScroll), ("CIDR", d.cScroll)] {
-            let tv = try XCTUnwrap(scroll.documentView as? NSTextView,
-                                   "\(name): documentView не NSTextView")
-            let p = d.content.convert(NSPoint(x: scroll.bounds.midX, y: scroll.bounds.midY),
-                                      from: scroll)
-            for t: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
-                let ev = try XCTUnwrap(NSEvent.mouseEvent(with: t, location: p,
-                                                          modifierFlags: [], timestamp: 0,
-                                                          windowNumber: win.windowNumber,
-                                                          context: nil, eventNumber: 0,
-                                                          clickCount: 1, pressure: 1))
-                win.sendEvent(ev)
-            }
-            let fr = try XCTUnwrap(win.firstResponder as? NSTextView,
-                "\(name): клик не оставил фокус на NSTextView (firstResponder=\(String(describing: win.firstResponder.map { String(describing: type(of: $0)) })))")
-            XCTAssertTrue(fr === tv, "\(name): фокус ушёл на чужой NSTextView")
+    /// Живой путь LR-8 покрыт НЕ здесь, а spike/ui-probe (scripts/ui-probe.sh):
+    /// NSTextView.mouseDown внутри запускает трекинг мыши (nextEvent(matching:))
+    /// и в синхронном XCTest-инжекте без ранлупа зависает до таймаута AppKit —
+    /// «зелёный» sendEvent-тест тут физически не может быть честным.
+    /// Здесь — структурный контракт, который этот ранлуп обязан использовать:
+    /// все текстовые поля диалога принимают первый клик (acceptsFirstMouse=true)
+    /// и при клике в неключевое окно сами берут Key/Active (FirstMouseControls).
+    func testTextFieldsAcceptFirstMouse() throws {
+        let d = try dialog(buildEditor())
+        let dom = try XCTUnwrap(d.dScroll.documentView)
+        let cidr = try XCTUnwrap(d.cScroll.documentView)
+        for (name, v) in [("Домены", dom), ("CIDR", cidr)] {
+            XCTAssertTrue(v.acceptsFirstMouse(for: nil),
+                "\(name): NSTextView по умолчанию игнорирует первый клик в неактивном окне — диалог обязан использовать FirstMouseTextView")
+            XCTAssertTrue(v is FirstMouseTextView,
+                "\(name): ожидается FirstMouseTextView, got \(type(of: v))")
         }
-        win.orderOut(nil)
+        let name = try XCTUnwrap(d.content.descendantMarked("le-name") as? NSTextField)
+        XCTAssertTrue(name.acceptsFirstMouse(for: nil),
+            "поле имени обязано принимать первый клик (FirstMouseTextField)")
+        XCTAssertTrue(name is FirstMouseTextField, "ожидается FirstMouseTextField, got \(type(of: name))")
     }
 
     /// LR-9 (тот же скрин): у СОВЕРШЕННО пустого редактора сводка не должна
@@ -232,6 +223,32 @@ final class ListEditorLayoutTests: XCTestCase {
             "пустой редактор обязан показывать только «пуст», без предупреждений")
         XCTAssertFalse(d.summary.stringValue.contains("⚠"),
             "пустой редактор не должен объявлять дропнутые строки: \(d.summary.stringValue)")
+    }
+
+    /// LR-12 (живой ревью 1.1.4: «Tab не переходит между полями»). Tab из
+    /// многострочного NSTextView по умолчанию ВСТАВЛЯЕТ табуляцию, а не ведёт
+    /// фокус; и key view loop в программном UI без nextKeyView пуст. Диалог
+    /// обязан: Tab/D-Tab ходят по цепочке имя→домены→ip. Путь insertTab —
+    /// ровно то, что вызывает field editor по Tab; sendEvent здесь не нужен
+    /// (он врал — см. урок LR-13), живой ранлуп подтверждает spike/ui-probe.
+    func testTabMovesFocusThroughChain() throws {
+        let e = try buildEditor()
+        let d = try dialog(e)
+        let win = try XCTUnwrap(e.window)
+        win.makeKeyAndOrderFront(nil)
+        defer { win.orderOut(nil) }
+        let dom = try XCTUnwrap(d.dScroll.documentView as? NSTextView)
+        let cidr = try XCTUnwrap(d.cScroll.documentView as? NSTextView)
+
+        win.makeFirstResponder(dom)
+        dom.insertTab(nil)
+        let afterTab = try XCTUnwrap(win.firstResponder as? NSTextView)
+        XCTAssertTrue(afterTab === cidr,
+            "Tab из «Домены» обязан перевести фокус на «IP», остался \(type(of: afterTab))")
+        afterTab.insertBacktab(nil)
+        let afterShift = try XCTUnwrap(win.firstResponder as? NSTextView)
+        XCTAssertTrue(afterShift === dom,
+            "Shift-Tab из «IP» обязан вернуть фокус на «Домены»")
     }
 
     /// isDescendant(of:) есть в UIKit, в AppKit — руками по superview

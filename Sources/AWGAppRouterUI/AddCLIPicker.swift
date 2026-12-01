@@ -8,8 +8,8 @@ final class AddCLIPicker: NSObject, NSWindowDelegate, NSSearchFieldDelegate,
                          NSTableViewDataSource, NSTableViewDelegate {
     struct Entry: Equatable { let name: String; let path: String }
 
-    private let searchField = NSSearchField()
-    private let table = NSTableView()
+    private let searchField = FirstMouseSearchField()
+    private let table = FirstMouseTableView()
     private let scroll = NSScrollView()
     private let pathLabel = NSTextField(labelWithString: "начни вводить — например curl")
     private let okButton = NSButton(title: "ОК", target: nil, action: nil)
@@ -129,6 +129,11 @@ final class AddCLIPicker: NSObject, NSWindowDelegate, NSSearchFieldDelegate,
             spinner.centerYAnchor.constraint(equalTo: buttons.centerYAnchor),
         ])
         window.contentView = content
+        // LR-12: key view loop — Tab: поиск ↔ список (в программном UI пуст,
+        // пока не собран)
+        searchField.nextKeyView = table
+        table.nextKeyView = searchField
+        window.initialFirstResponder = searchField
         window.center()
         window.initialFirstResponder = searchField
         window.makeKeyAndOrderFront(nil)
