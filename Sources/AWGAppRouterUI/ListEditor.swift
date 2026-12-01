@@ -254,7 +254,11 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         s.drawsBackground = true
         s.translatesAutoresizingMaskIntoConstraints = false
         tv.isRichText = false
-        tv.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        // LR-17 (живой отзыв на 1.1.9): 11pt мелковат для списков адресов,
+        // текст прилип к верхней рамке — 14pt и симметричный вертикальный
+        // inset 4pt (по горизонтали работает lineFragmentPadding)
+        tv.font = .monospacedSystemFont(ofSize: 14, weight: .regular)
+        tv.textContainerInset = NSSize(width: 0, height: 4)
         tv.isAutomaticQuoteSubstitutionEnabled = false
         tv.delegate = self
         tv.minSize = NSSize(width: 0, height: 0)
