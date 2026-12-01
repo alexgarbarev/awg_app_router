@@ -6,21 +6,20 @@ import AWGAppRouterKit
 /// LR-4 (живой ревью 01.12): диалог «Новый список» нежизнеспособен — «Отмена»
 /// не принимает клики, «Сохранить» лежит под наслоившимися слоями, заголовки
 /// полезли друг на друга, контента не хватает по высоте. Класс причины —
-/// programmatic-view с включённым translatesAutoresizingMaskIntoConstraints
-/// (routeRow): AppKit добавляет ему автоконстрейнты от frame, конфликт
-/// resolution сбрасывает звенья вертикальной цепочки. Инварианты геометрии
-/// (тот же подход, что WindowGeometryTests — офф-скрин, без WindowServer).
+/// programmatic-view с включённым translatesAutoresizingMaskIntoConstraints:
+/// AppKit добавляет автоконстрейнты от frame, конфликт resolution сбрасывает
+/// звенья вертикальной цепочки. Инварианты геометрии (тот же подход, что
+/// WindowGeometryTests — офф-скрин, без WindowServer).
+/// Идентичность вью — по identifier (ревью Геннадия №3: порядок subviews как
+/// источник истины даёт false green и trap при перестановке).
 final class ListEditorLayoutTests: XCTestCase {
     override class func setUp() { TestSandbox.isolate() }
 
-    /// isDescendant(of:) есть в UIKit, в AppKit — руками по superview
-    private func isSelfOrDescendant(_ v: NSView?, of ancestor: NSView) -> Bool {
-        var cur = v
-        while let c = cur { if c === ancestor { return true }; cur = c.superview }
-        return false
-    }
+    /// tolerance метрик шрифтов — на другой macOS строки гуляют на ~1pt
+    /// (тот же допуск, что в WindowGeometryTests)
+    private let eps: CGFloat = 1.0
 
-    private func buildEditor(initial: AddressRule? = nil) -> ListEditor {
+    private func buildEditor(initial: AddressRule? = nil) throws -> ListEditor {
         _ = NSApplication.shared   // NSView/NSWindow требуют существующего NSApp
         let servers = [ServerSpec(id: "srv-1", name: "офис", confText: "x", enabled: true),
                        ServerSpec(id: "srv-2", name: "дом", confText: "y", enabled: false)]
@@ -30,9 +29,6 @@ final class ListEditorLayoutTests: XCTestCase {
         return e
     }
 
-    /// Вью диалога без идентификаторов — берём по типу и порядку addSubview
-    /// (build раскладывает их детерминированно: имя, заголовок доменов,
-    /// скролл доменов, заголовок CIDR, скролл CIDR, routeRow, кнопки).
     private struct Dialog {
         let content: NSView
         let name: NSTextField
@@ -41,65 +37,70 @@ final class ListEditorLayoutTests: XCTestCase {
         let cTitle: NSTextField
         let cScroll: NSScrollView
         let routeRow: NSStackView
+        let summary: NSTextField
         let buttons: NSStackView
         let cancel: NSButton
         let ok: NSButton
         var topDownRows: [NSView] { [name, dTitle, dScroll, cTitle, cScroll, routeRow, buttons] }
+        /// сводка живёт ВНУТРИ ряда кнопок — сравнивать слои можно только в
+        /// координатах content (реквью: не путать системы координат)
+        var summaryInContent: NSRect { content.convert(summary.frame, from: summary.superview!) }
     }
 
-    private func dialog(_ e: ListEditor) -> Dialog {
-        let content = e.window.contentView!
-        let fields = content.subviews.compactMap { $0 as? NSTextField }
-        let scrolls = content.subviews.compactMap { $0 as? NSScrollView }
-        let stacks = content.subviews.compactMap { $0 as? NSStackView }
-        XCTAssertEqual(fields.count, 3, "поля имени + два заголовка — прямые дети content")
-        XCTAssertEqual(scrolls.count, 2, "два текстовых скролла — прямые дети content")
-        XCTAssertEqual(stacks.count, 2, "routeRow и кнопки — прямые дети content")
-        let btns = stacks[1].subviews.compactMap { $0 as? NSButton }
-        XCTAssertEqual(btns.count, 2, "в ряду кнопок ровно две кнопки")
-        return Dialog(content: content,
-                      name: fields[0], dTitle: fields[1],
-                      dScroll: scrolls[0], cTitle: fields[2], cScroll: scrolls[1],
-                      routeRow: stacks[0], buttons: stacks[1],
-                      cancel: btns.first { $0.title == "Отмена" }!,
-                      ok: btns.first { $0.title == "Сохранить" }!)
+    private func dialog(_ e: ListEditor) throws -> Dialog {
+        let content = try XCTUnwrap(e.window.contentView)
+        func view(_ id: String, _ t: String) throws -> NSView {
+            try XCTUnwrap(content.descendantMarked(id), "диалог не размечен identifier «\(id)» (\(t))")
+        }
+        return Dialog(
+            content: content,
+            name: try XCTUnwrap(view("le-name", "поле имени") as? NSTextField),
+            dTitle: try XCTUnwrap(view("le-dtitle", "заголовок доменов") as? NSTextField),
+            dScroll: try XCTUnwrap(view("le-dscroll", "скролл доменов") as? NSScrollView),
+            cTitle: try XCTUnwrap(view("le-ctitle", "заголовок CIDR") as? NSTextField),
+            cScroll: try XCTUnwrap(view("le-cscroll", "скролл CIDR") as? NSScrollView),
+            routeRow: try XCTUnwrap(view("le-route", "ряд «Куда»") as? NSStackView),
+            summary: try XCTUnwrap(view("le-summary", "честная сводка") as? NSTextField),
+            buttons: try XCTUnwrap(view("le-buttons", "ряд кнопок") as? NSStackView),
+            cancel: try XCTUnwrap(view("le-cancel", "Отмена") as? NSButton),
+            ok: try XCTUnwrap(view("le-ok", "Сохранить") as? NSButton))
     }
 
     /// Сердце LR-4: любой прямой ребёнок content участвует в Auto Layout —
     /// mask должен быть выключен. Один пропущенный флаг роняет всю цепочку.
-    func testAllLayoutParticipantsOptOutOfAutoresizingMask() {
-        let e = buildEditor()
-        for v in e.window.contentView!.subviews {
+    func testAllLayoutParticipantsOptOutOfAutoresizingMask() throws {
+        let d = try dialog(buildEditor())
+        for v in d.content.subviews {
             XCTAssertFalse(v.translatesAutoresizingMaskIntoConstraints,
                 "\(type(of: v)) легитимен в Auto Layout с включённой autoresizing-маской — "
                 + "это конфликт, который снёс диалог (LR-4)")
         }
     }
 
-    /// Строки идут сверху вниз без наслоений, ничего не вылезает за content
-    /// (окно фиксированной высоты: при нехватке AppKit рвёт нижний пин и
-    /// кнопки уходят за нижний край — «не кликабельная Отмена» из скрина).
-    func testVerticalChainNoOverlapAndNothingClipped() {
-        let d = dialog(buildEditor())
+    /// Строки идут сверху вниз без наслоений, ничего не вылезает за content.
+    func testVerticalChainNoOverlapAndNothingClipped() throws {
+        let d = try dialog(buildEditor())
         let h = d.content.bounds.height
         for row in d.topDownRows {
             XCTAssertGreaterThan(row.frame.width, 0, "\(type(of: row)) схлопнут по ширине")
             XCTAssertGreaterThan(row.frame.height, 0, "\(type(of: row)) схлопнут по высоте")
-            XCTAssertGreaterThanOrEqual(row.frame.minY, 0, "\(type(of: row)) вылез за нижний край")
-            XCTAssertLessThanOrEqual(row.frame.maxY, h + 0.5, "\(type(of: row)) вылез за верхний край")
+            XCTAssertGreaterThanOrEqual(row.frame.minY, -eps, "\(type(of: row)) вылез за нижний край")
+            XCTAssertLessThanOrEqual(row.frame.maxY, h + eps, "\(type(of: row)) вылез за верхний край")
         }
         // content не flipped: y растёт вверх, «выше» = больший minY
         for i in 0..<(d.topDownRows.count - 1) {
             let above = d.topDownRows[i], below = d.topDownRows[i + 1]
-            XCTAssertGreaterThanOrEqual(above.frame.minY, below.frame.maxY - 0.5,
+            XCTAssertGreaterThanOrEqual(above.frame.minY, below.frame.maxY - eps,
                 "строки \(i) и \(i + 1) наслоились по вертикали")
         }
+        // нижний.margin жив: ряд кнопок не впритык к краю («не кликабельная
+        // Отмена» из LR-4 начиналась с потерянного нижнего пина)
+        XCTAssertGreaterThanOrEqual(d.buttons.frame.minY, 16 - eps)
     }
 
-    /// Клики доходят до кнопок: ни одна вьюха не лежит поверх них (LR-4 —
-    /// «Отмена не нажимается», «Сохранить» под слоем).
-    func testDialogButtonsAcceptClicks() {
-        let d = dialog(buildEditor())
+    /// Клики доходят до кнопок: ни одна вьюха не лежит поверх них.
+    func testDialogButtonsAcceptClicks() throws {
+        let d = try dialog(buildEditor())
         for btn in [d.cancel, d.ok] as [NSButton] {
             let center = d.content.convert(
                 NSPoint(x: btn.bounds.midX, y: btn.bounds.midY), from: btn)
@@ -109,32 +110,65 @@ final class ListEditorLayoutTests: XCTestCase {
         }
     }
 
-    /// Честная сводка бывает длинной (дубли/битые строки) — обёртка не должна
-    /// выталкивать кнопки/контент за окно: высота обязана подстраховываться.
-    func testLongHonestNoteStillKeepsEverythingInside() {
-        let messy = AddressRule(name: "мусор", domains: ["dup.com", "dup.com", "dup.com",
-                                                         "", "  ", "ok.com"],
-                                cidrs: ["не-cidr", "300.1.1.0/24", "203.0.113.0/24"])
-        let e = buildEditor(initial: messy)
-        let d = dialog(e)
-        XCTAssertTrue(d.buttons.subviews.contains { $0 is NSTextField },
-                      "честная сводка должна жить в ряду кнопок")
-        let h = d.content.bounds.height
-        XCTAssertGreaterThanOrEqual(d.buttons.frame.minY, 0,
-            "длинная сводка вытолкнула кнопки за нижний край окна")
-        XCTAssertLessThanOrEqual(d.buttons.frame.maxY, h)
-        XCTAssertGreaterThanOrEqual(d.name.frame.maxY, 0)
+    /// Механизм «высота следует за сводкой» — напрямую (шов internal, как
+    /// build). Ревет на текущем коде: без preferredMaxLayoutWidth сводка в
+    /// измерении всегда 1 строка, delta=0 — слежение было no-op (ревью
+    /// Геннадия №1: fittingSize в вакууме ширины не видит wrap'а). И обратно:
+    /// окно обязано не только расти, но и сжиматься (иначе дрейф под Dock).
+    func testSizeToFitTracksSummaryLabelHeight() throws {
+        let e = try buildEditor()
+        let d = try dialog(e)
+        let h0 = d.content.bounds.height
+        d.summary.stringValue = String(repeating: "длинная честная сводка ", count: 12)
+        e.sizeWindowToFittingContent()
+        d.content.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(d.summary.frame.height, 20,
+            "сводка на всю ширину из ~250 символов обязана стать многострочной")
+        XCTAssertGreaterThan(d.content.bounds.height, h0 + 8,
+            "окно не последовало за выросшей сводкой (no-op слежение)")
+        XCTAssertGreaterThanOrEqual(d.buttons.frame.minY, 16 - eps,
+            "рост сводки съел нижний margin — путь к кнопкам за краем (LR-4)")
+        XCTAssertLessThanOrEqual(d.summaryInContent.maxY, d.routeRow.frame.minY + eps,
+            "разросшаяся сводка наслоилась на ряд «Куда»")
+        d.summary.stringValue = ""
+        e.sizeWindowToFittingContent()
+        d.content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(d.content.bounds.height, h0, accuracy: eps,
+            "окно не сжалось после уборки сводки")
+    }
+
+    /// Живая паста мусора: цепочка обязана остаться непротиворечивой при
+    /// ЛЮБОЙ длине сводки — нижний margin живёт, слои не наслоились.
+    func testPasteHonestNoteKeepsChainIntact() throws {
+        let messy = AddressRule(name: "мусор", domains: (1...80).map { _ in "dup.com" },
+                                cidrs: (1...80).map { "битый\($0)" })
+        let d = try dialog(buildEditor(initial: messy))
+        XCTAssertFalse(d.summary.stringValue.isEmpty, "на мусоре сводка обязана быть")
+        XCTAssertGreaterThanOrEqual(d.buttons.frame.minY, 16 - eps)
+        XCTAssertLessThanOrEqual(d.summaryInContent.maxY, d.routeRow.frame.minY + eps,
+            "сводка наслоилась на ряд «Куда»")
+        XCTAssertGreaterThanOrEqual(d.summaryInContent.minY, d.buttons.frame.minY - eps,
+            "сводка провалилась ниже ряда кнопок")
+        XCTAssertGreaterThanOrEqual(d.buttons.frame.minY, 0, "кнопки за нижним краем окна")
+        XCTAssertLessThanOrEqual(d.name.frame.maxY, d.content.bounds.height + eps)
     }
 
     /// Честность кнопки закреплена явно: пустой список матчил бы весь трафик —
     /// «Сохранить» disabled; первая живая строка включает.
-    func testSaveEnabledOnlyWhenNonEmpty() {
-        let e = buildEditor()
-        let d = dialog(e)
+    func testSaveEnabledOnlyWhenNonEmpty() throws {
+        let e = try buildEditor()
+        let d = try dialog(e)
         XCTAssertFalse(d.ok.isEnabled, "пустой список нельзя сохранить")
         XCTAssertTrue(d.cancel.isEnabled)
         (d.dScroll.documentView as? NSTextView)?.string = "example.com"
         e.textDidChange(Notification(name: .init("test")))
         XCTAssertTrue(d.ok.isEnabled)
+    }
+
+    /// isDescendant(of:) есть в UIKit, в AppKit — руками по superview
+    private func isSelfOrDescendant(_ v: NSView?, of ancestor: NSView) -> Bool {
+        var cur = v
+        while let c = cur { if c === ancestor { return true }; cur = c.superview }
+        return false
     }
 }

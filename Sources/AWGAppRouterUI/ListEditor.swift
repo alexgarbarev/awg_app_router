@@ -45,11 +45,16 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         nameField.target = self
         nameField.action = #selector(changed)
         nameField.translatesAutoresizingMaskIntoConstraints = false
+        // identifiers — шов для ListEditorLayoutTests: геометрию проверяют
+        // по разметке, а не по порядку subviews (ревью Геннадия №3)
+        nameField.identifier = NSUserInterfaceItemIdentifier("le-name")
 
         let dScroll = textScroll(domainsView,
                                  placeholder: "домены, по одному на строку:\n*.openai.com\nexample.com")
         let cScroll = textScroll(cidrsView,
                                  placeholder: "CIDR, по одному на строку:\n203.0.113.0/24\n2001:db8::/64")
+        dScroll.identifier = NSUserInterfaceItemIdentifier("le-dscroll")
+        cScroll.identifier = NSUserInterfaceItemIdentifier("le-cscroll")
 
         for it in items {
             routePopup.addItem(withTitle: it.title)
@@ -62,24 +67,30 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
         summaryLabel.font = .systemFont(ofSize: 11)
         summaryLabel.textColor = .secondaryLabelColor
+        summaryLabel.identifier = NSUserInterfaceItemIdentifier("le-summary")
 
         okButton.bezelStyle = .rounded
         okButton.keyEquivalent = "\r"
         okButton.target = self
         okButton.action = #selector(okPressed)
+        okButton.identifier = NSUserInterfaceItemIdentifier("le-ok")
         cancelButton.bezelStyle = .rounded
         cancelButton.keyEquivalent = "\u{1b}"
         cancelButton.target = self
         cancelButton.action = #selector(cancelPressed)
+        cancelButton.identifier = NSUserInterfaceItemIdentifier("le-cancel")
         let buttons = NSStackView(views: [summaryLabel, NSView(), cancelButton, okButton])
         buttons.orientation = .horizontal
         buttons.alignment = .centerY
         buttons.spacing = 8
         buttons.translatesAutoresizingMaskIntoConstraints = false
+        buttons.identifier = NSUserInterfaceItemIdentifier("le-buttons")
         summaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let dTitle = NSTextField(labelWithString: "Домены (и поддомены)")
         let cTitle = NSTextField(labelWithString: "IP / CIDR")
+        dTitle.identifier = NSUserInterfaceItemIdentifier("le-dtitle")
+        cTitle.identifier = NSUserInterfaceItemIdentifier("le-ctitle")
         for l in [dTitle, cTitle] {
             l.font = .systemFont(ofSize: 11, weight: .semibold)
             // LR-4, второй корень: прямые дети content без этого флага живут
@@ -96,6 +107,7 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         // скроллы схлопнулись, ряд кнопок уехал за нижний край, пустые вьюхи
         // перехватывали клики
         routeRow.translatesAutoresizingMaskIntoConstraints = false
+        routeRow.identifier = NSUserInterfaceItemIdentifier("le-route")
 
         let content = NSView()
         for v in [nameField, dTitle, dScroll, cTitle, cScroll, routeRow, buttons] {
@@ -150,7 +162,9 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
     /// Ресайз окну не отдаём: высоты скроллов — required-константы,
     /// пользовательский сдвиг грани вернул бы тот же конфликт (отдельная
     /// идея — приоритизировать их перед включением .resizable).
-    private func sizeWindowToFittingContent() {
+    /// internal-шов: ListEditorLayoutTests гоняет механизм напрямую (ревью
+    /// Геннадия №4 — приращивающий путь раньше не тестировался)
+    func sizeWindowToFittingContent() {
         guard let content = window.contentView else { return }
         content.layoutSubtreeIfNeeded()
         let fit = content.fittingSize.height
