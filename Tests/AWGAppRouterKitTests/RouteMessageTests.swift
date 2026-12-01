@@ -23,7 +23,7 @@ final class RouteMessageTests: XCTestCase {
     private let RTM_IFINFO: UInt8 = 0xE
     private let RTM_DELMADDR: UInt8 = 0x10
     private let RTA_DST: UInt32 = 0x1
-    private let RTA_GATEWAY: UInt32 = 0x4
+    private let RTA_GATEWAY: UInt32 = 0x2   // SDK net/route.h (N-2 контрольного ревью: был 0x4 — дубль NETMASK)
     private let RTA_NETMASK: UInt32 = 0x4
     private let RTA_IFP: UInt32 = 0x10
     private let RTA_IFA: UInt32 = 0x20
@@ -117,8 +117,9 @@ final class RouteMessageTests: XCTestCase {
     func testIPv4AddrIsReadFromSinAddrNotSinZero() {
         // G-1 (ревью LR-27): адрес на offset 4 (SDK offsetof), Байты 8..15 —
         // sin_zero: если парсер читает их, живой NEWADDR даёт 0.0.0.0 и
-        // монитор мёртв. Отличимый порт+обнулённый sin_zero ловят сдвиг.
-        var sock = in4("10.99.99.2")
+        // монитор мёртв. Обнулённый sin_zero — детектор сдвига +4; ненулевой
+        // порт — второй детектор (сдвиг −4 прочитал бы 16.2.18.52).
+        var sock = in4("10.99.99.2", port: 0x1234)
         sock[8...15] = Data(repeating: 0, count: 8)
         let m = addrMessage(type: RTM_NEWADDR, index: 27, addrs: RTA_IFA,
                             fields: [(RTA_IFA, sock)])
@@ -176,8 +177,8 @@ final class RouteMessageTests: XCTestCase {
         // пассивным слушателем PF_ROUTE на этой машине 01.12 (HEX из дампа).
         // Парсер обязан вернуть [] и не зависнуть на рамке. Честно о байтах:
         // ver@2=5, type@3=7 (RTM_MISS), rtm_addrs@12=RTA_DST — в хвосте
-        // обрезанный дампом sockaddr_rtsock_in6 (0x1c 0x1e на 116) со
-        // СВОИМ адресом 2001:4860:4860::8888 на +8: живой байтовый узор
+        // обрезанный дампом sockaddr (0x1c 0x1e на 92) со СВОИМ адресом
+        // 2001:4860:4860::8888 на 100 (=92+8): живой байтовый узор
         // подтверждает порядок заголовка и v6-адреса, хотя тип сбрасывается.
         let hex = "7800050700000000400000000100000000000000000000000000000000000000"
             + "0000000000000000000000000000000000000000000000000000000000000000"

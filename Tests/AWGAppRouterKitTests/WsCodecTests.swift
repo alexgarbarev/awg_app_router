@@ -143,4 +143,21 @@ final class WsCodecTests: XCTestCase {
         XCTAssertEqual(c.feed(f).count, 1)
         XCTAssertFalse(c.malformed)
     }
+
+    func testFragmentSumCappedLikeSingleFrame() {
+        // N-1 (контрольный ревью LR-27): потолок одиночного кадра обходился
+        // волной continuation-рамок (каждая ≤ потолка, сумма не ограничена) —
+        // frag рос бы бесконечно. Сумма фрагментов ограничена тем же 1 МиБ.
+        var c = WsCodec()
+        var first = Data([0x01, 126, 0x10, 0x00])           // fin=0 text 4096
+        first.append(Data(repeating: 0x61, count: 4096))
+        XCTAssertTrue(c.feed(first).isEmpty)
+        var wave = Data()
+        for _ in 0..<257 {                                  // 257×4096 > 1 МиБ
+            wave.append(Data([0x00, 126, 0x10, 0x00]))      // op=0 continuation
+            wave.append(Data(repeating: 0x62, count: 4096))
+        }
+        XCTAssertTrue(c.feed(wave).isEmpty)                 // сообщение не выдаётся
+        XCTAssertTrue(c.malformed, "сумма фрагментов ограничена, как кадр")
+    }
 }
