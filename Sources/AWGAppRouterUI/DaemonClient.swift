@@ -124,7 +124,15 @@ public final class DaemonClient {
     /// Демон установлен (бинарь на месте)? Проверяем диск ВСЕГДА — кэш «false»
     /// раньше запирал UI («пропали кнопки») после временного разрыва XPC.
     /// cachedInstalled означает лишь «демон живо отвечал недавно» (для probe).
+    /// В тест-процессе демона НЕТ (LR-23): Mach-имя видно вне песочницы HOME,
+    /// а daemonInstalled() на машине разработчика — true; без выключателя UI-тест,
+    /// дёргающий syncNow, пушает песочные фикстуры в боевой демон
+    private var testsForbidDaemon: Bool {
+        ProcessInfo.processInfo.environment["AWG_NO_DAEMON"] == "1"
+    }
+
     func daemonInstalled() -> Bool {
+        if testsForbidDaemon { cachedInstalled = false; return false }
         let ok = FileManager.default.isExecutableFile(atPath: "/usr/local/lib/awgapprouter/awgapprouterd")
         cachedInstalled = ok
         return ok

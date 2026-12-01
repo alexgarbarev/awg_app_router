@@ -15,6 +15,9 @@ enum TestSandbox {
         setenv("HOME", home, 1)
         Paths.appSupportOverride = URL(fileURLWithPath: home)
             .appendingPathComponent("Library/Application Support/AWGAppRouter", isDirectory: true)
+        // песочница HOME не спасает от XPC по Mach-имени — объявляем демон
+        // «не установленным» (LR-23: тесты не должны трогать боевой демон)
+        setenv("AWG_NO_DAEMON", "1", 1)
     }
 
     /// пустой store перед классом: классы XCTest идут в алфавитном порядке
