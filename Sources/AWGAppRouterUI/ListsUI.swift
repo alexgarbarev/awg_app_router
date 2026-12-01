@@ -56,7 +56,7 @@ enum ListsUI {
         var parts: [String] = []
         if dd > 0 { parts.append("\(dd) домен(ов)") }
         if dc > 0 { parts.append("\(dc) CIDR") }
-        return "⚠ не уедут в ядро (пустые/дубли/битые): " + parts.joined(separator: ", ")
+        return "⚠ не уедут в ядро (дубли/битые): " + parts.joined(separator: ", ")
     }
 
     enum RouteColor { case gray, orange, green, red }

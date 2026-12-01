@@ -63,8 +63,10 @@ final class ListsUITests: XCTestCase {
     func testDroppedListsTellWhichLinesDied() {
         let l = AddressRule(name: "L", domains: ["a.com", "*.a.com", "", "  "],
                             cidrs: ["8.8.8.8/32", "неcidr", "010.0.0.0/8"])
-        // дубль (после нормализации) и пустые — «не уедут»; битые CIDR — те же
-        XCTAssertEqual(ListsUI.droppedDomains(l), ["*.a.com", "", "  "])
+        // дубль (после нормализации) и битые CIDR — «не уедут»; пустые
+        // строки — разделители, не дропнутые записи (LR-9: пустое поле
+        // обязано молчать, а не врать «1 домен(ов)»)
+        XCTAssertEqual(ListsUI.droppedDomains(l), ["*.a.com"])
         XCTAssertEqual(ListsUI.droppedCIDRs(l), ["неcidr", "010.0.0.0/8"])
         let note = ListsUI.honestNote(l)
         XCTAssertTrue(note.contains("⚠"), note)

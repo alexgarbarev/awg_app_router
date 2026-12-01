@@ -3,17 +3,19 @@ import AWGAppRouterKit
 
 /// Модальное окно «Список»: имя, домены (по строке на запись), CIDR, маршрут.
 /// Честная сводка внизу считает ПОСЛЕ нормализации и прямо говорит, какие
-/// строки не уедут в ядро (пустые/дубли/битые CIDR) — строки при этом НЕ
+/// строки не уедут в ядро (дубли/битые CIDR) — строки при этом НЕ
 /// удаляются молча, пользователь сам решает что поправить (класс F-3).
+/// Пустые строки — разделители, не «мусор»: пустое поле обязано молчать
+/// (LR-9, живой ревью 1.1.3).
 final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
     /// диалог не resizable: ширина константа, и именно поэтому
     /// preferredMaxLayoutWidth сводки можно задать один раз явно
     private static let dialogWidth: CGFloat = 470
     private static let margin: CGFloat = 16
 
-    private let nameField = NSTextField(string: "")
-    private let domainsView = NSTextView()
-    private let cidrsView = NSTextView()
+    private let nameField = FirstMouseTextField(string: "")
+    private let domainsView = FirstMouseTextView()
+    private let cidrsView = FirstMouseTextView()
     private let routePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let summaryLabel = NSTextField(wrappingLabelWithString: "")
     private let okButton = NSButton(title: "Сохранить", target: nil, action: nil)
@@ -274,4 +276,21 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         NSApp.stopModal(withCode: .cancel)
         return true
     }
+}
+
+// MARK: - первый клик (LR-8, живой ревью 1.1.3)
+
+/// NSTextView по умолчанию НЕ принимает первый клик в неактивном окне
+/// (acceptsFirstMouse=false), а NSButton — принимает. Для модального
+/// диалога в LSUIElement-приложении это ровно живой симптом: кнопки
+/// нажимаются, а текстовые поля «не кликабельны» — каждый клик уходит в
+/// активацию и до view не доходит. Поля обязаны принимать клик всегда.
+private final class FirstMouseTextView: NSTextView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+/// То же для поля имени: клик в неактивный диалог обязан открывать
+/// редактирование, иначе «поле не кликабельно» поднимется снова.
+private final class FirstMouseTextField: NSTextField {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }

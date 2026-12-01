@@ -65,21 +65,29 @@ public struct AddressRule: Codable, Equatable, Identifiable {
         }
     }
 
-    /// сырые строки, которые НЕ уедут в конфиг (пустые после нормализации или
-    /// дубликаты, схлопнутые в первый) — GUI показывает их честно (ревью ④
-    /// F-3: пользователь вставил текст и обязан видеть, что проигнорировано)
+    /// сырые строки, которые НЕ уедут в конфиг (дубликаты, схлопнутые в
+    /// первый, после нормализации) — GUI показывает их честно (ревью ④
+    /// F-3: пользователь вставил текст и обязан видеть, что проигнорировано).
+    /// Пустые строки — НЕ «мусор», а разделители (паста, Enter в конце
+    /// поля): полностью пустое поле не должно объявлять дропнутые строки
+    /// (LR-9, живой ревью 1.1.3 — сводка врала «1 домен(ов)» на пустяке)
     public var droppedDomains: [String] {
         var seen = Set<String>()
         return domains.filter { d in
-            guard let t = Self.normDomain(d), !seen.contains(t) else { return true }
+            guard let t = Self.normDomain(d) else { return false }  // пустая — разделитель
+            if seen.contains(t) { return true }
             seen.insert(t)
             return false
         }
     }
 
-    /// CIDR-строки, не прошедшие validCIDR (битые — ядро упало бы на них)
+    /// CIDR-строки, не прошедшие validCIDR (битые — ядро упало бы на них);
+    /// пустые строки — разделители, не дропнутые записи (LR-9)
     public var droppedCIDRs: [String] {
-        cidrs.filter { !Self.validCIDR($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        cidrs.filter {
+            let t = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !t.isEmpty && !Self.validCIDR(t)
+        }
     }
 
     /// CIDR проходит только если адрес — v4/v6-литерал, а маска в диапазоне.
