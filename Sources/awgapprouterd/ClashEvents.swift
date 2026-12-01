@@ -103,6 +103,14 @@ final class ClashEventsClient {
         setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         fdLock.lock(); if stopped { fdLock.unlock(); return false }; fd = s; fdLock.unlock()
         stopSession = false
+        // observability debug-гейта (live 02.12: нулевой ws-дамп не отличался
+        // «нет соединения» от «соединение без пушей»): lifecycle-строки пишем
+        // с первой попытки, не дожидаясь кадров; секрет — только факт непустоты
+        if wsDump == nil, FileManager.default.fileExists(atPath: Paths.routeDebugGate) {
+            wsDump = DebugDump(path: Paths.routeDebugLog, budget: 16)
+        }
+        wsDump?.write("ws \(DebugDump.stamp()) connect \(ConfigBuilder.clashAPI) "
+                      + "secret=\(secret().isEmpty ? "EMPTY" : "ok")")
 
         // Рукопожатие: только Authorization (тот же заголовок, что в
         // clashRequest — живьём подтверждён: bogus секрет даёт 401, валидный
@@ -124,12 +132,21 @@ final class ClashEventsClient {
         var buf = [UInt8](repeating: 0, count: 16_384)
         while !head.contains(Data("\r\n\r\n".utf8)) {
             let n = recv(s, &buf, buf.count, 0)
-            if n <= 0 { return false }
+            if n <= 0 {
+                wsDump?.write("ws \(DebugDump.stamp()) handshake: нет ответа n=\(n) errno=\(errno)")
+                return false
+            }
             head.append(contentsOf: buf[..<n])
             if head.count > 65_536 { return false }    // заголовка нет — мусор
         }
-        guard String(data: head[..<min(head.count, 32)], encoding: .utf8)?.contains(" 101") == true
-        else { return false }
+        let headLine = String(data: head[..<min(head.count, 120)], encoding: .utf8)?
+            .replacingOccurrences(of: "\r\n", with: "|") ?? "<binary>"
+        guard headLine.contains(" 101") else {
+            // ответ сервера — секрета не содержит (он в НАШЕМ запросе)
+            wsDump?.write("ws \(DebugDump.stamp()) handshake: ОТВЕРГНУТ \(headLine)")
+            return false
+        }
+        wsDump?.write("ws \(DebugDump.stamp()) handshake: 101")
         var codec = WsCodec()
         let headTail = head.range(of: Data("\r\n\r\n".utf8)).map {
             head.subdata(in: $0.upperBound..<head.count)
@@ -141,9 +158,13 @@ final class ClashEventsClient {
             let n = recv(s, &buf, buf.count, 0)
             if n > 0 {
                 process(&codec, codec.feed(Data(bytes: buf, count: n)), s)
-                if codec.malformed { return true }   // G-5: недостоверный поток
+                if codec.malformed {
+                    wsDump?.write("ws \(DebugDump.stamp()) end: malformed")
+                    return true
+                }                                    // G-5: недостоверный поток
             } else if n == 0 {
-                return true                             // сервер закрыл
+                wsDump?.write("ws \(DebugDump.stamp()) end: сервер закрыл")
+                return true
             } else {
                 if errno == EINTR { continue }
                 if errno == EAGAIN || errno == EWOULDBLOCK {
@@ -151,13 +172,16 @@ final class ClashEventsClient {
                     if !sendAllData(s, WsCodec.clientFrame(opcode: 9,
                                                            payload: Data("p".utf8),
                                                            mask: WsCodec.randomMask())) {
+                        wsDump?.write("ws \(DebugDump.stamp()) end: пинг в мёртвый")
                         return true
                     }
                     continue
                 }
-                return true                             // ошибка сокета
+                wsDump?.write("ws \(DebugDump.stamp()) end: recv errno=\(errno)")
+                return true
             }
         }
+        wsDump?.write("ws \(DebugDump.stamp()) end: \(stopSession ? "close" : "stopped")")
         return true                                     // stop() в процессе
     }
 
@@ -186,9 +210,10 @@ final class ClashEventsClient {
             }
             if FileManager.default.fileExists(atPath: Paths.routeDebugGate) {
                 if wsDump == nil {
-                    wsDump = DebugDump(path: Paths.routeDebugLog, budget: 8)
+                    wsDump = DebugDump(path: Paths.routeDebugLog, budget: 16)
                 }
-                wsDump?.write("ws: " + String(f.text?.prefix(300) ?? "<bin \(f.payload.count)>"))
+                wsDump?.write("ws \(DebugDump.stamp()) frame: "
+                              + String(f.text?.prefix(300) ?? "<bin \(f.payload.count)>"))
             }
             if f.text != nil || f.opcode == 2 { onEvent() }   // прикладное сообщение
         }

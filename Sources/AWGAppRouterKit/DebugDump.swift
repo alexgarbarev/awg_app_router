@@ -17,6 +17,11 @@ public final class DebugDump {
         data.map { String(format: "%02x", $0) }.joined()
     }
 
+    /// epoch-мс в дампах: единая шкала с независимыми наблюдателями (pf-watch)
+    public static func stamp(_ date: Date = Date()) -> String {
+        String(format: "%.3f", date.timeIntervalSince1970)
+    }
+
     private let fd: Int32
     private let lock = NSLock()
     private var budget: Int

@@ -1173,9 +1173,10 @@ final class Supervisor {
         // по структурам (файл, не лог: NSLog-дампы Tahoe режет в <private>)
         if FileManager.default.fileExists(atPath: Paths.routeDebugGate) {
             if routeDump == nil {
-                routeDump = DebugDump(path: Paths.routeDebugLog, budget: 24)
+                routeDump = DebugDump(path: Paths.routeDebugLog, budget: 32)
             }
-            routeDump?.write("pfroute: " + DebugDump.hex(data))
+            routeDump?.write("pfroute \(DebugDump.stamp()) exp=\(expectedAddr ?? "none") "
+                             + DebugDump.hex(data))
         }
         let want = expectedAddr
         for ev in RouteMessage.parse(data) where ev.matchesTun(expectedAddr: want) {
