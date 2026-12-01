@@ -86,7 +86,7 @@ final class ClashEventsClient {
         guard parts.count == 2, let port = UInt16(parts[1]) else { return false }
         let s = socket(AF_INET, SOCK_STREAM, 0)
         guard s >= 0 else { return false }
-        fcntl(s, F_SETFD, FD_CLOEXEC)   // G-12: сокет не наследуется spawн'имым pfctl
+        _ = fcntl(s, F_SETFD, FD_CLOEXEC)   // G-12: сокет не наследуется spawn'имым pfctl
         // G-8 (ревью LR-27): номер fd сбрасываем ПОД ЛОКОМ ДО close — иначе
         // stop() словит окно close→сброс и сделает shutdown() в чужой fd
         defer { fdLock.lock(); fd = -1; fdLock.unlock(); close(s) }

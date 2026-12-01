@@ -46,12 +46,18 @@ final class Supervisor {
     /// (F-22: сравнение текстов ломалось на повторных идентичных отказах)
     private var lastError = "" { didSet { if lastError != oldValue { lastErrorBumps += 1 } } }
     private var lastErrorBumps = 0
-    private var pollThread: Thread?
     private var usedIPs: [String: String] = [:]
     private var dnsCheckTime = Date.distantPast
-    private var tunMismatch = 0
-    /// подряд тиков с живым ядром, но отвергнутым clash_api (watchdog секрета)
-    private var apiReject = 0
+    /// LR-27 шаг 5: bounce-watchdog'и были «N тиков цикла 1 Гц» — с адаптивным
+    /// интервалом счётчики тиков теряют смысл (3 тика ≠ 3 секунды). Стало два
+    /// one-shot будильника на eventQ с отменой поколением (gen bump = cancel;
+    /// fire сверяет gen). Поля — ТОЛЬКО с eventQ (tick и сами будильники),
+    /// lock не нужен; арминг однократен (armed), иначе каждый 5-с тик
+    /// отодвигал бы pending-будильник и тот не сработал бы никогда.
+    private var mismatchArmed = false
+    private var mismatchGen = 0
+    private var rejectArmed = false
+    private var rejectGen = 0
     private var lastTunUp = false        // ребра tun up/down для pf state flush
     private var connCounts: [String: (direct: Int, tun: Int)] = [:]  // tag → сокеты
     private var lastConnCheck = Date.distantPast
@@ -197,7 +203,9 @@ final class Supervisor {
             NSLog("awgapprouterd: boot — снятый orphan-блок pf убран")
         }
         publishNow()
-        startPolling()
+        // LR-27 шаг 5: вместо потока-буди́льника 1 Гц — one-shot цепочка
+        // (reschedule заводит первый будильник по таблице SupervisorSchedule)
+        eventQ.async { [weak self] in self?.reschedule() }
         startRouteMonitor()
         startClashEvents()
     }
@@ -982,25 +990,36 @@ final class Supervisor {
         if dirty { publishNow() }
     }
 
-    // MARK: - супервизорный цикл (1 с)
+    // MARK: - адаптивный heartbeat (LR-27 шаг 5: цикл 1 Гц умер)
 
-    private func startPolling() {
-        let t = Thread { [weak self] in
-            while true {
-                Thread.sleep(forTimeInterval: 1)
-                // U-4 (переосмыслен в LR-27): тело тика уехало на eventQ —
-                // GCD-очередь сливает autorelease-пул после каждого блока,
-                // как и applyQ (замер 30.11: без пула +113 МБ/300k итераций).
-                // Этот поток теперь только будильник: спит и не аллоцирует.
-                self?.tickNow()
-            }
+    /// поколение heartbeat: asyncAfter НЕ отменяется — сброс поколения
+    /// инвалидирует его на входе. Поля трогает только eventQ (reschedule —
+    /// из обёртки tickNow и тел watchdog'ей) — lock не нужен
+    private var tickGen = 0
+    /// watchdog подтвердил bounce — следующий тик контрольный через 1 с,
+    /// не по таблице (bouncePending в SupervisorSchedule)
+    private var tickUrgent = false
+
+    /// единственный источник будильников: one-shot по таблице
+    /// SupervisorSchedule (off→300 с, старт ждём→5 с, healthy→30 с).
+    /// События (PF_ROUTE, terminationHandler, WS-дебаунс, XPC) будят
+    /// машину состояний сами и через tickNow→reschedule переставляют
+    /// таймер под новое состояние; таймер страхует «дрейф» (box, поднятый
+    /// руками, забытый флаг). Поток-опрос 1 Гц (~86к spawn pfctl/сутки) убран.
+    private func reschedule() {
+        tickGen += 1
+        let gen = tickGen
+        lock.lock(); let m = mode; lock.unlock()
+        let dt = SupervisorSchedule.nextInterval(mode: m, tunUp: tunUp(),
+                                                 bouncePending: tickUrgent)
+        tickUrgent = false
+        eventQ.asyncAfter(deadline: .now() + dt) { [weak self] in
+            guard let self, gen == self.tickGen else { return }  // событие будило раньше
+            self.tickNow()
         }
-        t.name = "supervisor"
-        pollThread = t
-        t.start()
     }
 
-    /// LR-27: единая точка входа тика. Heartbeat-поток, PF_ROUTE-события и
+    /// LR-27: единая точка входа тика. Heartbeat, PF_ROUTE-события и
     /// terminationHandler ядра въезжают в машину состояний по одному рельсу
     //  (eventQ сериализует): тик не исполняется параллельно самому себе,
     //  повторные тики — дешёвые no-op (tunUp/fingerprint дедуплицируют).
@@ -1008,8 +1027,79 @@ final class Supervisor {
     //  пересматривается даже в off (G-18 ревью LR-27, см. tick).
     private func tickNow(force: Bool = false) {
         eventQ.async { [weak self] in
-            autoreleasepool { self?.tick(forced: force) }
+            guard let self else { return }
+            autoreleasepool { self.tick(forced: force) }
+            // шаг 5: каждое исполнение тика переставляет heartbeat под
+            // итоговое состояние (off → 300 с, ждём старт → 5 с, healthy → 30)
+            self.reschedule()
         }
+    }
+
+    // MARK: - bounce-watchdog'и (шаг 5: time-based one-shot вместо счётчиков тиков)
+
+    /// «box жив, tun не наш» ≥3 с → bounce (тот же темп, что прежние 3 тика
+    /// при 1 Гц; governor и экспоненциальный backoff — как были). Арминг
+    /// однократен: повторный 5-с тик не должен отодвигать pending-будильник.
+    private func armMismatch() {
+        guard !mismatchArmed else { return }
+        mismatchArmed = true
+        mismatchGen += 1
+        let gen = mismatchGen
+        eventQ.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self, gen == self.mismatchGen, self.mismatchArmed else { return }
+            self.mismatchArmed = false
+            // за 3 с всё могло измениться — решает состояние на ОГНЕ
+            guard self.mode != .off, self.runningBoxPid() != 0, !self.tunUp(),
+                  self.governor.bounceAllowed(at: Date()) else { return }
+            self.governor.bounceFired(at: Date())
+            NSLog("awgapprouterd: tun не совпадает с конфигом — перезапускаю ядро")
+            self.applyQ.async {
+                self.appliedStruct = ""   // structural-галочка не должна спасать
+                _ = self.applyIntentLocked("bounce tun mismatch")
+            }
+            self.tickUrgent = true
+            self.reschedule()             // контрольный тик через 1 с
+        }
+    }
+
+    private func disarmMismatch() {
+        mismatchArmed = false
+        mismatchGen += 1
+    }
+
+    /// «ядро живёт, tun стоит, секрет clash_api упорно отвергается» ≥10 с
+    /// → bounce (бывшие ~10 тиков цикла 1 Гц — та же абсолютная пауза).
+    /// governor/троттлинг — ВНУТРИ applyQ (NEW-A ревью раунда 4): ровно один
+    /// bounce на два вотчдога, не два (иначе двойное убийство ядра).
+    private func armReject() {
+        guard !rejectArmed else { return }
+        rejectArmed = true
+        rejectGen += 1
+        let gen = rejectGen
+        eventQ.asyncAfter(deadline: .now() + 10) { [weak self] in
+            guard let self, gen == self.rejectGen, self.rejectArmed else { return }
+            self.rejectArmed = false
+            guard self.mode != .off, self.runningBoxPid() != 0, self.tunUp() else { return }
+            // свежая проверка ДО решения: за 10 с heartbeat (30 с) мог не
+            // успеть — bounce обязан опираться на живой clashOK, не на stale
+            self.refreshClashCache(force: true)
+            guard !self.clashOK else { return }
+            self.applyQ.async {
+                guard self.mode != .off, self.runningBoxPid() != 0,
+                    self.governor.bounceAllowed(at: Date()) else { return }
+                self.governor.bounceFired(at: Date())
+                self.appliedStruct = ""
+                NSLog("awgapprouterd: ядро не признаёт секрет clash_api — перезапускаю ядро (bounce)")
+                _ = self.applyIntentLocked("bounce: ядро не признаёт секрет")
+            }
+            self.tickUrgent = true
+            self.reschedule()
+        }
+    }
+
+    private func disarmReject() {
+        rejectArmed = false
+        rejectGen += 1
     }
 
     // MARK: - LR-27: PF_ROUTE-монитор (переходы tun — событием, а не опросом)
@@ -1028,8 +1118,8 @@ final class Supervisor {
         // G-12 (ревью LR-27): демон пачками спавнит детей (pfctl, kill) —
         // root'овский PF_ROUTE-сокет им не нужен; диспетчеру чтения — nonblock
         // (требование dispatch-источников, формальность честнее)
-        fcntl(fd, F_SETFD, FD_CLOEXEC)
-        fcntl(fd, F_SETFL, O_NONBLOCK)
+        _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+        _ = fcntl(fd, F_SETFL, O_NONBLOCK)
         let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: eventQ)
         src.setEventHandler { [weak self] in self?.drainRouteSocket() }
         src.setCancelHandler { close(fd) }
@@ -1303,7 +1393,7 @@ final class Supervisor {
             return
         }
         if tunUp() {
-            tunMismatch = 0
+            disarmMismatch()   // tun наш — watchdog не нужен (бывш. tunMismatch = 0)
             if !lastTunUp {
                 // tun ТОЛЬКО что поднялся (включили защиту/реанимация): pf-состояния,
                 // прибитые к en0 пока tun не было, — прямая дыра в защите (даже в
@@ -1328,22 +1418,12 @@ final class Supervisor {
             lastTunUp = false
             clashNow = [:]; clashOK = false
             // ядро живо, но tun не соответствует конфигу (осиротевший box со старым
-            // конфигом пережил bootout) — bounce, иначе seal навсегда
-            if runningBoxPid() != 0 {
-                tunMismatch += 1
-                // раньше bounce был каждые 10 с при мёртвом tun — шторм: TUN/pf
-                // дёргались бесконечно. Теперь экспоненциальная пауза (10→300),
-                // счётчик mismatch'ей остаётся фильтром ложных срабатываний
-                if tunMismatch >= 3 && governor.bounceAllowed(at: Date()) {
-                    tunMismatch = 0
-                    governor.bounceFired(at: Date())
-                    NSLog("awgapprouterd: tun не совпадает с конфигом — перезапускаю ядро")
-                    applyQ.async {
-                        self.appliedStruct = ""   // structural-галочка не должна спасать
-                        _ = self.applyIntentLocked("bounce tun mismatch")
-                    }
-                }
-            }
+            // конфигом пережил bootout) — bounce, иначе seal навсегда. Шаг 5:
+            // вместо счётчика тиков — one-shot watchdog «продержалось 3 с»
+            // (тот же темп, что прежние 3 тика при 1 Гц; governor с экспоненциальным
+            // backoff и фильтром ложных срабатываний — как был). Box мёртв —
+            // отмена: ритм за restartIfThrottled.
+            if runningBoxPid() != 0 { armMismatch() } else { disarmMismatch() }
             // tun мёртв: seal + реанимация
             if sealed && !PFFirewall.isSealed() {
                 if let rules = emergencyRules, PFFirewall.seal(emergencyRules: rules) {
@@ -1367,26 +1447,13 @@ final class Supervisor {
         // watchdog «ядро-зомби по секрету» (v1.0.7): ядро живо, tun стоит, а
         // clash_api упорно не принимает наш секрет (типично: ядро v1.0.5 с
         // публичным секретом пережило апгрейд демона на v1.0.6 со случайным).
-        // ~10 тиков (~20 с) подряд → bounce с троттлением governor. Без этого
-        // такое состояние стабильно вечно: трафик по-старому, команды — впустую.
-        if clashOK {
-            apiReject = 0
-        } else if runningBoxPid() != 0, tunUp() {
-            apiReject += 1
-            // guard/fire — ВНУТРИ applyQ (NEW-A ревью раунда 4): на tick-потоке
-            // он гоняет с applyQ-версией из scheduleSelections — ровно один bounce
-            // на два вотчдога должен пройти, не два (иначе двойное убийство ядра)
-            if apiReject >= 10 {
-                applyQ.async {
-                    guard self.mode != .off, self.runningBoxPid() != 0,
-                        self.governor.bounceAllowed(at: Date()) else { return }
-                    self.governor.bounceFired(at: Date())
-                    self.apiReject = 0
-                    self.appliedStruct = ""
-                    NSLog("awgapprouterd: ядро не признаёт секрет clash_api — перезапускаю ядро (bounce)")
-                    _ = self.applyIntentLocked("bounce: ядро не признаёт секрет")
-                }
-            }
+        // Без этого такое состояние стабильно вечно: трафик по-старому,
+        // команды — впустую. Шаг 5: вместо ~10 тиков цикла — one-shot на 10 с
+        // (та же абсолютная пауза; условие распалось — отмена, см. disarm).
+        if clashOK || runningBoxPid() == 0 || !tunUp() {
+            disarmReject()
+        } else {
+            armReject()
         }
         publishIfChanged()
     }
