@@ -183,6 +183,15 @@ public final class DaemonClient {
         return daemonVersionOlderThan(reported, than: minDaemonVersion)
     }
 
+    /// LR-24: доказательство успешной переустановки — снимок демона,
+    /// проходящего гейт. Ответ СТАРОГО демона таковым не считается: он отвечает
+    /// так же охотно, и провал установки (codesign/карантин) выглядел бы
+    /// успехом («демон установлен и запущен» при вечном баннере).
+    static func installConfirmed(fresh state: DaemonState?) -> Bool {
+        guard let state, !state.daemonVersion.isEmpty else { return false }
+        return !daemonVersionOlderThan(state.daemonVersion, than: minDaemonVersion)
+    }
+
     /// Синхронизировать серверы+приложения+списки и применить.
     func sync(servers: [ServerSpec], apps: [AppRule], lists: [AddressRule],
               mode: TunnelMode,
@@ -370,10 +379,11 @@ public final class DaemonClient {
                 self.cachedInstalled = nil
                 self.probe()
                 if self.cachedInstalled == true {
-                    // probe подтверждает лишь «соккет отвечает» (старый демон
-                    // тоже отвечал) — берём снимок: из него версия для баннера
+                    // probe подтверждает лишь «соккет отвечает» — берём снимок;
+                    // подтверждает установку только демона, проходящего гейт
+                    // (LR-24: ответ старого демона — не успех)
                     fresh = self.statusSync()
-                    if fresh != nil { alive = true; break }
+                    if Self.installConfirmed(fresh: fresh) { alive = true; break }
                 }
                 Thread.sleep(forTimeInterval: 1.0)
             }
@@ -386,7 +396,9 @@ public final class DaemonClient {
                     self.onState?(s)
                 }
                 completion(alive, alive ? "демон установлен и запущен"
-                                        : (errMsg ?? "демон не отвечает после установки"))
+                    : (fresh.map { "демон не обновился: отвечает версия \($0.daemonVersion) "
+                                   + "(нужна ≥ \(minDaemonVersion)) — права root не хватило?" }
+                       ?? errMsg ?? "демон не отвечает после установки"))
             }
         }
     }
