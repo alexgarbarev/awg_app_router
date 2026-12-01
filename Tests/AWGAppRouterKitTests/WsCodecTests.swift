@@ -38,11 +38,11 @@ final class WsCodecTests: XCTestCase {
 
     func testFragmentedMessageIsGlued() {
         var c = WsCodec()
-        var msgs = c.feed(Data(frame(0x01, 2, [0x7b])))       // text, fin=0: "{"
+        var msgs = c.feed(Data(frame(0x01, 1, [0x7b])))       // text, fin=0: "{"
         XCTAssertTrue(msgs.isEmpty)
         msgs = c.feed(Data(frame(0x00, 2, [0x22, 0x61])))     // cont: "\"a"
         XCTAssertTrue(msgs.isEmpty)
-        msgs = c.feed(Data(frame(0x80, 2, [0x7d])))           // cont fin: "}"
+        msgs = c.feed(Data(frame(0x80, 1, [0x7d])))           // cont fin: "}"
         XCTAssertEqual(msgs.count, 1)
         XCTAssertEqual(msgs[0].text, "{\"a}")
     }
