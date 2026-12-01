@@ -22,6 +22,9 @@ final class ClashEventsClient {
     private let fdLock = NSLock()
     private var fd: Int32 = -1
     private var stopped = false
+    /// сервер прислал close — сессия завершена (живёт только на потоке-
+    /// владельце, лока с не нужен)
+    private var stopSession = false
     /// debug-гейт формы payload (файл etcDir/route-debug — тот же): первые
     /// сообщения в лог, снять живой формат форка при первом user-bounce
     private var debugLeft = 8
@@ -50,8 +53,6 @@ final class ClashEventsClient {
         fdLock.unlock()
     }
 
-    private func setFd(_ v: Int32) { fdLock.lock(); fd = v; fdLock.unlock() }
-
     private func run() {
         var backoff: TimeInterval = 2
         while !isStopped {
@@ -65,7 +66,7 @@ final class ClashEventsClient {
             autoreleasepool {
                 if connectAndServe() { backoff = 2 }   // жил — начинаем дешево
             }
-            guard !stopped else { break }
+            guard !isStopped else { break }            // G-9: только через лок
             Thread.sleep(forTimeInterval: backoff)
             backoff = min(backoff * 2, 30)              // упорный backoff
         }
@@ -77,7 +78,10 @@ final class ClashEventsClient {
         guard parts.count == 2, let port = UInt16(parts[1]) else { return false }
         let s = socket(AF_INET, SOCK_STREAM, 0)
         guard s >= 0 else { return false }
-        defer { close(s); setFd(-1) }
+        fcntl(s, F_SETFD, FD_CLOEXEC)   // G-12: сокет не наследуется spawн'имым pfctl
+        // G-8 (ревью LR-27): номер fd сбрасываем ПОД ЛОКОМ ДО close — иначе
+        // stop() словит окно close→сброс и сделает shutdown() в чужой fd
+        defer { fdLock.lock(); fd = -1; fdLock.unlock(); close(s) }
         var addr = sockaddr_in()
         addr.sin_family = sa_family_t(AF_INET)
         addr.sin_port = in_port_t(port).bigEndian
@@ -92,14 +96,18 @@ final class ClashEventsClient {
         setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         fdLock.lock(); if stopped { fdLock.unlock(); return false }; fd = s; fdLock.unlock()
+        stopSession = false
 
-        // рукопожатие: Authorization как в clashRequest (там работает уже
-        // сейчас) + token-параметр на всякий случай: на старых meta-ядрах
-        // WS-middleware читал только query. Тот же localhost-сокет — второй
-        // копии секрета в wire-виде не появляется, в логи URL не пишется.
+        // Рукопожатие: только Authorization (тот же заголовок, что в
+        // clashRequest — живьём подтверждён: bogus секрет даёт 401, валидный
+        // апгрейдится). token в query УБРАН (G-11 ревью LR-27): строку запроса
+        // ядро может писать в свой debug-лог — канал утечки секрета нам не
+        // нужен, запасного пути нет по построению: 401 без Authorization
+        // означал бы сломанную подписку, а не потерянный будильник (деградация
+        // прежняя — на heartbeat).
         var keyBytes = Data(count: 16)
         for i in 0..<16 { keyBytes[i] = UInt8.random(in: 0...255) }
-        let req = "GET /proxies?token=\(secret()) HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+        let req = "GET /proxies HTTP/1.1\r\nHost: 127.0.0.1\r\n"
             + "Upgrade: websocket\r\nConnection: Upgrade\r\n"
             + "Sec-WebSocket-Key: \(keyBytes.base64EncodedString())\r\n"
             + "Sec-WebSocket-Version: 13\r\n"
@@ -121,11 +129,13 @@ final class ClashEventsClient {
             head.subdata(in: $0.upperBound..<head.count)
         } ?? Data()
         process(&codec, codec.feed(headTail), s)
+        if codec.malformed || stopSession { return true }  // мусор/закрытие — переподключимся
         // читаем, пока соединение живо и ядро живо
-        while !isStopped {
+        while !isStopped, !stopSession {
             let n = recv(s, &buf, buf.count, 0)
             if n > 0 {
                 process(&codec, codec.feed(Data(bytes: buf, count: n)), s)
+                if codec.malformed { return true }   // G-5: недостоверный поток
             } else if n == 0 {
                 return true                             // сервер закрыл
             } else {
@@ -149,6 +159,8 @@ final class ClashEventsClient {
         fdLock.lock(); defer { fdLock.unlock() }; return stopped
     }
 
+    // MARK: - кадры
+
     private func process(_ codec: inout WsCodec, _ frames: [WsCodec.Frame], _ s: Int32) {
         for f in frames {
             if f.isPing {
@@ -156,7 +168,16 @@ final class ClashEventsClient {
                                                        mask: WsCodec.randomMask()))
                 continue
             }
-            if f.isClose { return }
+            if f.isClose {
+                // G-10 (ревью LR-27): сервер закрывает подписку — отвечаем
+                // close и выходим из сессии (прежний return завершал только
+                // process, recv-цикл делал вид, что живёт)
+                _ = sendAllData(s, WsCodec.clientFrame(opcode: 8,
+                                                       payload: f.payload.prefix(125),
+                                                       mask: WsCodec.randomMask()))
+                stopSession = true
+                return
+            }
             if debugLeft > 0,
                FileManager.default.fileExists(atPath: Paths.etcDir + "/route-debug") {
                 debugLeft -= 1

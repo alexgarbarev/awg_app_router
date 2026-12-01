@@ -29,7 +29,16 @@ final class Supervisor {
     private let pidLock = NSLock()
     private(set) var mode: TunnelMode = .running
     private(set) var sealed = false
-    private var expectedAddr: String?
+    /// G-7 (ревью LR-27): пишут boot/applyQ, читают eventQ (tick, drain),
+    /// WS-поток (shouldRun→tunUp) и XPC — String не атомен. Маленький
+    /// leaf-lock, с основным `lock` не вкладывается (addrLock нигде не
+    /// берётся под lock)
+    private let addrLock = NSLock()
+    private var expectedAddrStorage: String?
+    private var expectedAddr: String? {
+        get { addrLock.lock(); defer { addrLock.unlock() }; return expectedAddrStorage }
+        set { addrLock.lock(); expectedAddrStorage = newValue; addrLock.unlock() }
+    }
     private var emergencyRules: String?
     private var lastStart = Date.distantPast
     /// каждое изменение lastError поднимает версию — обёртка applyIntentLocked
@@ -79,7 +88,10 @@ final class Supervisor {
     private let eventQ = DispatchQueue(label: "awgapprouter.event", qos: .utility)
     private var routeFD: Int32 = -1
     private var routeSource: DispatchSourceRead?
-    /// LR-27 шаг4: WS-подписка clash_api /proxies — переключения будят снимок
+    /// LR-27 шаг4: WS-подписка clash_api /proxies — переключения будят снимок.
+    /// Жизненный цикл = процесс демона (G-14 ревью LR-27): stop() wired не
+    /// будет — bootout убивает процесс целиком, отдельный останова в модели
+    /// нет; поле держим для fd-гигиены (shutdown-хук зарезервирован)
     private var clashEvents: ClashEventsClient?
     /// дебаунс WS-штормов (urltest шлёт ProxyChanged на каждый прокси): окно
     /// 0.5 с, за ним один дешёвый refresh+publish на eventQ; поля живут
@@ -96,11 +108,21 @@ final class Supervisor {
 
     // publish
     private var generation = 0
+    /// G-6 (ревью LR-27): публикация приезжает с eventQ (тик, clash-bounce),
+    /// global (scheduleSelections) и XPC (status pull) — lastFP/lastState
+    /// непотомные String (COW), гонка = torn read. publishLock сериализует
+    /// сравнение-и-запись; onPublish — вне критической секции (ре-энтра в
+    /// Supervisor из XPC-колбэка не должен нигде ждать publishLock)
+    private let publishLock = NSLock()
     private var lastFP = ""
     /// идентичность этого экземпляра демона: GUI сбрасывает доверие к
     /// generation при её смене (иначе снимки после «⟳» отвергаются вечно)
     let bootID = "\(getpid())-\(Int(NSDate().timeIntervalSince1970))"
-    private(set) var lastState = DaemonState.empty
+    private var lastStateStorage = DaemonState.empty
+    var lastState: DaemonState {
+        publishLock.lock(); defer { publishLock.unlock() }
+        return lastStateStorage
+    }
     var onPublish: ((DaemonState) -> Void)?
     /// «подключать нужные серверы при старте» (Настройки) — файл-флаг на диске
     private(set) var autoConnectOn = false
@@ -945,14 +967,19 @@ final class Supervisor {
     private func publishNow() {
         lock.lock(); generation += 1; let gen = generation; lock.unlock()
         let s = computeState(generation: gen)
+        publishLock.lock()
         lastFP = s.fingerprint
-        lastState = s
+        lastStateStorage = s
+        publishLock.unlock()
         onPublish?(s)
     }
 
     private func publishIfChanged() {
         let s = computeState(generation: 0)
-        if s.fingerprint != lastFP { publishNow() }
+        publishLock.lock()
+        let dirty = s.fingerprint != lastFP
+        publishLock.unlock()
+        if dirty { publishNow() }
     }
 
     // MARK: - супервизорный цикл (1 с)
@@ -977,9 +1004,11 @@ final class Supervisor {
     /// terminationHandler ядра въезжают в машину состояний по одному рельсу
     //  (eventQ сериализует): тик не исполняется параллельно самому себе,
     //  повторные тики — дешёвые no-op (tunUp/fingerprint дедуплицируют).
-    private func tickNow() {
+    //  force=true — пришло НАСТОЯЩЕЕ событие (не будильник): снимок
+    //  пересматривается даже в off (G-18 ревью LR-27, см. tick).
+    private func tickNow(force: Bool = false) {
         eventQ.async { [weak self] in
-            autoreleasepool { self?.tick() }
+            autoreleasepool { self?.tick(forced: force) }
         }
     }
 
@@ -996,6 +1025,11 @@ final class Supervisor {
             return
         }
         routeFD = fd
+        // G-12 (ревью LR-27): демон пачками спавнит детей (pfctl, kill) —
+        // root'овский PF_ROUTE-сокет им не нужен; диспетчеру чтения — nonblock
+        // (требование dispatch-источников, формальность честнее)
+        fcntl(fd, F_SETFD, FD_CLOEXEC)
+        fcntl(fd, F_SETFL, O_NONBLOCK)
         let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: eventQ)
         src.setEventHandler { [weak self] in self?.drainRouteSocket() }
         src.setCancelHandler { close(fd) }
@@ -1020,8 +1054,9 @@ final class Supervisor {
         let want = expectedAddr
         for ev in RouteMessage.parse(data) where ev.matchesTun(expectedAddr: want) {
             // событие только УСКОРЯЕТ решение (лаг tun-перехода 1 с → доли
-            // секунды); само решение — по-прежнему за tick()/tunUp()
-            tickNow()
+            // секунды); само решение — по-прежнему за tick()/tunUp().
+            // force: и в off настоящее событие будит честный снимок (G-18)
+            tickNow(force: true)
             break
         }
     }
@@ -1251,7 +1286,7 @@ final class Supervisor {
         return String(data: data, encoding: .utf8) ?? ""
     }
 
-    private func tick() {
+    private func tick(forced: Bool = false) {
         lock.lock()
         let m = mode
         lock.unlock()
@@ -1259,7 +1294,14 @@ final class Supervisor {
         // всё видимое в off меняют только XPC-команды, а они публикуют сами
         // (publishNow на каждой мутации), GUI-подключению снимок отдаёт
         // status() (pull тоже publishIfChanged). Поллинг в off — ноль.
-        guard m != .off else { return }
+        // G-18 (ревью LR-27): заморозка — только против БУДИЛЬНИКА.
+        // Настоящее событие (ядро умерло, tun упал, box подняли руками)
+        // обязано обновить снимок и в off: иначе boxRunning залипает в GUI
+        // stale до следующей XPC-мутации/переподключения.
+        guard m != .off else {
+            if forced { publishIfChanged() }
+            return
+        }
         if tunUp() {
             tunMismatch = 0
             if !lastTunUp {
@@ -1493,8 +1535,9 @@ final class Supervisor {
             self.pidLock.unlock()
             NSLog("awgapprouterd: box завершился rc=%d", proc.terminationStatus)
             // LR-27: смерть ядра — событие; тик не ждут секунду (реанимация
-            // внутри тика тот же, дедуплицированный)
-            self.tickNow()
+            // внутри тика тот же, дедуплицированный). force — снимок обязан
+            // обновиться и в off (G-18: boxRunning не должна залипать)
+            self.tickNow(force: true)
         }
         do {
             try p.run()
