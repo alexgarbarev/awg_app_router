@@ -268,6 +268,26 @@ final class ListEditorLayoutTests: XCTestCase {
         }
     }
 
+    /// LR-17 (живой отзыв на 1.1.9: «шрифт мелкий, текст прилип к верхнему
+    /// краю»): боксы адресов наборот 11pt и без верхнего отступа — после
+    /// клика каретка сидит вплотную к рамке. Контракт читаемости: моноширный
+    /// не мельче 12pt и textContainerInset.height >= 4 (symmetric inset —
+    /// нижний край получает столько же, это хорошо для многострочных боксов).
+    func testAddressBoxesReadableFontAndTopInset() throws {
+        let d = try dialog(buildEditor())
+        for (name, scroll) in [("Домены", d.dScroll), ("IP", d.cScroll)] {
+            let tv = try XCTUnwrap(scroll.documentView as? NSTextView)
+            let size = tv.font?.pointSize ?? 0
+            XCTAssertGreaterThanOrEqual(size, 12,
+                "\(name): шрифт \(size)pt мельче 12pt — пользователь просил крупнее (12–14)")
+            XCTAssertNotNil(tv.font, "\(name): шрифт не выставлен")
+            XCTAssertTrue(tv.font!.isFixedPitch,
+                "\(name): списки адресов обязаны быть моноширинными (выровненные колонки)")
+            XCTAssertGreaterThanOrEqual(tv.textContainerInset.height, 4,
+                "\(name): текст прилип к верхнему краю поля — нужен отступ ~4pt")
+        }
+    }
+
     /// LR-9 (тот же скрин): у СОВЕРШЕННО пустого редактора сводка не должна
     /// врать «не уедут в ядро: 1 домен(ов)» — одна пустая строка в пустом
     /// поле это не «мусор», это ничего.
