@@ -21,12 +21,12 @@ func foregroundWindowForInput(_ w: NSWindow) {
 private func preInputGesture(_ v: NSView) {
     guard let w = v.window else { return }
     guard !w.isKeyWindow else { return }
-    // единственный след для Diagnosis (окно «Диагностика» собирает наши
-    // NSLog'ы): дожил ли клик до поля и в каком state было окно. Живой
-    // ревью 1.1.4 показал, что офф-скрин-наблюдения слепы — просим данные
-    // с машины пользователя
-    NSLog("AWGAppRouter: first-mouse: клик по неключевому окну %@ — берём key/active (app active=%d, класс %@)",
-          w.title, NSApp.isActive ? 1 : 0, NSStringFromClass(type(of: v)))
+    // единственный след для Diagnosis: дожил ли клик до поля и в каком state
+    // было окно. Живой ревью 1.1.4 показал, что офф-скрин-наблюдения слепы;
+    // ревью 1.1.5 показал, что NSLog на macOS 26 в unified log не доходит —
+    // пишем в собственный journal (GuiLog), Диагностика читает его напрямую
+    GuiLog.line("first-mouse: клик по неключевому окну «\(w.title)» — берём "
+        + "key/active (app active=\(NSApp.isActive), класс \(type(of: v)))")
     foregroundWindowForInput(w)
 }
 

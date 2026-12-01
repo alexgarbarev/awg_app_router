@@ -38,9 +38,8 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         // показа — key/active различает живые механизмы «поля мертвы»
         // (офф-скрин-тесты тут слепы, данные нужны с машины пользователя)
         let stateProbe = Timer(timeInterval: 0.4, repeats: false) { _ in
-            NSLog("AWGAppRouter: ListEditor: открыт: key=%d active=%d responder=%@",
-                  e.window.isKeyWindow ? 1 : 0, NSApp.isActive ? 1 : 0,
-                  e.window.firstResponder.map { NSStringFromClass(type(of: $0)) } ?? "nil")
+            GuiLog.line("ListEditor: открыт: key=\(e.window.isKeyWindow) "
+                + "active=\(NSApp.isActive) responder=\(e.window.firstResponder.map { String(describing: type(of: $0)) } ?? "nil")")
         }
         RunLoop.main.add(stateProbe, forMode: .common)
         let resp = NSApp.runModal(for: e.window)

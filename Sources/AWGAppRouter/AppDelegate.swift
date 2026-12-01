@@ -44,6 +44,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppM
     }
 
     private var miStatus: String = "…"
+    private var clickMonitor: Any?
+    private var stateObservers: [NSObjectProtocol] = []
 
     static func main() {
         let app = NSApplication.shared
@@ -54,6 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppM
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        startJournal()
         // LR-11/LR-13: ЕДИНСТВЕННОЕ меню приложения. Без mainMenu key
         // equivalents (⌘A/⌘C/⌘V/⌘Q/⌘,) не существовали вовсе; второй комплект
         // пунктов в трее конфликтовал с ним за first responder (Tab).
@@ -96,6 +99,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppM
     }
 
     func applicationShouldTerminateAfterLastWindowClosed() -> Bool { false }
+
+    // MARK: - журнал кликов (LR-14)
+
+    /// «Поля не кликабельны» нельзя чинить вслепую: нужен след с машины
+    /// пользователя. Локальный монитор видит каждый клик, дошедший до
+    /// приложения (окно, координаты, hitTest, responder, key/active); тишина
+    /// монитора при клике = клик до приложения не дошёл (window-server).
+    /// Плюс таймлайн key/active-переходов — по нему видно, в каком state было
+    /// окно в момент клика. Философия: пишет всегда, стоит строчку на событие.
+    private func startJournal() {
+        let bundleBuild = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        GuiLog.line("GUI запущен: v\(appReleaseVersion) (\(bundleBuild)) — журнал кликов активен")
+        clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { ev in
+            GuiLog.line(GuiLog.clickLine(ev, kind: ev.type == .leftMouseDown ? "down" : "up",
+                                         win: ev.window))
+            return ev
+        }
+        for (name, tag) in [(NSWindow.didBecomeKeyNotification, "стал key"),
+                            (NSWindow.didResignKeyNotification, "потерял key"),
+                            (NSWindow.didBecomeMainNotification, "стал main"),
+                            (NSWindow.didResignMainNotification, "потерял main")] {
+            stateObservers.append(NotificationCenter.default.addObserver(
+                forName: name, object: nil, queue: .main) { note in
+                guard let w = note.object as? NSWindow else { return }
+                GuiLog.line("окно «\(w.title.isEmpty ? "№\(w.windowNumber)" : w.title)» \(tag)"
+                    + " (app active=\(NSApp.isActive))")
+            })
+        }
+        for (name, tag) in [(NSApplication.didBecomeActiveNotification, "приложение активно"),
+                            (NSApplication.didResignActiveNotification, "приложение фоновое")] {
+            stateObservers.append(NotificationCenter.default.addObserver(
+                forName: name, object: nil, queue: .main) { _ in
+                GuiLog.line(tag)
+            })
+        }
+    }
 
     // MARK: - трей
 

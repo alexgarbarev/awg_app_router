@@ -26,7 +26,7 @@ public final class DaemonClient {
                                                    from: Data(stateJSON.utf8)) else {
                 // пропуск пуша раньше был ТИХИМ — UI залипал на прошлом снимке
                 // и никто не знал почему. Логируем и сами просим pull
-                NSLog("AWGAppRouter: push: снимок не разобрался — запрашиваем pull")
+                GuiLog.line("push: снимок не разобрался — запрашиваем pull")
                 DispatchQueue.main.async {
                     DaemonClient.shared.status { st in
                         if let st { DaemonClient.shared.onState?(st) }
@@ -67,12 +67,12 @@ public final class DaemonClient {
     private func handshake(_ c: NSXPCConnection) {
         let url = Paths.appSupport.appendingPathComponent(ControlKey.fileName)
         guard let token = ControlKey.loadOrCreate(at: url) else {
-            NSLog("AWGAppRouter: контрольный ключ не создан — демон отклонит команды")
+            GuiLog.line("контрольный ключ не создан — демон отклонит команды")
             return
         }
         let proxy = c.remoteObjectProxyWithErrorHandler { _ in } as? AWGAppRouterDaemon
         proxy?.handshake(token) { ok, msg in
-            if !ok { NSLog("AWGAppRouter: handshake отклонён демоном: %@", msg) }
+            if !ok { GuiLog.line("handshake отклонён демоном: \(msg)") }
         }
     }
 

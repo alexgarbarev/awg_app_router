@@ -10,10 +10,12 @@ import AWGAppRouterKit
 ///     новый экземпляр за пару секунд (зависший так чинится);
 ///   • «⟳ Обновить демон» — переустановка из бандла (installDaemon force);
 ///   • хвост /var/log/awgapprouter-daemon.log (plist-редирект stderr launchd)
-///     + GUI-сообщения из unified log (`log show/stream`, наш префикс
-///     «AWGAppRouter: ») — видно, что происходило до и во время залипания.
+///     + gui-журнал GuiLog (~/Library/Logs/AWGAppRouter/gui.log) — видно, что
+///     происходило до и во время залипания.
 ///     (gui-watchdog.log раньше был фантомом: писателя у файла не существовало
-///     ни в одной версии — читается настоящий лог процессов.)
+///     ни в одной версии; «gui (unified)» — второй фантом: на macOS 26 NSLog
+///     в unified log не попадает, секция всегда печатала 0 строк (LR-14).
+///     Канал — собственный файл journal, писатель есть.)
 /// Все subprocess — в фоне; главный поток только текст кладёт.
 /// Pipe закрывать ЯВНО (macOS-26 Foundation их не освобождает — EMFILE).
 public final class DiagnosticsWindow: NSObject {
@@ -32,11 +34,10 @@ public final class DiagnosticsWindow: NSObject {
     private let q = DispatchQueue(label: "awgapprouter.diag", qos: .utility)
     private static let spans: [TimeInterval] = [300, 1800, 7200, 86_400]
     private static let spanNames = ["5 мин", "30 мин", "2 часа", "24 часа"]
-    private static let spanForLog = ["5m", "30m", "2h", "24h"]
     private static let daemonLog = "/var/log/awgapprouter-daemon.log"
-    /// только наши NSLog'ы GUI, без системного шума процесса
-    private static let guiPredicate =
-        "process == \"AWGAppRouter\" AND eventMessage CONTAINS \"AWGAppRouter:\""
+    /// gui-секция читает ровно тот файл, который пишет GuiLog (LR-14:
+    /// unified log на macOS 26 для наших NSLog — фиктивный канал)
+    public static var journalPath: String { GuiLog.path }
     private let maxChars = 400_000
 
     /// окно живёт в singleton: повторный показ не пересобирает и не рвёт поток
@@ -189,17 +190,14 @@ public final class DiagnosticsWindow: NSObject {
         let sel = max(0, spanPopup.indexOfSelectedItem)
         append("—— срез за \(Self.spanNames[sel]) ——\n")
         readTail(Self.daemonLog, span: Self.spans[sel], marker: "демон")
-        readUnified(span: Self.spanForLog[sel], seconds: Self.spans[sel])
+        readTail(Self.journalPath, span: Self.spans[sel], marker: "gui")
     }
 
-    /// команды `log show`/`log stream` для наших записей GUI (тестируется
-    /// отдельно; реально запускается только в окне диагностики)
-    static func unifiedLogCommand(span: String? = nil) -> (path: String, args: [String]) {
-        if let span {
-            return ("/usr/bin/log", ["show", "--style", "compact", "--last", span,
-                                     "--predicate", guiPredicate])
-        }
-        return ("/usr/bin/log", ["stream", "--style", "compact", "--predicate", guiPredicate])
+    /// команда «живого» хвоста файла для обеих секций (тестируется отдельно;
+    /// реально запускается только в окне диагностики). unified log не
+    /// используется: на macOS 26 NSLog в него не попадает (LR-14)
+    static func tailCommand(_ path: String) -> (path: String, args: [String]) {
+        ("/usr/bin/tail", ["-F", path])
     }
 
     /// F-17 (ревью-раунд 3): правило этого файла — ОБА конца Pipe закрывать
@@ -208,47 +206,6 @@ public final class DiagnosticsWindow: NSObject {
     private static func closeBoth(_ pipe: Pipe) {
         try? pipe.fileHandleForReading.close()
         try? pipe.fileHandleForWriting.close()
-    }
-
-    /// GUI-сообщения из unified log (NSLog GUI-процесса живут только там).
-    /// `log show` на 24 ч — тяжёлая выборка, идёт в фоновой очереди.
-    private func readUnified(span: String, seconds: TimeInterval) {
-        q.async { [weak self] in
-            guard let self else { return }
-            guard FileManager.default.fileExists(atPath: Self.unifiedLogCommand().path) else {
-                DispatchQueue.main.async {
-                    self.append("gui: unified log недоступен (нужен macOS 11+)\n")
-                }
-                return
-            }
-            let cmd = Self.unifiedLogCommand(span: span)
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: cmd.path)
-            p.arguments = cmd.args
-            let pipe = Pipe()
-            p.standardOutput = pipe
-            p.standardError = FileHandle.nullDevice
-            do {
-                try p.run()
-            } catch {
-                Self.closeBoth(pipe)
-                DispatchQueue.main.async {
-                    self.append("gui: log show не запустился: \((error as NSError).localizedDescription)\n")
-                }
-                return
-            }
-            let data = (try? pipe.fileHandleForReading.readDataToEndOfFile()) ?? Data()
-            Self.closeBoth(pipe)
-            p.waitUntilExit()
-            let raw = String(data: data, encoding: .utf8) ?? ""
-            var kept = 0
-            let out = Self.timestampFilter(raw, cut: Date().addingTimeInterval(-seconds),
-                                           count: &kept)
-            DispatchQueue.main.async {
-                self.append("— gui (unified): \(kept) строк —\n")
-                self.append(out.isEmpty ? "(пусто)\n" : out)
-            }
-        }
     }
 
     /// хвост файла за последние span секунд. Формат строк обоих логов:
@@ -298,9 +255,9 @@ public final class DiagnosticsWindow: NSObject {
     @objc private func liveToggled() {
         stopTails()
         guard liveCheck.state == .on else { append("—— поток остановлен ——\n"); return }
-        append("—— живой поток (демон: tail -F · gui: log stream) ———\n")
+        append("—— живой поток (демон: tail -F · gui: tail -F) ———\n")
         startTail(Self.daemonLog)
-        let cmd = Self.unifiedLogCommand()   // stream-ветка
+        let cmd = Self.tailCommand(Self.journalPath)
         startProcess(cmd.path, cmd.args)
     }
 
