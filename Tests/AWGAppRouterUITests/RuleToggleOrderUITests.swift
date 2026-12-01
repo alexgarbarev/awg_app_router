@@ -125,6 +125,12 @@ final class RuleToggleOrderUITests: XCTestCase {
                         "строки «Приложений» обязаны отдаваться drag-машине")
         XCTAssertNotNil(vc.tableView(lists, pasteboardWriterForRow: 0),
                         "строки «Списков» — тоже")
+        // живой repro 01.12: локальный drag NSTableView по умолчанию докладывает
+        // не .move — валидация есть, но perform не вызывается вовсе; источник
+        // обязан разрешать перестановку (маска — статический хелп, чтобы
+        // живой NSDraggingSession в тесте не требовался)
+        XCTAssertTrue(MainViewController.sourceMask(for: .withinApplication).contains(.move),
+                      "источник обязан разрешать .move для внутренних перестановок")
     }
 
     func testMoveRowReordersTableAndStore() throws {

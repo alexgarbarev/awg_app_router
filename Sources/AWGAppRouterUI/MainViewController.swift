@@ -1527,7 +1527,8 @@ public final class MainViewController: NSViewController {
         let what = tableView === appsTable ? "Приложения"
             : tableView === listsTable ? "Списки" : "другая"
         defer { GuiLog.line("drop: validate таблица=\(what) row=\(row) "
-            + "op=\(dropOperation == .on ? "on" : "gap") → результат") }
+            + "op=\(dropOperation == .on ? "on" : "gap") "
+            + "srcMask=\(info.draggingSourceOperationMask.rawValue) → результат") }
         if let payload = Self.rowDragPayload(info.draggingPasteboard) {
             // перестановка «своей» таблицы: drag из «Списков» не принимаем
             // в «Приложениях» и наоборот (payload «kind:index»)
@@ -1580,6 +1581,19 @@ public final class MainViewController: NSViewController {
     }
 
     // MARK: - LR-26: перетаскивание строк (порядок = приоритет)
+
+    /// Маска ИСТОЧНИКА drag'а. Без неё NSTableView по умолчанию докладывает
+    /// для внутреннего контекста не .move — валидация дропа проходит, но
+    /// пересечение операций пусто, и AppKit не вызывает prepare/perform
+    /// (живой repro 01.12: validate есть, дропа нет).
+    public func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession,
+                          sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        Self.sourceMask(for: context)
+    }
+
+    static func sourceMask(for context: NSDraggingContext) -> NSDragOperation {
+        context == .withinApplication ? .move : .copy
+    }
 
     public func tableView(_ tableView: NSTableView,
                           pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
