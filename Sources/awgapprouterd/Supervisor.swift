@@ -252,13 +252,19 @@ final class Supervisor {
         if newMode == .off {
             let nApps = (appsJSON.data(using: .utf8).flatMap { try? JSONDecoder().decode([AppRule].self, from: $0) })?.count ?? 0
             NSLog("awgapprouterd: сохранено в .off: apps \(nApps), ядро не поднят")
-            return applyQ.sync {
+            let r: ApplyResult = applyQ.sync {
                 terminateBox()
                 if PFFirewall.isSealed() { PFFirewall.unseal() }
                 sealed = false
                 publishNow()
                 return .ok("ядро остановлено (защита СНЯТА)")
             }
+            // Находка 4 (ревью шага 5): off-путь минует applyIntentLocked —
+            // без этого будильник, заведённый под healthy (30 с), доживал бы
+            // до естественного срабатывания (холостой тик; корректность не
+            // страдала). tickNow переставляет heartbeat под off (300 с).
+            tickNow()
+            return r
         }
         return applyQ.sync { applyIntentLocked("синхронизация") }
     }
@@ -1018,8 +1024,14 @@ final class Supervisor {
         tickGen += 1
         let gen = tickGen
         lock.lock(); let m = mode; lock.unlock()
-        let dt = SupervisorSchedule.nextInterval(mode: m, tunUp: tunUp(),
+        var dt = SupervisorSchedule.nextInterval(mode: m, tunUp: tunUp(),
                                                  bouncePending: tickUrgent)
+        // Находка 1 (ревью шага 5): без PF_ROUTE-монитора события tun не
+        // прилетают — прежний «heartbeat 1 с» уже не спасает (его нет). Не
+        // возвращаем 1 Гц (зачем плодить то, что убили), но и healthy-30-с
+        // не оставляем: тихая смерть tun иначе герметировалась бы до 30 с.
+        // Худший случай деградации — 5 с (было 1 с; цена — честная).
+        if routeFD < 0 { dt = min(dt, 5) }
         tickUrgent = false
         eventQ.asyncAfter(deadline: .now() + dt) { [weak self] in
             guard let self, gen == self.tickGen else { return }  // событие будило раньше
@@ -1076,9 +1088,11 @@ final class Supervisor {
     }
 
     /// «ядро живёт, tun стоит, секрет clash_api упорно отвергается» ≥10 с
-    /// → bounce (бывшие ~10 тиков цикла 1 Гц — та же абсолютная пауза).
-    /// governor/троттлинг — ВНУТРИ applyQ (NEW-A ревью раунда 4): ровно один
-    /// bounce на два вотчдога, не два (иначе двойное убийство ядра).
+    /// + ПОДТВЕРЖДЕНИЕ вторым сэмплом через 2 с → bounce (бывшие ~10 тиков
+    /// цикла 1 Гц — та же абсолютная пауза, «10 подряд» прежнего вотчдога
+    /// живёт как два сэмпла). governor/троттлинг — ВНУТРИ applyQ (NEW-A ревью
+    /// раунда 4): ровно один bounce на два вотчдога, не два (иначе двойное
+    /// убийство ядра).
     private func armReject() {
         guard !rejectArmed else { return }
         rejectArmed = true
@@ -1092,16 +1106,26 @@ final class Supervisor {
             // успеть — bounce обязан опираться на живой clashOK, не на stale
             self.refreshClashCache(force: true)
             guard !self.clashOK else { return }
-            self.applyQ.async {
-                guard self.mode != .off, self.runningBoxPid() != 0,
-                    self.governor.bounceAllowed(at: Date()) else { return }
-                self.governor.bounceFired(at: Date())
-                self.appliedStruct = ""
-                NSLog("awgapprouterd: ядро не признаёт секрет clash_api — перезапускаю ядро (bounce)")
-                _ = self.applyIntentLocked("bounce: ядро не признаёт секрет")
+            // Находка 2 (ревью шага 5): прежний вотчдог требовал 10 ПОДРЯД
+            // неудач — односэмплное подтверждение на огне дало бы bounce на
+            // однократном таймауте API. Второй сэмпл через 2 с; gen-проверка
+            // и здесь: условие распалось — отмена
+            self.eventQ.asyncAfter(deadline: .now() + 2) { [weak self] in
+                guard let self, gen == self.rejectGen,
+                      self.mode != .off, self.runningBoxPid() != 0, self.tunUp() else { return }
+                self.refreshClashCache(force: true)
+                guard !self.clashOK else { return }
+                self.applyQ.async {
+                    guard self.mode != .off, self.runningBoxPid() != 0,
+                        self.governor.bounceAllowed(at: Date()) else { return }
+                    self.governor.bounceFired(at: Date())
+                    self.appliedStruct = ""
+                    NSLog("awgapprouterd: ядро не признаёт секрет clash_api — перезапускаю ядро (bounce)")
+                    _ = self.applyIntentLocked("bounce: ядро не признаёт секрет")
+                }
+                self.tickUrgent = true
+                self.reschedule()
             }
-            self.tickUrgent = true
-            self.reschedule()
         }
     }
 
@@ -1113,13 +1137,15 @@ final class Supervisor {
     // MARK: - LR-27: PF_ROUTE-монитор (переходы tun — событием, а не опросом)
 
     /// socket(PF_ROUTE) читается и без root — но демон и так root. Ошибка
-    /// открытия НЕ фатальна: остаёмся на прежнем heartbeat (деградация,
-    /// не поломка). bind с фильтром darwin не принимает — фильтрация строгая
-    /// по содержимому (matchesTun), иначе проснёмся на каждый DHCP.
+    /// открытия НЕ фатальна: деградируем на heartbeat (cap 5 с в reschedule,
+    /// было 1 с до шага 5 — быстрее, но с 86к spawn/сутки; переходы tun
+    /// теряют ускорение, не корректность). bind с фильтром darwin не
+    /// принимает — фильтрация строгая по содержимому (matchesTun), иначе
+    /// проснёмся на каждый DHCP.
     private func startRouteMonitor() {
         let fd = socket(AF_ROUTE, SOCK_RAW, 0)
         guard fd >= 0 else {
-            NSLog("awgapprouterd: PF_ROUTE не открыт (errno %d) — переходы tun на прежнем heartbeat", errno)
+            NSLog("awgapprouterd: PF_ROUTE не открыт (errno %d) — переходы tun на heartbeat с cap 5 с", errno)
             return
         }
         routeFD = fd
