@@ -916,6 +916,7 @@ final class Supervisor {
                            listRoutes: lroutes,
                            autostartConnect: autoConnectOn,
                            daemonVersion: daemonVersion,
+                           proto: appRouterProtocolVersion,
                            globalChoice: globalChoice,
                            globalActual: clashOK
                                ? (clashNow[ConfigBuilder.globalSelector] ?? "") : "")

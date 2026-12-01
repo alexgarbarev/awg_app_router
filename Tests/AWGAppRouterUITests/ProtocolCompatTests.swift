@@ -26,31 +26,25 @@ final class ProtocolCompatTests: XCTestCase {
         XCTAssertEqual(d.proto, "0", "старый демон без поля — «0» = неизвестен")
     }
 
-    // MARK: needsUpdate по протоколу
+    // MARK: устаревание по протоколу (чистая статика — доступна из-под LR-23)
 
     func testEqualVersionsButForeignProtoIsStale() {
-        let c = DaemonClient.shared
         // предрелизный дрейф: строка версии равная, протокол чужой — устарел
-        XCTAssertTrue(c.daemonNeedsUpdate(reportedVersion: minDaemonVersion,
-                                          reportedProto: "17"))
+        XCTAssertTrue(DaemonClient.daemonIsStale(version: minDaemonVersion, proto: "17"))
     }
 
     func testOwnProtoSameVersionIsFresh() {
-        let c = DaemonClient.shared
-        XCTAssertFalse(c.daemonNeedsUpdate(reportedVersion: minDaemonVersion,
-                                           reportedProto: appRouterProtocolVersion))
+        XCTAssertFalse(DaemonClient.daemonIsStale(version: minDaemonVersion,
+                                                  proto: appRouterProtocolVersion))
     }
 
     func testUnknownProtoFallsBackToVersionGate() {
-        let c = DaemonClient.shared
         // «0»/пусто/nil — доисторический демон: решать версии (min гейт),
         // иначе каждый старый демон получал бы приговор без причины
-        XCTAssertFalse(c.daemonNeedsUpdate(reportedVersion: minDaemonVersion,
-                                           reportedProto: "0"))
-        XCTAssertFalse(c.daemonNeedsUpdate(reportedVersion: minDaemonVersion,
-                                           reportedProto: ""))
-        XCTAssertTrue(c.daemonNeedsUpdate(reportedVersion: "0.0.1",
-                                          reportedProto: "0"))
+        XCTAssertFalse(DaemonClient.daemonIsStale(version: minDaemonVersion, proto: "0"))
+        XCTAssertFalse(DaemonClient.daemonIsStale(version: minDaemonVersion, proto: ""))
+        XCTAssertFalse(DaemonClient.daemonIsStale(version: minDaemonVersion, proto: nil))
+        XCTAssertTrue(DaemonClient.daemonIsStale(version: "0.0.1", proto: "0"))
     }
 
     // MARK: sync-гейт по протоколу

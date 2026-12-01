@@ -6,7 +6,9 @@ public enum TunnelMode: String, Codable {
 }
 
 /// Версия контракта/демона.
-/// v17: списки-сущности: sync(+listsJSON), снимок listRoutes. Оба селектора
+/// v18: снимок несёт proto (номер протокола из первых рук, LR-1 ветка A) —
+///      GUI сверяет протокол, а не только строку версии (предрелизные сборки
+///      с равными версиями!). Списки-сущности: sync(+listsJSON), снимок listRoutes. Оба селектора
 ///      sync живут в протоколе: v16 GUI → новый демон через шим (списки
 ///      сохраняются); новый GUI → старый демон не шлёт sync вовсе, пока по
 ///      снимку видит демон ниже minDaemonVersion (гейт blocksV17Sync) —
@@ -16,7 +18,7 @@ public enum TunnelMode: String, Codable {
 /// v15: handshake(ctl.key) + гейт методов (MAJ-1: доступ только авторизованного GUI);
 ///      sync(running→off) требует off-ack токен.
 /// v14: снимок + autostartConnect, метод setAutoConnect (Настройки).
-public let appRouterProtocolVersion = "17"
+public let appRouterProtocolVersion = "18"
 
 /// Пуш-канал демон → GUI. Клиент экспортирует этот интерфейс при подключении;
 /// демон дергает stateChanged при каждом изменении снимка (generation растёт).

@@ -168,6 +168,9 @@ public struct DaemonState: Codable {
     /// релизная версия демона (зашита в бинарь; публикует DaemonXPC.status).
     /// пустая — старый демон без версии → GUI считает «устарел»
     public var daemonVersion: String
+    /// номер XPC-протокола демона (appRouterProtocolVersion). «0» — у демона
+    /// до появления поля: неизвестен, решать гейту версий (LR-1, ветка A)
+    public let proto: String
     /// «остальной трафик»: "direct" или id сервера (выбор пользователя)
     public let globalChoice: String
     /// фактический выбор sel-global ("direct"|"srv-N"|"block"|"" — ядро молчит)
@@ -178,13 +181,15 @@ public struct DaemonState: Codable {
                 lastError: String = "", servers: [ServerState] = [],
                 appRoutes: [AppRouteState] = [], listRoutes: [ListRouteState] = [],
                 autostartConnect: Bool = false,
-                daemonVersion: String = "", globalChoice: String = "direct",
+                daemonVersion: String = "", proto: String = "0",
+                globalChoice: String = "direct",
                 globalActual: String = "") {
         self.generation = generation; self.bootID = bootID; self.mode = mode
         self.boxRunning = boxRunning; self.tunUp = tunUp; self.sealed = sealed
         self.lastError = lastError; self.servers = servers; self.appRoutes = appRoutes
         self.listRoutes = listRoutes
         self.autostartConnect = autostartConnect; self.daemonVersion = daemonVersion
+        self.proto = proto
         self.globalChoice = globalChoice; self.globalActual = globalActual
     }
 
@@ -193,7 +198,7 @@ public struct DaemonState: Codable {
     enum CodingKeys: String, CodingKey {
         case generation, bootID, mode, boxRunning, tunUp, sealed, lastError, servers, appRoutes
         case listRoutes
-        case autostartConnect, daemonVersion, globalChoice, globalActual
+        case autostartConnect, daemonVersion, proto, globalChoice, globalActual
     }
 
     public init(from decoder: Decoder) throws {
@@ -211,6 +216,7 @@ public struct DaemonState: Codable {
         listRoutes = (try? c.decode([ListRouteState].self, forKey: .listRoutes)) ?? []
         autostartConnect = (try? c.decode(Bool.self, forKey: .autostartConnect)) ?? false
         daemonVersion = (try? c.decode(String.self, forKey: .daemonVersion)) ?? ""
+        proto = (try? c.decode(String.self, forKey: .proto)) ?? "0"
         globalChoice = (try? c.decode(String.self, forKey: .globalChoice)) ?? "direct"
         globalActual = (try? c.decode(String.self, forKey: .globalActual)) ?? ""
     }

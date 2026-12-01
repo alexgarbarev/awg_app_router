@@ -778,7 +778,8 @@ public final class MainViewController: NSViewController {
             return
         }
         powerButton.isHidden = false
-        let stale = DaemonClient.shared.daemonNeedsUpdate(reportedVersion: status?.daemonVersion)
+        let stale = DaemonClient.shared.daemonNeedsUpdate(reportedVersion: status?.daemonVersion,
+                                                          reportedProto: status?.proto)
         let demoV = status?.daemonVersion.isEmpty == false ? status!.daemonVersion : "?"
         versionLabel.stringValue = "app \(DaemonClient.shared.appVersion) · демон \(demoV)"
             + (stale ? " (нужен ≥ \(minDaemonVersion))" : "")

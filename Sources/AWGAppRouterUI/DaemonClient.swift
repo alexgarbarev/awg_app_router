@@ -15,6 +15,8 @@ public final class DaemonClient {
     /// последняя версия, сообщённая демоном (из pull или push): для сверки
     /// «устарел» в installDaemon, где своего снимка состояния под рукой нет
     private(set) var cachedDaemonVersion: String?
+    /// протокол демона из снимка (v18); «0»/nil — неизвестен (старый демон)
+    private(set) var cachedDaemonProto: String?
     private var connection: NSXPCConnection? {
         didSet { oldValue?.invalidate() }
     }
@@ -36,6 +38,7 @@ public final class DaemonClient {
             }
             DispatchQueue.main.async {
                 if !s.daemonVersion.isEmpty { DaemonClient.shared.cachedDaemonVersion = s.daemonVersion }
+                if s.proto != "0" { DaemonClient.shared.cachedDaemonProto = s.proto }
                 DaemonClient.shared.onState?(s)
             }
         }
@@ -150,11 +153,22 @@ public final class DaemonClient {
     /// требует переустановки рабочего демона. Демон приносит свою daemonVersion
     /// в status; ниже порога → «устарел». reportedVersion nil → берём кэш;
     /// пусто (старый демон без версии / снимка не было) → «устарел» (безопасно).
-    func daemonNeedsUpdate(reportedVersion: String? = nil) -> Bool {
+    func daemonNeedsUpdate(reportedVersion: String? = nil,
+                           reportedProto: String? = nil) -> Bool {
         guard daemonInstalled() else { return false }
-        let v = reportedVersion ?? cachedDaemonVersion
-        guard let v, !v.isEmpty else { return true }
-        return daemonVersionOlderThan(v, than: minDaemonVersion)
+        return Self.daemonIsStale(version: reportedVersion ?? cachedDaemonVersion,
+                                  proto: reportedProto ?? cachedDaemonProto)
+    }
+
+    /// Чистая проверка устаревания (без daemonInstalled — тестируется из-под
+    /// LR-23, где демон объявлен мёртвым).
+    static func daemonIsStale(version: String?, proto: String?) -> Bool {
+        // LR-1 (ветка A): протокол важнее строки версии — предрелизные сборки
+        // могут иметь равные версии при разном контракте. Неизвестный протокол
+        // («0»/пусто — демона до v18) приговором не считает: решает версий-гейт.
+        if let p = proto, p != "0", !p.isEmpty, p != appRouterProtocolVersion { return true }
+        guard let version, !version.isEmpty else { return true }
+        return daemonVersionOlderThan(version, than: minDaemonVersion)
     }
 
     /// Быстрая синхронная проверка присутствия демона (не больше 2 с).
@@ -178,9 +192,26 @@ public final class DaemonClient {
     /// демона (launchd restart, дёрганый туннель). Релиз с --daemon поднимает
     /// minDaemonVersion — с этого момента гейт и активен; unknown (снимка ещё
     /// не было, install-флоу) не блокируем вслепую.
-    static func blocksV17Sync(daemonVersion reported: String?) -> Bool {
+    static func blocksV17Sync(daemonVersion reported: String?, proto: String? = nil) -> Bool {
+        // чужой протокол опасен для sync независимо от версии (LR-1);
+        // неизвестный («0») — как у демона до поля: решает версия
+        if let proto, proto != "0", !proto.isEmpty, proto != appRouterProtocolVersion {
+            return true
+        }
         guard let reported else { return false }
         return daemonVersionOlderThan(reported, than: minDaemonVersion)
+    }
+
+    /// Низкоуровневые ошибки NSXPC («couldn't communicate (4099)», «Cannot
+    /// find implementation» при несовпадении контрактов) — переводим в
+    /// действие, а не в стек (LR-1)
+    static func xpcFailureText(_ description: String) -> String {
+        let d = description.lowercased()
+        if d.contains("4099") || d.contains("cannot find implementation")
+            || d.contains("couldn't communicate") {
+            return "Демон несовместим с GUI или завис — «Обновить демон» (\(description))"
+        }
+        return "Демон недоступен: \(description)"
     }
 
     /// LR-24: доказательство успешной переустановки — снимок демона,
@@ -200,7 +231,7 @@ public final class DaemonClient {
             completion(false, "Демон не установлен. «Установить демон…»")
             return
         }
-        if Self.blocksV17Sync(daemonVersion: cachedDaemonVersion) {
+        if Self.blocksV17Sync(daemonVersion: cachedDaemonVersion, proto: cachedDaemonProto) {
             completion(false, "Установленный демон устарел для списка изменений — "
                             + "«Обновить демон» (синхронизация не отправлена)")
             return
@@ -213,7 +244,7 @@ public final class DaemonClient {
             let proxy = self.connect().remoteObjectProxyWithErrorHandler { [weak self] error in
                 self?.dropConnection()
                 self?.cachedInstalled = nil
-                settle((false, "Демон недоступен: \(error.localizedDescription)"))
+                settle((false, Self.xpcFailureText(error.localizedDescription)))
             } as? AWGAppRouterDaemon
             proxy?.sync(enc(servers), appsJSON: enc(apps), listsJSON: enc(lists),
                         mode: mode.rawValue) { ok, msg in
@@ -231,7 +262,7 @@ public final class DaemonClient {
         guardXPC(fallback: (false, "демон не отвечает — «⟳ Обновить демон»")) { settle in
             let proxy = self.connect().remoteObjectProxyWithErrorHandler { [weak self] error in
                 self?.dropConnection()
-                settle((false, "Демон недоступен: \(error.localizedDescription)"))
+                settle((false, Self.xpcFailureText(error.localizedDescription)))
             } as? AWGAppRouterDaemon
             proxy?.setServer(id, enabled: enabled) { ok, msg in settle((ok, msg)) }
                 ?? settle((false, "демон недоступен"))
@@ -247,7 +278,7 @@ public final class DaemonClient {
         guardXPC(fallback: (false, "демон не отвечает — «⟳ Обновить демон»")) { settle in
             let proxy = self.connect().remoteObjectProxyWithErrorHandler { [weak self] error in
                 self?.dropConnection()
-                settle((false, "Демон недоступен: \(error.localizedDescription)"))
+                settle((false, Self.xpcFailureText(error.localizedDescription)))
             } as? AWGAppRouterDaemon
             proxy?.setAutoConnect(on) { ok, msg in settle((ok, msg)) }
                 ?? settle((false, "демон недоступен"))
@@ -265,7 +296,7 @@ public final class DaemonClient {
         guardXPC(fallback: (false, "демон не отвечает или устарел — «⟳ Обновить демон»")) { settle in
             let proxy = self.connect().remoteObjectProxyWithErrorHandler { [weak self] error in
                 self?.dropConnection()
-                settle((false, "Демон недоступен: \(error.localizedDescription)"))
+                settle((false, Self.xpcFailureText(error.localizedDescription)))
             } as? AWGAppRouterDaemon
             proxy?.setGlobalTunnel(choice) { ok, msg in settle((ok, msg)) }
                 ?? settle((false, "демон недоступен"))
@@ -292,7 +323,7 @@ public final class DaemonClient {
             self.guardXPC(fallback: (false, "демон не отвечает — «⟳ Обновить демон» перезапустит его")) { settle in
                 let proxy = self.connect().remoteObjectProxyWithErrorHandler { [weak self] error in
                     self?.dropConnection()
-                    settle((false, "Демон недоступен: \(error.localizedDescription)"))
+                    settle((false, Self.xpcFailureText(error.localizedDescription)))
                 } as? AWGAppRouterDaemon
                 proxy?.powerOff { ok, msg in settle((ok, msg)) }
                     ?? settle((false, "демон недоступен"))
@@ -313,6 +344,7 @@ public final class DaemonClient {
             } ?? settle(nil)
         } completion: { s in
             if let v = s?.daemonVersion, !v.isEmpty { self.cachedDaemonVersion = v }
+            if let p = s?.proto, p != "0" { self.cachedDaemonProto = p }
             completion(s)
         }
     }
@@ -393,6 +425,7 @@ public final class DaemonClient {
                     // кэш версии обновляем ВСЕГДА, баннер «устарел» пересчитается
                     // по честным данным — иначе он врал ещё минуту после установки
                     if !s.daemonVersion.isEmpty { self.cachedDaemonVersion = s.daemonVersion }
+                    if s.proto != "0" { self.cachedDaemonProto = s.proto }
                     self.onState?(s)
                 }
                 completion(alive, alive ? "демон установлен и запущен"
