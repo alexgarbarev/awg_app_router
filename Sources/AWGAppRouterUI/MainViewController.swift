@@ -457,7 +457,8 @@ public final class MainViewController: NSViewController {
         b.title = ""
         b.bezelStyle = .texturedRounded
         b.imagePosition = .imageOnly
-        let cfg = NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
+        // −10% по живому замечанию на 1.1.11: 15pt выглядело крупно в баре
+        let cfg = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold)
         b.image = NSImage(systemSymbolName: "arrow.clockwise",
                           accessibilityDescription: "Обновить статус")?
             .withSymbolConfiguration(cfg)
