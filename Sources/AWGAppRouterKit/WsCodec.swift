@@ -21,6 +21,9 @@ public struct WsCodec {
     private var buf = Data()
     private var fragOp: UInt8 = 0          // opcode первого кадра сеанса продолжения
     private var frag = Data()
+    /// RED-стаб цикла (G-5 ревью LR-27): GREEN выставляет смысл — поток
+    /// разваливается (сессия рвётся) на длинах за пределами доверия
+    public private(set) var malformed = false
 
     public init() {}
 

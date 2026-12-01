@@ -2,44 +2,44 @@ import XCTest
 @testable import AWGAppRouterKit
 
 /// LR-27 (событийная модель, шаг 1 плана docs/plan-event-model.md): парсер
-/// PF_ROUTE-сообщений. Байты собраны поDarwin-структурам (SDK net/if.h:
-/// ifa_msghdr = 20 байт с паддингом под ifam_metric; xnu bsd/net/if.h:
-/// if_announce_msghdr, RTM_IFANNOUNCE=0x10, version=0) — ВЕКТОРЫ ЧЕСТНО
-/// скроены по структурам, а не сняты живьём: PF_ROUTE читается без root,
-/// но ГЕНЕРИРОВАТЬ смену адреса без root нельзя, а живую конфигурацию
-/// пользователя трогать было нельзя (он спал). Первый живой сверочный дамп
-/// снимется debug-гейтом демона при ближайшем реальном bounce (отмечено в
-/// ledger); один ВЕЩЕСТВЕННЫЙ вектор здесь есть — реальный 120-байтовый
-/// буфер RTM_MISS, снятый пассивным слушателем 01.12 (должен корректно
-/// ПРОПУСКАТЬСЯ по stride — так живые байты проверяют рамку парсера).
+/// PF_ROUTE-сообщений. Вектор сборки байтов — СМЕРИТЕЛЬНЫЕ offsetof, снятые
+/// компиляцией C-замера против SDK этой машины (cc + stddef.h), а не «по
+/// памяти о заголовках»: sockaddr_in.sin_addr=4, sockaddr_in6.sin6_addr=8,
+/// sockaddr_dl.sdl_nlen=5/sdl_data=8, ifa_msghdr.addrs=4/index=12.
+/// УРОК ПЕРВОЙ РЕВЮШКИ: прежние векторы были скроены ПО ПАРСЕРУ (адрес в
+/// 8..11 — это sin_zero) и были самосогласованно-зелёными: зелёный тест
+/// wire-формат не доказывает. RTM_IFANNOUNCE (0x10) в публичных заголовках
+/// ОТСУТСТВУЕТ (в SDK это RTM_DELMADDR), xnu-layout приватен и неподтвердим —
+/// содержимое НЕ парсим (решение ревью LR-27 G-3/G-4): смерть нашего tun
+/// будит демона честным RTM_DELADDR нашего адреса вместе с интерфейсом.
+/// Живые NEWADDR/DELADDR по-прежнему снимаются debug-гейтом route-debug.
 final class RouteMessageTests: XCTestCase {
 
-    // MARK: - сборщики байтов (только константы Darwin, см. net/route.h)
+    // MARK: - сборщики байтов (offsetof по SDK, см. шапку)
 
-    private let RTM_ADD: UInt8 = 1
     private let RTM_MISS: UInt8 = 7
     private let RTM_NEWADDR: UInt8 = 0xC
     private let RTM_DELADDR: UInt8 = 0xD
     private let RTM_IFINFO: UInt8 = 0xE
-    private let RTM_IFANNOUNCE: UInt8 = 0x10
+    private let RTM_DELMADDR: UInt8 = 0x10
     private let RTA_DST: UInt32 = 0x1
+    private let RTA_GATEWAY: UInt32 = 0x4
     private let RTA_NETMASK: UInt32 = 0x4
     private let RTA_IFP: UInt32 = 0x10
     private let RTA_IFA: UInt32 = 0x20
     private let RTA_BRD: UInt32 = 0x80
 
-    private func roundup(_ n: Int) -> Int { (n + 3) & ~3 }
-
-    /// sockaddr_in (sa_len=16): 0,1=len, 2=family, 4..7=порт, 8..11=адрес
-    private func in4(_ ip: String) -> Data {
+    /// sockaddr_in (SDK: len@0 family@1 port@2..3 addr@4..7 sin_zero@8..15)
+    private func in4(_ ip: String, port: UInt16 = 0) -> Data {
         var d = Data(count: 16)
         d[0] = 16; d[1] = 2 /* AF_INET */
+        d[2] = UInt8(port >> 8); d[3] = UInt8(port & 0xff)
         let parts = ip.split(separator: ".").map { UInt8($0)! }
-        for (i, p) in parts.enumerated() { d[8 + i] = p }
+        for (i, p) in parts.enumerated() { d[4 + i] = p }
         return d
     }
 
-    /// sockaddr_in6 (sa_len=28): 0=len, 1=family, 8..23=адрес
+    /// sockaddr_in6 (SDK: sin6_addr@8)
     private func in6(_ bytes: [UInt8]) -> Data {
         var d = Data(count: 28)
         d[0] = 28; d[1] = 30 /* AF_INET6 */
@@ -47,20 +47,24 @@ final class RouteMessageTests: XCTestCase {
         return d
     }
 
-    /// sockaddr_dl (имя интерфейса): sdl_nlen в байте 6, имя с байта 12
-    private func link(_ index: Int, _ name: String) -> Data {
-        var d = Data(count: 12)
+    /// sockaddr_dl (SDK: len@0 fam@1 index@2..3 type@4 nlen@5 alen@6 slen@7,
+    /// имя в sdl_data@8 — как LLADDR)
+    private func link(_ index: Int, _ name: String, alen: Int = 0) -> Data {
         let nb = Array(name.utf8)
-        d[0] = UInt8(12 + nb.count)
+        var d = Data(count: 8)
+        d[0] = UInt8(8 + nb.count + alen)
         d[1] = 18 /* AF_LINK */
         d[2] = UInt8(index & 0xff); d[3] = UInt8((index >> 8) & 0xff)
-        d[6] = UInt8(nb.count)
+        d[5] = UInt8(nb.count)
+        d[6] = UInt8(alen)
         d.append(contentsOf: nb)
+        d.append(contentsOf: [UInt8](repeating: 0xAA, count: alen)) // MAC-шум
         while d.count % 4 != 0 { d.append(0) }
         return d
     }
 
-    /// ifa_msghdr (20 байт) + обход addrs в порядке битов RTA_*
+    /// ifa_msghdr (20 байт: SDK addrs@4 flags@8 index@12) + sockaddr'ы
+    /// в порядке обхода битов RTA_*
     private func addrMessage(type: UInt8, index: Int, addrs: UInt32,
                              fields: [(UInt32, Data)]) -> Data {
         var fields = fields
@@ -77,24 +81,10 @@ final class RouteMessageTests: XCTestCase {
         return d
     }
 
-    /// xnu bsd/net/if.h if_announce_msghdr: msglen@0 ver@2 type@3 idx@4
-    /// what(int)@8 name@12 (IFNAMSIZ=16) desc@28 (32) pad@60 (4) — фикс. 64
-    private func announceMessage(what: Int, index: Int, name: String,
-                                 version: UInt8 = 0) -> Data {
-        var d = Data(count: 64)
-        d[0] = 64
-        d[2] = version; d[3] = RTM_IFANNOUNCE
-        d[4] = UInt8(index & 0xff); d[5] = UInt8((index >> 8) & 0xff)
-        d[8] = UInt8(what & 0xff)
-        let nb = Array(name.utf8).prefix(15)
-        d.replaceSubrange(12..<(12 + nb.count), with: nb)
-        return d
-    }
-
     private func ifinfoMessage(index: Int, flags: UInt32) -> Data {
         var d = Data(count: 24)
         d[0] = 24; d[2] = 5; d[3] = RTM_IFINFO
-        d[8...11] = Data(flags.littleEndianBytes)
+        d[8] = UInt8(flags & 0xff); d[9] = UInt8((flags >> 8) & 0xff)
         d[12] = UInt8(index & 0xff); d[13] = UInt8((index >> 8) & 0xff)
         return d
     }
@@ -124,6 +114,29 @@ final class RouteMessageTests: XCTestCase {
                                     addresses: ["10.99.99.2"])])
     }
 
+    func testIPv4AddrIsReadFromSinAddrNotSinZero() {
+        // G-1 (ревью LR-27): адрес на offset 4 (SDK offsetof), Байты 8..15 —
+        // sin_zero: если парсер читает их, живой NEWADDR даёт 0.0.0.0 и
+        // монитор мёртв. Отличимый порт+обнулённый sin_zero ловят сдвиг.
+        var sock = in4("10.99.99.2")
+        sock[8...15] = Data(repeating: 0, count: 8)
+        let m = addrMessage(type: RTM_NEWADDR, index: 27, addrs: RTA_IFA,
+                            fields: [(RTA_IFA, sock)])
+        XCTAssertEqual(RouteMessage.parse(m).first?.addresses, ["10.99.99.2"],
+                       "читаем sin_addr@4; sin_zero@8 — нули, не адрес")
+    }
+
+    func testLinkNameFromSdlDataNotFourBytesLater() {
+        // G-2: имя в sdl_data@8 (LLADDR), nlen@5; на alen>0 (en0-style) имя
+        // всё равно до MAC'а, а не со сдвигом
+        let m = addrMessage(type: RTM_DELADDR, index: 9, addrs: RTA_IFP,
+                            fields: [(RTA_IFP, link(9, "utun9", alen: 6))])
+        guard case let .delAddress(_, n, _)? = RouteMessage.parse(m).first else {
+            return XCTFail("событие не разобрано")
+        }
+        XCTAssertEqual(n, "utun9")
+    }
+
     func testIPv6SockaddrParsed() {
         // fe80::1 — sockaddr_in6 (28 байт) с sa_len=28: рамка addrs не съедет
         var b = [UInt8](repeating: 0, count: 16)
@@ -135,11 +148,21 @@ final class RouteMessageTests: XCTestCase {
         XCTAssertEqual(ev.first?.addresses, ["fe80::1"])
     }
 
-    func testInterfaceAnnounceAttachAndDetach() {
-        XCTAssertEqual(RouteMessage.parse(announceMessage(what: 0, index: 27, name: "utun5")),
-                       [.interfaceAttached(index: 27, name: "utun5")])
-        XCTAssertEqual(RouteMessage.parse(announceMessage(what: 2, index: 27, name: "utun5")),
-                       [.interfaceDetached(index: 27, name: "utun5")])
+    func testType16NeverParsedWhateverItIs() {
+        // G-3/G-4: 0x10 — это И RTM_DELMADDR (SDK route.h:213, публично!),
+        // announce-layout приватен и неподтверждён. Никакого содержимого:
+        // ни «гипотетический announce» (64B, what@8), ни реальный multicast-
+        // delete в ifa-формате с ADDRESS'ами — всё мимо (фильтр пробуждения
+        // на адресных битах не должен ловить чужие рамками).
+        var ghost = Data(count: 64)
+        ghost[0] = 64; ghost[2] = 0; ghost[3] = RTM_DELMADDR
+        ghost[4] = 27
+        ghost[8] = 0 // «attach» по старой гипотезе
+        ghost.replaceSubrange(12..<17, with: Array("utun5".utf8))
+        XCTAssertEqual(RouteMessage.parse(ghost), [])
+        let realMcast = addrMessage(type: RTM_DELMADDR, index: 27, addrs: RTA_IFA,
+                                    fields: [(RTA_IFA, in4("224.0.0.1"))])
+        XCTAssertEqual(RouteMessage.parse(realMcast), [])
     }
 
     func testInterfaceInfoFlagsExposed() {
@@ -151,7 +174,11 @@ final class RouteMessageTests: XCTestCase {
     func testUnknownAndOtherTypesSkippedByRealBytes() {
         // ВЕЩЕСТВЕННЫЙ вектор: живой 120-байтовый RTM_MISS-буфер, снятый
         // пассивным слушателем PF_ROUTE на этой машине 01.12 (HEX из дампа).
-        // Парсер обязан вернуть [] и не зависнуть на рамке.
+        // Парсер обязан вернуть [] и не зависнуть на рамке. Честно о байтах:
+        // ver@2=5, type@3=7 (RTM_MISS), rtm_addrs@12=RTA_DST — в хвосте
+        // обрезанный дампом sockaddr_rtsock_in6 (0x1c 0x1e на 116) со
+        // СВОИМ адресом 2001:4860:4860::8888 на +8: живой байтовый узор
+        // подтверждает порядок заголовка и v6-адреса, хотя тип сбрасывается.
         let hex = "7800050700000000400000000100000000000000000000000000000000000000"
             + "0000000000000000000000000000000000000000000000000000000000000000"
             + "000000000000000000000000000000000000000000000000000000001c1e0000"
@@ -160,25 +187,26 @@ final class RouteMessageTests: XCTestCase {
         while let a = it.next(), let b = it.next(),
               let byte = UInt8(String([a, b]), radix: 16) { s.append(byte) }
         XCTAssertEqual(s.count, 120)
+        XCTAssertEqual(s[2], 5); XCTAssertEqual(s[3], RTM_MISS)
         XCTAssertEqual(RouteMessage.parse(s), [])
     }
 
     func testMultipleMessagesInOneRead() {
         // один read() может нести несколько сообщений — все разбираются,
         // чужие (RTM_ADD) пропускаются без сдвига рамки
-        let a = announceMessage(what: 0, index: 9, name: "gif0")
         var buf = ifinfoMessage(index: 27, flags: 0x41)
-        buf.append(a)
+        buf.append(addrMessage(type: RTM_DELADDR, index: 9, addrs: RTA_IFA,
+                               fields: [(RTA_IFA, in4("10.5.5.5"))]))
         var foreign = Data(count: 16)
-        foreign[0] = 16; foreign[2] = 5; foreign[3] = RTM_ADD
+        foreign[0] = 16; foreign[2] = 5; foreign[3] = 1 /* RTM_ADD */
         buf.append(foreign)
         XCTAssertEqual(RouteMessage.parse(buf),
                        [.interfaceChanged(index: 27, flags: 0x41),
-                        .interfaceAttached(index: 9, name: "gif0")])
+                        .delAddress(index: 9, name: nil, addresses: ["10.5.5.5"])])
     }
 
     func testTruncatedMessageDroppedNotCrash() {
-        // msglen обещает 60, данных 30 — сообщение неполное, выбрасываем,
+        // msglen обещает больше, чем данных — сообщение неполное, выбрасываем,
         // а не читаем за границей (раньше парсеры на такое падали)
         var m = addrMessage(type: RTM_NEWADDR, index: 27, addrs: RTA_IFP | RTA_IFA,
                             fields: [(RTA_IFP, link(27, "utun4")),
@@ -188,8 +216,8 @@ final class RouteMessageTests: XCTestCase {
     }
 
     func testAddressBeyondMessageLengthIgnored() {
-        // addrs=RTA_IFP|RTA_IFA, но второй sockaddr физически в пределах msglen,
-        // а третий (RTA_BRD заявлен) за границей — событие без BRD, не мусор
+        // addrs=RTA_IFP|RTA_IFA|RTA_BRD, но BRD физически за msglen —
+        // событие без BRD, не мусор
         let addrsAll = RTA_IFP | RTA_IFA | RTA_BRD
         var m = addrMessage(type: RTM_NEWADDR, index: 27, addrs: addrsAll,
                             fields: [(RTA_IFP, link(27, "utun4")),
@@ -214,12 +242,5 @@ final class RouteMessageTests: XCTestCase {
         let ev = RouteMessage.parse(m)
         XCTAssertEqual(ev.count, 1)
         XCTAssertEqual(ev.first?.addresses, [])
-    }
-}
-
-private extension UInt32 {
-    var littleEndianBytes: [UInt8] {
-        [UInt8(self & 0xff), UInt8((self >> 8) & 0xff),
-         UInt8((self >> 16) & 0xff), UInt8((self >> 24) & 0xff)]
     }
 }

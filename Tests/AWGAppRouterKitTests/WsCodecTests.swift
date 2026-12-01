@@ -101,4 +101,46 @@ final class WsCodecTests: XCTestCase {
         XCTAssertEqual(msgs.count, 1)
         XCTAssertEqual(msgs[0].text, "hi")
     }
+
+    // MARK: - G-5 (ревью LR-27): длины, которые убивают root-демон
+
+    func test64BitLengthOverflowFailsClosed() {
+        // 0x82 0x7f + восемь 0xff: «длина» 0x7FFF… — (v<<8) на Int либо
+        // ловушка арифметики (fatal!), либо переполненный range в subdata.
+        // Десять байт с локального порта роняли root-демон. Теперь: без
+        // краша, сессия рвётся (malformed), кадров нет.
+        var c = WsCodec()
+        var f = Data([0x82, 0x7F])
+        f.append(Data(repeating: 0xFF, count: 8))
+        XCTAssertTrue(c.feed(f).isEmpty)
+        XCTAssertTrue(c.malformed, "переполненная длина — разрыв сессии, не краш")
+    }
+
+    func testHugeLengthCappedNotBufferedForever() {
+        // валидная, но гигантская длина (2^40): накопитель ждал бы её вечность,
+        // buf рос бы на каждый feed — DoS памятью. Потолок 1 МиБ — malformed.
+        var c = WsCodec()
+        let f = Data([0x81, 0x7F, 0, 0, 0x10, 0, 0, 0, 0, 0])   // len = 1<<40
+        XCTAssertTrue(c.feed(f).isEmpty)
+        XCTAssertTrue(c.malformed)
+        // последующие байты не накапливаются: буфер выплюнут, кормёжка пуста
+        XCTAssertTrue(c.feed(Data(repeating: 0x41, count: 4096)).isEmpty)
+    }
+
+    func testControlFrameOverSpecLengthRejected() {
+        // RFC 6455 §5.5: control-кадр ≤125 байт. 16-битная длина у ping —
+        // либо злой сервер, либо рассинхрон потока: молча есть нельзя.
+        var c = WsCodec()
+        XCTAssertTrue(c.feed(Data([0x89, 126, 0x01, 0x00])).isEmpty)  // ping len=256
+        XCTAssertTrue(c.malformed)
+    }
+
+    func testNormalLengthsUnaffectedByCap() {
+        // потолок не должен ломать обычную дорогу: 126-байтовая длина живёт
+        var c = WsCodec()
+        var f = Data([0x81, 126, 0x01, 0x2C])               // text len=300
+        f.append(Data(repeating: 0x61, count: 300))
+        XCTAssertEqual(c.feed(f).count, 1)
+        XCTAssertFalse(c.malformed)
+    }
 }

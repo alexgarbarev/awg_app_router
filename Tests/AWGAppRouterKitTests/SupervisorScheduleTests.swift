@@ -40,9 +40,10 @@ final class SupervisorScheduleTests: XCTestCase {
 /// LR-27 шаг3: фильтр «это про НАШ туннель?» для PF_ROUTE-событий. macOS
 /// шлёт все изменения маршрутов/адресов системы (DHCP, Wi-Fi, awdl…) —
 /// будить супервизор на каждое нельзя (риск-реестр плана). Строгость:
-/// адресное событие — только точное совпадение с expectedAddr; attach/detach
-/// — только utun (других туннельных у нас нет); IFINFO без имени — false,
-/// его дедуплицирует резервный таймер.
+/// адресное событие — только точное совпадение с expectedAddr; IFINFO без
+/// имени — false, его дедуплицирует резервный таймер. Attach/detach ветки
+/// НЕТ (решение ревью LR-27 G-3/G-4): 0x10 в публичном SDK — RTM_DELMADDR,
+/// announce-layout неподтвердим; смерть tun будит нас RTM_DELADDR адреса.
 final class RouteTunFilterTests: XCTestCase {
     func testAddressEventMatchesOnlyOurAddress() {
         let e = RouteEvent.newAddress(index: 27, name: "utun4",
@@ -60,15 +61,6 @@ final class RouteTunFilterTests: XCTestCase {
         // редкий роуминг того же IP на en0 дедуплицирует tunUp() в тике
         let e = RouteEvent.newAddress(index: 1, name: "en0", addresses: ["10.99.99.2"])
         XCTAssertTrue(e.matchesTun(expectedAddr: "10.99.99.2/32"))
-    }
-
-    func testAnnounceOnlyUtunWakes() {
-        XCTAssertTrue(RouteEvent.interfaceAttached(index: 30, name: "utun5")
-            .matchesTun(expectedAddr: "10.99.99.2/32"))
-        XCTAssertTrue(RouteEvent.interfaceDetached(index: 30, name: "utun5")
-            .matchesTun(expectedAddr: "10.99.99.2/32"))
-        XCTAssertFalse(RouteEvent.interfaceAttached(index: 3, name: "bridge0")
-            .matchesTun(expectedAddr: "10.99.99.2/32"), "не туннель — спим")
     }
 
     func testInterfaceChangedNeverWakesAlone() {
