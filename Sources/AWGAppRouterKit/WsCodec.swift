@@ -21,9 +21,14 @@ public struct WsCodec {
     private var buf = Data()
     private var fragOp: UInt8 = 0          // opcode первого кадра сеанса продолжения
     private var frag = Data()
-    /// RED-стаб цикла (G-5 ревью LR-27): GREEN выставляет смысл — поток
-    /// разваливается (сессия рвётся) на длинах за пределами доверия
+    /// кадр за пределами доверия (переполненная/гигантская длина, control >125)
+    /// — поток больше не разбираем, владелец обязан порвать сессию (G-5:
+    /// десять байт с локального порта не имеют права ронять root-демон)
     public private(set) var malformed = false
+
+    /// потолок полезной нагрузки кадра: /proxies шлёт килобайтные JSON;
+    /// всё больше — враг или рассинхрон потока (DoS памятью/краш), рвём
+    static let maxFrame = 1 << 20
 
     public init() {}
 
@@ -31,6 +36,7 @@ public struct WsCodec {
     public mutating func feed(_ data: Data) -> [Frame] {
         buf.append(data)
         var out: [Frame] = []
+        guard !malformed else { buf = Data(); frag = Data(); return out }
         while true {
             guard buf.count >= 2 else { break }
             let b0 = buf[buf.startIndex]
@@ -46,10 +52,17 @@ public struct WsCodec {
                 off = 4
             } else if len == 127 {
                 guard buf.count >= 10 else { break }
-                var v = 0
-                for k in 2..<10 { v = (v << 8) | Int(buf[buf.startIndex + k]) }
-                len = v
+                // UInt64-накопитель + потолок: Int-сдвиг от 0x80.. давал
+                // арифметическую ловушку/отрицательную длину — fatal crash
+                var v: UInt64 = 0
+                for k in 2..<10 {
+                    v = (v << 8) | UInt64(buf[buf.startIndex + k])
+                    if v > UInt64(Self.maxFrame) { break }   // дальше только расти
+                }
+                guard v <= UInt64(Self.maxFrame) else { return fail() }
+                len = Int(v)
             }
+            if op >= 8, len > 125 { return fail() }   // RFC 6455 §5.5
             let maskLen = masked ? 4 : 0
             guard buf.count >= off + maskLen + len else { break } // ждём остаток
             var payload = buf.subdata(in: (buf.startIndex + off + maskLen)
@@ -108,5 +121,15 @@ public struct WsCodec {
         var d = Data(count: 4)
         for i in 0..<4 { d[i] = UInt8.random(in: 0...255) }
         return d
+    }
+
+    /// поток недостоверен: буферы в мусор, дальнейший разбор до rebuild'а
+    /// кодека прекращён (feed вернёт [])
+    private mutating func fail() -> [Frame] {
+        malformed = true
+        buf = Data()
+        frag = Data()
+        fragOp = 0
+        return []
     }
 }
