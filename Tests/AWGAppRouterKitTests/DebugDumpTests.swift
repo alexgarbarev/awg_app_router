@@ -63,8 +63,8 @@ final class DebugDumpTests: XCTestCase {
             let d = i == 0 ? a : b
             for n in 0..<100 { d.write("w\(i)-\(n)") }
         }
-        let lines = read(p).split(separator: "\n", omittingEmptySubsequences: false)
-        XCTAssertEqual(lines.count, 201)          // 200 строк + финальный \n
+        let lines = read(p).split(separator: "\n")   // терминальный \n пустой строки не даёт
+        XCTAssertEqual(lines.count, 200)
         let all = Set(lines.map(String.init))
         XCTAssertEqual(all.count, 200)            // ни одной склеенной строки
         XCTAssertTrue(all.isSubset(of: Set((0..<100).flatMap { n in ["w0-\(n)", "w1-\(n)"] })))

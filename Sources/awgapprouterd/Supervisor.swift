@@ -105,8 +105,9 @@ final class Supervisor {
     private var clashWSDirty = false
     private var clashWSTimer = false
     /// debug-гейт живых векторов парсера (файл etcDir/route-debug): дампы первых
-    /// сообщений в лог — снять настоящие NEWADDR/DELADDR при первом bounce
-    private var routeDebugLeft = 24
+    /// сообщений в root-only файл — снять настоящие NEWADDR/DELADDR при первом
+    /// bounce (живёт только на eventQ — там же, где drainRouteSocket)
+    private var routeDump: DebugDump?
     // «залипшие» direct-сокеты приложений: pf tuple-kill по событию
     private let resetQueue = DispatchQueue(label: "awgapprouter.socket-reset")
     private var resetInFlight = false
@@ -1167,13 +1168,14 @@ final class Supervisor {
         guard n > 0 else { return }
         let data = Data(bytes: buf, count: n)
         // живой вектор парсера: touch etcDir/route-debug — и первые 24
-        // сообщения (hex) уйдут в лог; снять настоящие NEWADDR/DELADDR при
-        // первом же bounce и вшить в тесты вместо кроеных по структурам
-        if routeDebugLeft > 0,
-           FileManager.default.fileExists(atPath: Paths.etcDir + "/route-debug") {
-            routeDebugLeft -= 1
-            NSLog("awgapprouterd: route-debug %@",
-                  data.map { String(format: "%02x", $0) }.joined())
+        // сообщения (hex) упадут в root-only route-debug.log; снять настоящие
+        // NEWADDR/DELADDR при первом же bounce и вшить в тесты вместо кроеных
+        // по структурам (файл, не лог: NSLog-дампы Tahoe режет в <private>)
+        if FileManager.default.fileExists(atPath: Paths.routeDebugGate) {
+            if routeDump == nil {
+                routeDump = DebugDump(path: Paths.routeDebugLog, budget: 24)
+            }
+            routeDump?.write("pfroute: " + DebugDump.hex(data))
         }
         let want = expectedAddr
         for ev in RouteMessage.parse(data) where ev.matchesTun(expectedAddr: want) {
@@ -1198,8 +1200,7 @@ final class Supervisor {
                 guard let self else { return false }
                 return self.runningBoxPid() != 0 && self.tunUp()
             },
-            onEvent: { [weak self] in self?.clashEventBounce() },
-            debugLog: { NSLog("awgapprouterd: route-debug %@", $0) }
+            onEvent: { [weak self] in self?.clashEventBounce() }
         )
         clashEvents = c
         c.start()

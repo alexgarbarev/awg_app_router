@@ -16,7 +16,6 @@ final class ClashEventsClient {
     private let shouldRun: () -> Bool
     /// прилетело осмысленное сообщение — супервизор обновит снимок (eventQ)
     private let onEvent: () -> Void
-    private let debugLog: (String) -> Void
 
     private var thread: Thread?
     private let fdLock = NSLock()
@@ -26,17 +25,16 @@ final class ClashEventsClient {
     /// владельце, лока с не нужен)
     private var stopSession = false
     /// debug-гейт формы payload (файл etcDir/route-debug — тот же): первые
-    /// сообщения в лог, снять живой формат форка при первом user-bounce
-    private var debugLeft = 8
+    /// сообщения в root-only route-debug.log, снять живой формат форка при
+    /// первом user-bounce (живёт только на clash-events-потоке)
+    private var wsDump: DebugDump?
 
     init(secret: @escaping () -> String,
          shouldRun: @escaping () -> Bool,
-         onEvent: @escaping () -> Void,
-         debugLog: @escaping (String) -> Void) {
+         onEvent: @escaping () -> Void) {
         self.secret = secret
         self.shouldRun = shouldRun
         self.onEvent = onEvent
-        self.debugLog = debugLog
     }
 
     func start() {
@@ -186,10 +184,11 @@ final class ClashEventsClient {
                 stopSession = true
                 return
             }
-            if debugLeft > 0,
-               FileManager.default.fileExists(atPath: Paths.etcDir + "/route-debug") {
-                debugLeft -= 1
-                debugLog("ws: " + String(f.text?.prefix(300) ?? "<bin \(f.payload.count)>"))
+            if FileManager.default.fileExists(atPath: Paths.routeDebugGate) {
+                if wsDump == nil {
+                    wsDump = DebugDump(path: Paths.routeDebugLog, budget: 8)
+                }
+                wsDump?.write("ws: " + String(f.text?.prefix(300) ?? "<bin \(f.payload.count)>"))
             }
             if f.text != nil || f.opcode == 2 { onEvent() }   // прикладное сообщение
         }

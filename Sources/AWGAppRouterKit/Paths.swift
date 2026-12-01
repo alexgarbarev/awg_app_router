@@ -35,6 +35,11 @@ public enum Paths {
     /// GUI); удалённый сервер СОХРАНЯЕТся как выбор — sel-global уходит в block
     /// («молчит WAN»), автоослабления нет, побег — выбор «Напрямую» в GUI.
     public static let globalChoice = "/etc/awgapprouter/global_choice"
+    /// debug-гейт живых wire-дампов (файл есть = дампим); вывод — рядом:
+    public static let routeDebugGate = "/etc/awgapprouter/route-debug"
+    /// route-debug.log: root-only (0600), бюджет на источник (см. DebugDump).
+    /// On-disk, а не лог: NSLog-дампы Tahoe режет в <private>.
+    public static let routeDebugLog = "/etc/awgapprouter/route-debug.log"
     /// секрет clash_api (MAJ-2): генерируется демоном при первом boot, 0600 root.
     /// Захардкоженный секрет позволял любому локальному процессу крутить
     /// селекторы трафика через TCP-петлю 127.0.0.1:39080.
