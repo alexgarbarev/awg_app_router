@@ -92,14 +92,14 @@ final class RuleEnableOrderTests: XCTestCase {
         off.enabled = false
         let r = try routeRules(builder(apps: [on, off]))
         let d = try dnsRules(builder(apps: [on, off]))
-        func hits(_ rules: [[String: Any]], _ sub: String) -> Int {
-            rules.filter {
-                String(data: JSONSerialization.data(withJSONObject: $0), encoding: .utf8)!
+        func hits(_ rules: [[String: Any]], _ sub: String) throws -> Int {
+            try rules.filter {
+                String(data: try JSONSerialization.data(withJSONObject: $0), encoding: .utf8)!
                     .contains(sub) }.count
         }
-        XCTAssertEqual(hits(r, "A\\\\.app"), 1, "включённое правило на месте")
-        XCTAssertEqual(hits(r, "B\\\\.app"), 0, "выключенное приложение не даёт route-правил")
-        XCTAssertEqual(hits(d, "B\\\\.app"), 0, "и dns-правил (зеркало)")
+        XCTAssertEqual(try hits(r, "A\\\\.app"), 1, "включённое правило на месте")
+        XCTAssertEqual(try hits(r, "B\\\\.app"), 0, "выключенное приложение не даёт route-правил")
+        XCTAssertEqual(try hits(d, "B\\\\.app"), 0, "и dns-правил (зеркало)")
     }
 
     func testDisabledListEmitsNoRules() throws {
@@ -108,15 +108,15 @@ final class RuleEnableOrderTests: XCTestCase {
         let on = AddressRule(name: "on", domains: ["ok.example"])
         let r = try routeRules(builder(lists: [off, on]))
         let d = try dnsRules(builder(lists: [off, on]))
-        func hits(_ rules: [[String: Any]], _ sub: String) -> Int {
-            rules.filter {
-                String(data: JSONSerialization.data(withJSONObject: $0), encoding: .utf8)!
+        func hits(_ rules: [[String: Any]], _ sub: String) throws -> Int {
+            try rules.filter {
+                String(data: try JSONSerialization.data(withJSONObject: $0), encoding: .utf8)!
                     .contains(sub) }.count
         }
-        XCTAssertEqual(hits(r, "banned.example"), 0)
-        XCTAssertEqual(hits(r, "ok.example"), 1)
-        XCTAssertEqual(hits(d, "banned.example"), 0)
-        XCTAssertEqual(hits(d, "ok.example"), 1)
+        XCTAssertEqual(try hits(r, "banned.example"), 0)
+        XCTAssertEqual(try hits(r, "ok.example"), 1)
+        XCTAssertEqual(try hits(d, "banned.example"), 0)
+        XCTAssertEqual(try hits(d, "ok.example"), 1)
     }
 
     func testDisabledEntityKeepsSelectorTag() throws {

@@ -135,4 +135,43 @@ final class RuleToggleOrderUITests: XCTestCase {
         vc.moveListRow(from: 0, to: 1)
         XCTAssertEqual(Store.shared.lists.map(\.name), ["loff", "lon"])
     }
+
+    func testRowDragPayloadRoundTripsThroughPasteboard() throws {
+        // writer → pasteboard → payload: тот же путь, что внутри drag-операции;
+        // payload различает таблицы, чтобы drag из «Списков» не долетал до «Приложений»
+        let apps = try table(withColumn: "on")
+        let lists = try table(withColumn: "lon")
+        let pb = NSPasteboard(name: .init("test.rowdrag"))
+        guard let w = vc.tableView(apps, pasteboardWriterForRow: 1) else {
+            return XCTFail("нет writer у строки приложений")
+        }
+        pb.writeObjects([w])
+        let p1 = try XCTUnwrap(MainViewController.rowDragPayload(pb))
+        XCTAssertEqual(p1.kind, "app")
+        XCTAssertEqual(p1.index, 1)
+        let pb2 = NSPasteboard(name: .init("test.rowdrag2"))
+        if let w2 = vc.tableView(lists, pasteboardWriterForRow: 0) {
+            pb2.writeObjects([w2])
+        }
+        let p2 = try XCTUnwrap(MainViewController.rowDragPayload(pb2))
+        XCTAssertEqual(p2.kind, "list")
+        XCTAssertEqual(p2.index, 0)
+        let pb3 = NSPasteboard(name: .init("test.rowdrag3"))
+        pb3.writeObjects(["не наше" as NSString])
+        XCTAssertNil(MainViewController.rowDragPayload(pb3))
+    }
+
+    func testAdjustedDropIndexFollowsTableToolSemantics() {
+        // destination — строка под курсором; итоговый индекс после удаления
+        // источника — на единицу меньше, если вставка ниже источника
+        // (классика TableTool)
+        XCTAssertEqual(MainViewController.adjustedDropIndex(from: 0, destination: 0, rowCount: 2), 0)
+        XCTAssertEqual(MainViewController.adjustedDropIndex(from: 0, destination: 1, rowCount: 2), 0,
+                       "бросок «прямо под себя» — без перестановки")
+        XCTAssertEqual(MainViewController.adjustedDropIndex(from: 0, destination: 2, rowCount: 2), 1,
+                       "в конец — последний индекс")
+        XCTAssertEqual(MainViewController.adjustedDropIndex(from: 1, destination: 0, rowCount: 2), 0)
+        XCTAssertEqual(MainViewController.adjustedDropIndex(from: 0, destination: -1, rowCount: 2), 1,
+                       "мимо строк — прижать к концу")
+    }
 }

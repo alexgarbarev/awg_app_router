@@ -28,11 +28,12 @@ final class StoreEnableMoveTests: XCTestCase {
         Store.shared.setAppEnabled(false, at: 1)
         XCTAssertFalse(Store.shared.apps[1].enabled)
         XCTAssertTrue(Store.shared.apps[0].enabled)
-        // на диске — тот же тумбл (демон читает этот JSON)
-        let disk = try JSONDecoder().decode([AppRule].self,
-              from: (try? Data(contentsOf: stateURL)) ?? Data())
-        XCTAssertEqual(disk.count, 2)
-        XCTAssertFalse(disk[1].enabled)
+        // на диске — тот же тумбл (демон читает этот JSON через GUI→XPC)
+        let root = try JSONSerialization.jsonObject(with: Data(contentsOf: stateURL))
+            as? [String: Any]
+        let diskApps = (root?["apps"] as? [[String: Any]]) ?? []
+        XCTAssertEqual(diskApps.count, 2)
+        XCTAssertEqual(diskApps[1]["enabled"] as? Bool, false)
         Store.shared.reload()
         XCTAssertFalse(Store.shared.apps[1].enabled, "тумбл переживает перезагрузку")
         Store.shared.setAppEnabled(true, at: 1)
