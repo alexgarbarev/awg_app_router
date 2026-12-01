@@ -77,19 +77,18 @@ final class RouteMessageTests: XCTestCase {
         return d
     }
 
+    /// xnu bsd/net/if.h if_announce_msghdr: msglen@0 ver@2 type@3 idx@4
+    /// what(int)@8 name@12 (IFNAMSIZ=16) desc@28 (32) pad@60 (4) — фикс. 64
     private func announceMessage(what: Int, index: Int, name: String,
                                  version: UInt8 = 0) -> Data {
-        var d = Data(count: 12)
-        let nb = Array(name.utf8)
-        let total = roundup(12 + nb.count + 32 + 4)
-        d[0] = UInt8(total & 0xff); d[1] = UInt8((total >> 8) & 0xff)
+        var d = Data(count: 64)
+        d[0] = 64
         d[2] = version; d[3] = RTM_IFANNOUNCE
         d[4] = UInt8(index & 0xff); d[5] = UInt8((index >> 8) & 0xff)
-        d.append(contentsOf: UInt32(what).littleEndianBytes)
-        d.append(contentsOf: nb)
-        while d.count < 12 + 16 { d.append(0) }        // ifn_name = IFNAMSIZ(16)
-        d.append(Data(repeating: 0, count: 32 + 4))    // ifn_desc + pad
-        return d.prefix(roundup(12 + nb.count + 32 + 4))
+        d[8] = UInt8(what & 0xff)
+        let nb = Array(name.utf8).prefix(15)
+        d.replaceSubrange(12..<(12 + nb.count), with: nb)
+        return d
     }
 
     private func ifinfoMessage(index: Int, flags: UInt32) -> Data {
@@ -191,14 +190,15 @@ final class RouteMessageTests: XCTestCase {
     func testAddressBeyondMessageLengthIgnored() {
         // addrs=RTA_IFP|RTA_IFA, но второй sockaddr физически в пределах msglen,
         // а третий (RTA_BRD заявлен) за границей — событие без BRD, не мусор
-        var m = addrMessage(type: RTM_NEWADDR, index: 27,
-                            addrs: RTA_IFP | RTA_IFA | RTA_BRD,
+        let addrsAll = RTA_IFP | RTA_IFA | RTA_BRD
+        var m = addrMessage(type: RTM_NEWADDR, index: 27, addrs: addrsAll,
                             fields: [(RTA_IFP, link(27, "utun4")),
                                      (RTA_IFA, in4("10.99.99.2"))])
-        m[m.range(in: m.startIndex..<m.startIndex + 8)] = Data([
-            UInt8(m.count & 0xff), UInt8((m.count >> 8) & 0xff), 5, RTM_NEWADDR,
-            UInt8((RTA_IFP | RTA_IFA | RTA_BRD) & 0xff),
-            UInt8(((RTA_IFP | RTA_IFA | RTA_BRD) >> 8) & 0xff), 0, 0])
+        let len = UInt16(m.count)
+        m[0] = UInt8(len & 0xff)
+        m[1] = UInt8(len >> 8)
+        m[4] = UInt8(addrsAll & 0xff)
+        m[5] = UInt8((addrsAll >> 8) & 0xff)
         XCTAssertEqual(RouteMessage.parse(m),
                        [.newAddress(index: 27, name: "utun4",
                                     addresses: ["10.99.99.2"])])
