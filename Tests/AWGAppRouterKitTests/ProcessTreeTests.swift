@@ -127,6 +127,29 @@ final class ProcessTreeTests: XCTestCase {
                       "тумбл выключен — конфиг обязан быть побайтово как до LR-6")
     }
 
+    /// Живой кейс 01.12: Terminal.app→vpn2, bash→vpn1, curl из bash пошёл в
+    /// vpn1. Механизм — НЕ «ближайший предок» (ядро матчит ЛЮБОЙ элемент
+    /// цепочки), а порядок правил: sing-box берёт первое совпавшее, а мы
+    /// штампуем правила в порядке строк таблицы. Значит при перестановке
+    /// строк победил бы Terminal. Семантику фиксируем тестом.
+    func testChainPrecedenceIsRowOrder() throws {
+        let bash = AppRule(name: "bash", path: "/bin/bash", bundlePath: nil,
+                           includeChildren: false, isCLI: true, processTree: true)
+        let term = AppRule(name: "Terminal", path: "/Applications/Terminal.app/Contents/MacOS/Terminal",
+                           bundlePath: "/Applications/Terminal.app", processTree: true)
+        let data = try builder(apps: [bash, term]).buildJSON().data(using: .utf8)!
+        let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+        let rules = ((root["route"] as? [String: Any])?["rules"] as? [[String: Any]]) ?? []
+        func chainIndex(_ regex: String) -> Int? {
+            rules.firstIndex { (($0["process_chain_regex"] as? [String]) ?? []).contains(regex) }
+        }
+        let bashAt = try XCTUnwrap(chainIndex("(^|/)bash$"), "цепочки bash нет в rules")
+        let termAt = try XCTUnwrap(chainIndex("^/Applications/Terminal\\.app/.*"),
+                                   "цепочки Terminal нет в rules")
+        XCTAssertLessThan(bashAt, termAt,
+            "цепочки обеих строк матчают curl — первым обязан идти верхний ряд таблицы")
+    }
+
     func testCLIChainRegexEscapesName() throws {
         // «имя» приходит из имени бинаря и может содержать метасимволы
         let cli = AppRule(name: "my.tool+2", path: "/usr/local/bin/my.tool+2",
