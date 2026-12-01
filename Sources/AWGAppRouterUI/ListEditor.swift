@@ -6,6 +6,11 @@ import AWGAppRouterKit
 /// строки не уедут в ядро (пустые/дубли/битые CIDR) — строки при этом НЕ
 /// удаляются молча, пользователь сам решает что поправить (класс F-3).
 final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
+    /// диалог не resizable: ширина константа, и именно поэтому
+    /// preferredMaxLayoutWidth сводки можно задать один раз явно
+    private static let dialogWidth: CGFloat = 470
+    private static let margin: CGFloat = 16
+
     private let nameField = NSTextField(string: "")
     private let domainsView = NSTextView()
     private let cidrsView = NSTextView()
@@ -24,6 +29,7 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         e.build(initial: initial, servers: servers)
         NSApp.activate(ignoringOtherApps: true)
         let resp = NSApp.runModal(for: e.window)
+        e.window.orderOut(nil)   // гигиена (ревью): не полагаться на ARC-деаллокацию
         if resp == .OK { return e.assemble() }
         return nil
     }
@@ -35,7 +41,7 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
     func build(initial: AddressRule?, servers: [ServerSpec]) {
         original = initial
         items = ListsUI.popupItems(servers: servers, orphan: initial?.serverID ?? "")
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 470, height: 520),
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: Self.dialogWidth, height: 520),
                           styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = initial == nil ? "Новый список" : "Список: \(initial!.name)"
         window.delegate = self
@@ -68,6 +74,13 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         summaryLabel.font = .systemFont(ofSize: 11)
         summaryLabel.textColor = .secondaryLabelColor
         summaryLabel.identifier = NSUserInterfaceItemIdentifier("le-summary")
+        // LR-4 / ревью Геннадия №1: переносная label отдаёт честную
+        // intrinsic height только при известной ширине. Окно не resizable,
+        // ширина 470−2·16 — константа, задаём её явно: без этого в любом
+        // измерении сводка оставалась «одной строкой» и слежение высоты
+        // было no-op
+        summaryLabel.preferredMaxLayoutWidth = Self.dialogWidth - 2 * Self.margin
+        summaryLabel.translatesAutoresizingMaskIntoConstraints = false
 
         okButton.bezelStyle = .rounded
         okButton.keyEquivalent = "\r"
@@ -79,13 +92,15 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         cancelButton.target = self
         cancelButton.action = #selector(cancelPressed)
         cancelButton.identifier = NSUserInterfaceItemIdentifier("le-cancel")
-        let buttons = NSStackView(views: [summaryLabel, NSView(), cancelButton, okButton])
+        // сводка больше НЕ внутри ряда кнопок: общей строкой она оборачивалась
+        // только «в живом» layout, а измерение её не видело — рост/сжатие
+        // окна было конфликтом resolution (тот же класс LR-4)
+        let buttons = NSStackView(views: [NSView(), cancelButton, okButton])
         buttons.orientation = .horizontal
         buttons.alignment = .centerY
         buttons.spacing = 8
         buttons.translatesAutoresizingMaskIntoConstraints = false
         buttons.identifier = NSUserInterfaceItemIdentifier("le-buttons")
-        summaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let dTitle = NSTextField(labelWithString: "Домены (и поддомены)")
         let cTitle = NSTextField(labelWithString: "IP / CIDR")
@@ -110,7 +125,7 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         routeRow.identifier = NSUserInterfaceItemIdentifier("le-route")
 
         let content = NSView()
-        for v in [nameField, dTitle, dScroll, cTitle, cScroll, routeRow, buttons] {
+        for v in [nameField, dTitle, dScroll, cTitle, cScroll, routeRow, summaryLabel, buttons] {
             content.addSubview(v)
         }
         NSLayoutConstraint.activate([
@@ -137,7 +152,11 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
             routeRow.topAnchor.constraint(equalTo: cScroll.bottomAnchor, constant: 12),
             routeRow.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
 
-            buttons.topAnchor.constraint(equalTo: routeRow.bottomAnchor, constant: 14),
+            summaryLabel.topAnchor.constraint(equalTo: routeRow.bottomAnchor, constant: 12),
+            summaryLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            summaryLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+
+            buttons.topAnchor.constraint(equalTo: summaryLabel.bottomAnchor, constant: 10),
             buttons.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
             buttons.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
             buttons.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -16),
@@ -151,14 +170,21 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         }
         let want = initial?.serverID ?? ListsUI.autoID
         routePopup.selectItem(at: ListsUI.popupSelectionIndex(id: want, items: items))
-        refreshSummary()
-        sizeWindowToFittingContent()
+        refreshSummary()                       // сам подгонит высоту под цепочку (см. sizeWindowToFittingContent)
+        // ревью Геннадия №2: соседние окна (Settings/Diagnostics/AddCLIPicker)
+        // центрируются; без этого AppKit роняет диалог в левый нижний угол и
+        // любой рост вниз прячет кнопки под Dock
+        window.center()
     }
 
-    /// Высота окна = ровно столько, сколько требует цепочка констрейнтов
-    /// (LR-4: фиксированные 520 не хватало многострочной честной сводке —
-    /// кнопки залезали за нижний край). Верх окна фиксируем: рост/сжатие
-    /// идут вниз, диалог не «прыгает» под курсором.
+    /// Высота = ровно столько, сколько требует цепочка констрейнтов
+    /// (LR-4: фиксированные 520 не хватало — кнопки залезали за нижний
+    /// край; ревью Геннадия №1: без preferredMaxLayoutWidth сводка в любом
+    /// измерении была «одной строкой» и слежение было no-op).
+    /// Верх окна держим инвариантным: вертикальная цепочка висит на верхней
+    /// границе content, нижний край растёт/сжимается вниз — диалог не
+    /// «прыгает» под курсором. constrainFrameRect не даст рядам уехать под
+    /// Dock при росте (ревью №2).
     /// Ресайз окну не отдаём: высоты скроллов — required-константы,
     /// пользовательский сдвиг грани вернул бы тот же конфликт (отдельная
     /// идея — приоритизировать их перед включением .resizable).
@@ -166,15 +192,18 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
     /// Геннадия №4 — приращивающий путь раньше не тестировался)
     func sizeWindowToFittingContent() {
         guard let content = window.contentView else { return }
-        content.layoutSubtreeIfNeeded()
+        // systemLayoutSizeFitting нет в AppKit (это UIKit), но честность
+        // fittingSize здесь обеспечивает preferredMaxLayoutWidth сводки:
+        // её intrinsic height не зависит от выдуманной measuring-проходом
+        // ширины, а вертикаль цепи — required-константы (ревью Геннадия №1)
         let fit = content.fittingSize.height
         guard fit > 1 else { return }
         let delta = fit - content.bounds.height
         guard abs(delta) > 0.5 else { return }
         var frame = window.frame
-        frame.origin.y -= delta        // не flipped: содержимое растёт вверх, держим верх
         frame.size.height += delta
-        window.setFrame(frame, display: false)
+        frame.origin.y -= delta
+        window.setFrame(window.constrainFrameRect(frame, to: window.screen), display: false)
     }
 
     private func textScroll(_ tv: NSTextView, placeholder: String) -> NSScrollView {
