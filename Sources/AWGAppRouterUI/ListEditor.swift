@@ -229,7 +229,9 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
     }
 
     private func textScroll(_ tv: NSTextView, placeholder: String) -> NSScrollView {
-        let s = NSScrollView()
+        // FillTextScroll: без него пустое поле кликабельно только на полоске
+        // высоты текста (LR-15, живой журнал: hit=_NSClipViewOverhangView)
+        let s = FillTextScroll()
         s.hasVerticalScroller = true
         s.borderType = .bezelBorder
         s.drawsBackground = true

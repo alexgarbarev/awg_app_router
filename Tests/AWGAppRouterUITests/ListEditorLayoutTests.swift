@@ -225,6 +225,8 @@ final class ListEditorLayoutTests: XCTestCase {
     func testTextFieldsFillTheirBoxes() throws {
         let d = try dialog(buildEditor())
         for (name, scroll) in [("Домены", d.dScroll), ("IP", d.cScroll)] {
+            XCTAssertTrue(scroll is FillTextScroll,
+                "\(name): ожидается FillTextScroll, got \(type(of: scroll))")
             let clip = scroll.contentView
             XCTAssertGreaterThan(clip.bounds.height, 40,
                 "\(name): clip не залейоутен — тест слепой")

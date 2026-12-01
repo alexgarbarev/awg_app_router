@@ -110,7 +110,9 @@ public final class DiagnosticsWindow: NSObject {
         row.spacing = 8
         row.translatesAutoresizingMaskIntoConstraints = false
 
-        let scroll = NSScrollView()
+        // FillTextScroll: клик по пустой области лога обязан фокусить текст
+        // (иначе ⌘A/⌘C недоступны, пока не попадёшь в полосу текста — LR-15)
+        let scroll = FillTextScroll()
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = true
         scroll.backgroundColor = .textBackgroundColor

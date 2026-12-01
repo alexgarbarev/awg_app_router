@@ -145,11 +145,30 @@ after(1.6) {
 // Координаты — экранные (win.convertToScreen): диспетчеризация postEvent
 // идёт по ним, как у настоящей мыши, а не по windowNumber-подсказке.
 var nonKeyAtClick = false
-after(2.0) { NSApp.deactivate() }
+after(2.0) {
+    // LR-15: до клика фокус ОБЯЗАНО быть не на «Домены» — иначе чек «фокус
+    // на Домены» проходится по инерции и мёртвый клик (оверханг) засчитывается
+    // зелёным: ровно так зонд и врал, пока живьём поля были мертвы
+    if let name = findView(win.contentView!, "le-name") {
+        win.makeFirstResponder(name)
+    }
+    let fr0 = win.firstResponder.map { String(describing: type(of: $0)) } ?? "nil"
+    log("LR-8 фаза: фокус до клика \(fr0)")
+    NSApp.deactivate()
+}
 after(2.05) {
     nonKeyAtClick = !win.isKeyWindow
     log("LR-8 фаза: до клика key=\(win.isKeyWindow) active=\(NSApp.isActive)")
     guard let scroll = findView(win.contentView!, "le-dscroll") as? NSScrollView else { return }
+    // LR-15 геометрия (log, не чек): живьём tv сжимался до высоты текста и
+    // центр бокса резолвился в _NSClipViewOverhangView — here must be filled
+    if let tv = scroll.documentView {
+        let pLog = win.contentView!.convert(NSPoint(x: scroll.bounds.midX, y: scroll.bounds.midY),
+                                            from: scroll)
+        let hit = win.contentView!.hitTest(pLog)
+        log("геометрия: tv=\(tv.frame.height)pt clip=\(scroll.contentView.bounds.height)pt "
+            + "hit-в-центр=\(hit.map { String(describing: type(of: $0)) } ?? "nil")")
+    }
     let pWin = win.contentView!.convert(
         NSPoint(x: scroll.bounds.midX, y: scroll.bounds.midY), from: scroll)
     // up-событие уходит в НАСТОЯЩУЮ очередь: трекинг внутри mouseDown вынет

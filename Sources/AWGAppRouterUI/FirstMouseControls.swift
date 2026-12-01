@@ -30,6 +30,28 @@ private func preInputGesture(_ v: NSView) {
     foregroundWindowForInput(w)
 }
 
+/// LR-15 (живой журнал 1.1.6): многострочное поле в обычном NSScrollView
+/// кликабельно только на полоске ~высоты текста: isVerticallyResizable
+/// NSTextView при live-раскладке сжимается до содержимого (пустой ≈ 20pt),
+/// остальную видимую площадь бокса съедает _NSClipViewOverhangView — клик
+/// туда не двигает каретку и фокус («поля не кликабельны» с первого дня).
+/// Хук — tile(): его AppKit вызывает при всяком live-тайлинге; поднимаем
+/// documentView до высоты clip и защищаем minSize, иначе текстовая система
+/// сожмёт поле обратно при первой перерисовке.
+final class FillTextScroll: NSScrollView {
+    override func tile() {
+        super.tile()
+        guard let tv = documentView as? NSTextView else { return }
+        let h = contentView.bounds.height
+        tv.minSize.height = h
+        if tv.frame.height < h {
+            var f = tv.frame
+            f.size.height = h
+            tv.frame = f
+        }
+    }
+}
+
 final class FirstMouseTextView: NSTextView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) {
