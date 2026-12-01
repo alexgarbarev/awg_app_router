@@ -186,8 +186,11 @@ public struct ConfigBuilder {
     /// занимает — правило не эмитится, но нумерация стабильна)
     public static func listSelectorTag(listIndex: Int) -> String { "list-\(listIndex)" }
 
-    /// желаемый выбор для приложения: выключенный/неизвестный сервер → block
+    /// желаемый выбор для приложения: direct легитимен (LR-5, симметрия со
+    /// списками — явная побега живёт и в тюрьме), выключенный/неизвестный
+    /// сервер → block
     public func selection(for app: AppRule) -> String {
+        if app.serverID == "direct" { return "direct" }
         let pool = enabledTags
         if app.serverID.isEmpty { return pool.first ?? "block" }
         return pool.contains(app.serverID) ? app.serverID : "block"
@@ -204,13 +207,17 @@ public struct ConfigBuilder {
         return pool.contains(list.serverID) ? list.serverID : "block"
     }
 
-    /// членство selector-группы: все urltest + block (direct приложениям нельзя)
+    /// базовый пул «туннель или тишина»: все urltest + block (AI-страховка;
+    /// сущности с 1.1.13 добирают direct — см. entityPool)
     private var selectablePool: [String] {
         servers.map(\.urltestTag) + ["block"]
     }
 
-    /// пул списков: серверы + block + direct (белые списки идут напрямую)
-    private var listPool: [String] {
+    /// пул сущностей (приложения и списки): серверы + block + direct.
+    /// Приложение «Напрямую» — тот же легальный побег, что белый список:
+    /// явный выбор пользователя живёт и в тюрьме (ревью ④ F-2 про direct
+    /// распространяется на обе сущности, LR-5)
+    private var entityPool: [String] {
         selectablePool + ["direct"]
     }
 
@@ -259,14 +266,14 @@ public struct ConfigBuilder {
             outbounds.append(["type": "selector",
                               "tag": Self.selectorTag(appIndex: i),
                               "default": selection(for: app),
-                              "outbounds": selectablePool])
+                              "outbounds": entityPool])
         }
-        // списки-сущности (шаг ④): тот же механизм, но пул с direct
+        // списки-сущности (шаг ④): тот же механизм и тот же пул (LR-5)
         for (i, list) in lists.enumerated() where !list.isEmpty {
             outbounds.append(["type": "selector",
                               "tag": Self.listSelectorTag(listIndex: i),
                               "default": selectionForList(list),
-                              "outbounds": listPool])
+                              "outbounds": entityPool])
         }
         // доменный запасной путь AI-сервисов — тоже selector (тумблы без рестарта)
         let aiDefault = enabledTags.first ?? "block"
@@ -387,9 +394,12 @@ public struct ConfigBuilder {
         return String(data: data, encoding: .utf8)!
     }
 
-    /// структурный срез конфига: всё, кроме hot-поверхности — «default» и
-    /// «outbounds» селекторов (значения решает desired/PUT; пулы статичны —
-    /// план v2) и тел DNS-ролей (role-* — свап PUT /dns/swap без рестарта).
+    /// структурный срез конфига: всё, кроме hot-поверхности — «default»
+    /// селекторов (значение решает desired/PUT) и тел DNS-ролей (role-* —
+    /// свап PUT /dns/swap без рестарта). Состав outbounds селектора — часть
+    /// структуры (LR-5): PUT принимается только на тег из загруженного пула,
+    /// пул, изменившийся между сборками (апгрейд: direct в app-<i>), обязан
+    /// ловиться и вести в рестарт, иначе hot-путь молча проигнорирует direct.
     /// Совпал — значит состав (эндпоинты/приложения/IP/реальные резолверы) не
     /// менялся: применять можно через clash PUT + свапы, без рестарта ядра.
     public static func structuralHash(of json: String) -> String? {
@@ -398,7 +408,6 @@ public struct ConfigBuilder {
               var ubs = obj["outbounds"] as? [[String: Any]] else { return nil }
         for i in ubs.indices where (ubs[i]["type"] as? String) == "selector" {
             ubs[i].removeValue(forKey: "default")
-            ubs[i].removeValue(forKey: "outbounds")
         }
         obj["outbounds"] = ubs
         if var dns = obj["dns"] as? [String: Any],

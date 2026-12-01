@@ -100,11 +100,12 @@ final class Store {
 
     func addApp(_ rule: AppRule) {
         guard !apps.contains(where: { $0.path == rule.path }) else { return }
-        var r = rule
-        if r.serverID.isEmpty {
-            r.serverID = servers.first?.id ?? ""
-        }
-        apps.append(r)
+        // LR-5 (симметрия со списками): раньше пустой serverID молча
+        // штамповался первым сервером в списке — «Авто» было фикцией, а
+        // приложение, добавленное при выключенном первом сервере, вязлось
+        // к нему и замолчало. Теперь "" живёт честно: следуй за первым
+        // включённым (selection(for:) в ядре)
+        apps.append(rule)
         save()
     }
 

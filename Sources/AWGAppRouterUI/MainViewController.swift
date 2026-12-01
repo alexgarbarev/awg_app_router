@@ -765,7 +765,11 @@ public final class MainViewController: NSViewController {
         powerButton.isEnabled = interactive
         updateButton.isEnabled = interactive
         refreshButtons.forEach { $0.isEnabled = !pending }
-        guard DaemonClient.shared.daemonInstalled() else {
+        // «не установлен» — только когда и бинаря нет, и снимок ни одного
+        // ответа не давал: приехавший снимок доказывает живой демон лучше
+        // проверки пути (в тестах LR-23 демон объявлен мёртвым по файлу, а
+        // applyStatus с lastError обязан оставаться видимым — F-10)
+        guard DaemonClient.shared.daemonInstalled() || status != nil else {
             primaryButton.title = "Установить демон…"
             statusLabel.stringValue = "демон не установлен (нужен пароль один раз)"
             versionLabel.stringValue = "app \(DaemonClient.shared.appVersion) · демон —"
@@ -1558,22 +1562,25 @@ public final class MainViewController: NSViewController {
                 stack.alignment = .centerY
                 return cell(stack)
             case "server":
+                // LR-5 (ветка C): единый попап с «Куда» редактора списков —
+                // «Авто (первый включённый)» явным пунктом / «Напрямую» /
+                // серверы (выключенные с пометкой), сирота с ⚠. Попап больше
+                // не дизейблится при пустом списке серверов: direct живёт и
+                // в тюрьме, «Авто» там честно деградирует в block
                 let popup = NSPopUpButton(frame: .zero, pullsDown: false)
                 popup.tag = row
                 popup.target = self
                 popup.action = #selector(serverPicked(_:))
-                let allowed = store.servers
-                for s in allowed {
-                    popup.addItem(withTitle: store.serverName(s.id))
-                    popup.lastItem?.identifier = NSUserInterfaceItemIdentifier(s.id)
-                    popup.lastItem?.toolTip = "\(s.endpointDisplay) · \(s.enabled ? "включен" : "выключен")"
+                let items = ListsUI.popupItems(servers: store.servers, orphan: app.serverID)
+                for it in items {
+                    popup.addItem(withTitle: it.title)
+                    popup.lastItem?.identifier = NSUserInterfaceItemIdentifier(it.id)
+                    if let srv = store.servers.first(where: { $0.id == it.id }) {
+                        popup.lastItem?.toolTip =
+                            "\(srv.endpointDisplay) · \(srv.enabled ? "включен" : "выключен")"
+                    }
                 }
-                // "" = «первый включённый» (в UI показываем первый разрешённый)
-                let want = app.serverID.isEmpty ? allowed.first?.id : app.serverID
-                if let want, popup.item(withTitle: store.serverName(want)) != nil {
-                    popup.selectItem(withTitle: store.serverName(want))
-                }
-                popup.isEnabled = !allowed.isEmpty
+                popup.selectItem(at: ListsUI.popupSelectionIndex(id: app.serverID, items: items))
                 return cell(popup)
             case "conns":
                 // established-сокеты приложения. tun — зелёный, direct при живой
@@ -1583,12 +1590,27 @@ public final class MainViewController: NSViewController {
                 let st = status?.appRoutes.first { $0.selector == tag }
                 let d = st?.directConns ?? 0, t = st?.tunConns ?? 0
                 let protect = status?.tunUp ?? false
+                let attrs: (NSColor, Bool) -> [NSAttributedString.Key: Any] = { c, b in
+                    [.foregroundColor: c,
+                     .font: NSFont.systemFont(ofSize: 10, weight: b ? .bold : .regular)]
+                }
+                // LR-5: у приложения, отправленного «Напрямую» по выбору,
+                // прямые сокеты — не авария; ⚠ остаётся для залипших у
+                // туннельных приложений и для случайно уехавших в туннель
+                if protect, (st?.desired == "direct" || st?.actual == "direct"), d + t > 0 {
+                    let s = NSMutableAttributedString()
+                    if d > 0 { s.append(NSAttributedString(string: "● \(d) напрямую", attributes: attrs(.systemGreen, false))) }
+                    if t > 0 {
+                        if d > 0 { s.append(NSAttributedString(string: " · ", attributes: attrs(.secondaryLabelColor, false))) }
+                        s.append(NSAttributedString(string: "⚠ \(t) в туннеле", attributes: attrs(.systemOrange, true)))
+                    }
+                    let tf = NSTextField(labelWithAttributedString: s)
+                    tf.toolTip = "напрямую — по вашему выбору"
+                        + (t > 0 ? "\n⚠ \(t) идут через туннель (открыты до переключения на «Напрямую») — перезапустите приложение" : "")
+                    return cell(tf, inset: 2)
+                }
                 if protect, t + d > 0 {
                     let s = NSMutableAttributedString()
-                    let attrs: (NSColor, Bool) -> [NSAttributedString.Key: Any] = { c, b in
-                        [.foregroundColor: c,
-                         .font: NSFont.systemFont(ofSize: 10, weight: b ? .bold : .regular)]
-                    }
                     if t > 0 { s.append(NSAttributedString(string: "● \(t)", attributes: attrs(.systemGreen, false))) }
                     if t > 0 && d > 0 { s.append(NSAttributedString(string: " · ", attributes: attrs(.secondaryLabelColor, false))) }
                     if d > 0 { s.append(NSAttributedString(string: "⚠ \(d) напрямую", attributes: attrs(.systemOrange, true))) }
