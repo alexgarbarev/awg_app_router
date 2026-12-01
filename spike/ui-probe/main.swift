@@ -21,7 +21,7 @@ func log(_ m: String) {
 
 var failures = 0
 var ranChecks = 0
-let expectedChecks = 10  // ровно столько check() обязан вызвать сценарий;
+let expectedChecks = 12  // ровно столько check() обязан вызвать сценарий;
                          // пропущенный чек = дыра «зелёного» прогона (урок LR-13)
 func check(_ cond: Bool, _ what: String) {
     ranChecks += 1
@@ -45,8 +45,9 @@ func keyEvent(_ chars: String, _ mods: NSEvent.ModifierFlags, code: UInt16) -> N
 /// хост-приложение для менюшных селекторов (responder chain должна доставлять)
 final class ProbeApp: NSObject, NSApplicationDelegate {
     var settingsOpens = 0
+    var showWindowOpens = 0
     @objc func showSettingsWindow(_ sender: Any?) { settingsOpens += 1 }
-    @objc func showWindow() {}
+    @objc func showWindow() { showWindowOpens += 1 }
     @objc func connectToggled() {}
     @objc func showDiagnosticsWindow(_ sender: Any?) {}
     @objc func updateAppMenuStatus(_ sender: Any?) {}
@@ -70,6 +71,12 @@ NSApp.mainMenu = AppMenu.main(extras: [
 let e = ListEditor()
 e.build(initial: nil, servers: [ServerSpec(id: "s1", name: "офис", confText: "x", enabled: true)])
 let win = e.window!
+
+// LR-16: настоящий statusItem ровно в AppState AppDelegate (statusItem.menu =
+// общее меню «Управление»): живой скрин пользователя — при открытом МОДАЛЬНОМ
+// «Новый список» весь трей серый и нет «Выйти»
+let tray = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+tray.menu = AppMenu.controlMenu
 
 NSApp.activate(ignoringOtherApps: true)
 
@@ -187,6 +194,39 @@ after(2.05) {
                                      eventNumber: 0, clickCount: 1, pressure: 1) {
         win.sendEvent(down)
     }
+}
+// ── фаза LR-16 (живой скрин: трей весь серый при открытом «Новый список»).
+// Настоящий statusItem открыт, пока главный тред в runModal редактора — ровно
+// состояние пользователя. Первый прогон показал: в модали, но ACTIVE-приложении
+// пункты живы (умирает только отсутствующий terminate:). Живой же тред — в
+// ФОНОВОМ (по-настоящему неактивном) процессе. Активируем Finder и проверяем
+// валидацию уже из реального фона: синтетический deactivate() процесса из
+// терминала фокус не отдаёт (active=true после него) — ложная симуляция.
+after(2.35) {
+    _ = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder")
+        .first?.activate(options: [])
+}
+after(2.45) {
+    log("LR-16: фон? active=\(NSApp.isActive) key=\(win.isKeyWindow)")
+    guard let m = tray.menu else {
+        check(false, "меню на statusItem есть")
+        check(false, "клик трея в фоновой модали доставлен хосту")
+        return
+    }
+    m.update()
+    let sels = ["showWindow", "showDiagnosticsWindow:", "terminate:"]
+    let dead = sels.filter { name in
+        !m.items.contains { $0.action == Selector((name)) && $0.isEnabled }
+    }
+    check(dead.isEmpty,
+          "трей жив в фоновой модали (Показать/Диагностика…/Выйти enabled), мёртвые: \(dead)")
+    let sent: Bool
+    if let it = m.items.first(where: { $0.action == Selector(("showWindow")) }),
+       let a = it.action {
+        sent = NSApp.sendAction(a, to: it.target, from: it)
+    } else { sent = false }
+    check(sent && host.showWindowOpens == 1,
+          "клик «Показать» в фоновой модали доставлен хосту (showWindowOpens=\(host.showWindowOpens))")
 }
 after(2.5) {
     guard let scroll = findView(win.contentView!, "le-dscroll") as? NSScrollView,
