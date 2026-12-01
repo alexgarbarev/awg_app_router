@@ -207,7 +207,11 @@ after(2.05) {
         let pLog = win.contentView!.convert(NSPoint(x: scroll.bounds.midX, y: scroll.bounds.midY),
                                             from: scroll)
         let hit = win.contentView!.hitTest(pLog)
-        log("геометрия: tv=\(tv.frame.height)pt clip=\(scroll.contentView.bounds.height)pt "
+        // LR-15b: live 1.1.8 сжимал tv в ширину в 0 (f=(0,0,0,168)) — лог по
+        // обеим осям; чек не заводим: в зондовом окружении сжатие не наступает
+        // (маркер swap-сборки, LR-15), краснеть за чужую среду зонд не должен
+        log("геометрия: tv=\(tv.frame.width)x\(tv.frame.height) "
+            + "clip=\(scroll.contentView.bounds.width)x\(scroll.contentView.bounds.height) "
             + "hit-в-центр=\(hit.map { String(describing: type(of: $0)) } ?? "nil")")
     }
     let pWin = win.contentView!.convert(
