@@ -58,11 +58,16 @@ public struct AppRule: Codable, Equatable, Identifiable {
     }
 
     /// Условие дерева (шаг ⑨): тот же паттерн, что базовое условие, но по
-    /// цепочке self+предков: бандл → «^<бандл>/.*», бинарь → «^<путь>$»
-    /// (per-element regex ядра, self входит в цепочку). CLI — никогда
-    /// (process_name-семантика «запущено из…» не нужна, план ⑨).
+    /// цепочке self+предков: бандл → «^<бандл>/.*», бинарь → «^<путь>$»,
+    /// CLI (LR-6, ветка D) → «(^|/)<имя>$» — цепочка ядра это proc_pidpath
+    /// (пути), а базовое CLI-правило матчит имя, поэтому chain для CLI
+    /// per-element по basename: any/предок-элемент /usr/bin/curl совпал,
+    /// /usr/bin/mycurl — нет. Патча ядра не требует (regex по элементу уже есть).
     private func chainConditions() -> [String: Any]? {
-        guard processTree, !isCLI else { return nil }
+        guard processTree else { return nil }
+        if isCLI {
+            return ["process_chain_regex": ["(^|/)" + AWGProfileTools.regexEscaped(name) + "$"]]
+        }
         if includeChildren, let bundle = bundlePath ?? Self.bundleFromPath(path) {
             return ["process_chain_regex": ["^" + AWGProfileTools.regexEscaped(bundle) + "/.*"]]
         }

@@ -136,7 +136,8 @@ structuralHash: из хэша исключаются (а) default селекто
  9. ✅ Патч process-chain (awg-process-chain.patch: процессная цепочка
    self+предки, per-element regex, route+dns, darwin-коллектор sysctl+кэш) +
    per-entity тумбл «включая дерево процессов» (GUI default ON, CLI не
-   цепляется, старый state = off). Юниты внутри патча (test-core.sh 12) +
+   цепляется, старый state = off). [01.12: CLI цепляется по basename — LR-6,
+   ветка D, см. README и live-verification §9.5] Юниты внутри патча (test-core.sh 12) +
    ProcessTreeTests (7). Смоук боя — docs/live-verification.md §9.
 
 ## Патч process-chain (второй Go-патч, patches/awg-process-chain.patch)

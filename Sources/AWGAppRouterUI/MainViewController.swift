@@ -1635,15 +1635,18 @@ public final class MainViewController: NSViewController {
                 return cell(cb, inset: 2)
             case "tree":
                 // шаг ⑨: «включая дерево процессов» — порождённые приложением
-                // (bash→curl) едут его маршрутом; CLI не цепляется (план)
-                if app.isCLI { return cell(NSTextField(labelWithString: "—")) }
+                // (bash→curl) едут его маршрутом. LR-6 (ветка D): CLI тоже
+                // цепляется — chain ядра матчит цепочку proc_pidpath по
+                // per-element regex, для CLI это basename «(^|/)<имя>$»
                 let cb = NSButton(checkboxWithTitle: "", target: self,
                                   action: #selector(toggleTree(_:)))
                 cb.tag = row
                 cb.state = app.processTree ? .on : .off
                 cb.toolTip = "Правило «дерево процессов»: трафик и DNS процессов, "
-                    + "порождённых этим приложением, идут его маршрутом.\n"
-                    + "Смена требует рестарта ядра (правила движка)."
+                    + "порождённых этим приложением, идут его маршрутом."
+                    + (app.isCLI ? "\nДля CLI совпадение по имени бинаря: любой предок "
+                                 + "или сам процесс с basename «\(app.name)»." : "")
+                    + "\nСмена требует рестарта ядра (правила движка)."
                 return cell(cb, inset: 2)
             default:
                 let tf = NSTextField(labelWithString: app.path)
