@@ -15,9 +15,9 @@ import AWGAppRouterKit
 final class ListEditorLayoutTests: XCTestCase {
     override class func setUp() { TestSandbox.isolate() }
 
-    /// tolerance метрик шрифтов — на другой macOS строки гуляют на ~1pt
-    /// (тот же допуск, что в WindowGeometryTests)
-    private let eps: CGFloat = 1.0
+    /// tolerance метрик шрифтов — на другой macOS строки гуляют на ~1pt;
+    /// берём допуск WindowGeometryTests (accuracy 1.5)
+    private let eps: CGFloat = 1.5
 
     private func buildEditor(initial: AddressRule? = nil) throws -> ListEditor {
         _ = NSApplication.shared   // NSView/NSWindow требуют существующего NSApp
@@ -42,8 +42,8 @@ final class ListEditorLayoutTests: XCTestCase {
         let cancel: NSButton
         let ok: NSButton
         var topDownRows: [NSView] { [name, dTitle, dScroll, cTitle, cScroll, routeRow, buttons] }
-        /// сводка живёт ВНУТРИ ряда кнопок — сравнивать слои можно только в
-        /// координатах content (реквью: не путать системы координат)
+        /// сводка — прямой ребёнок content после GREEN; convert оставлен,
+        /// чтобы тест не зависел от того, где она живёт structurally
         var summaryInContent: NSRect { content.convert(summary.frame, from: summary.superview!) }
     }
 
@@ -147,8 +147,8 @@ final class ListEditorLayoutTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(d.buttons.frame.minY, 16 - eps)
         XCTAssertLessThanOrEqual(d.summaryInContent.maxY, d.routeRow.frame.minY + eps,
             "сводка наслоилась на ряд «Куда»")
-        XCTAssertGreaterThanOrEqual(d.summaryInContent.minY, d.buttons.frame.minY - eps,
-            "сводка провалилась ниже ряда кнопок")
+        XCTAssertGreaterThanOrEqual(d.summaryInContent.minY, d.buttons.frame.maxY - eps,
+            "сводка наслоилась на ряд кнопок или провалилась под него")
         XCTAssertGreaterThanOrEqual(d.buttons.frame.minY, 0, "кнопки за нижним краем окна")
         XCTAssertLessThanOrEqual(d.name.frame.maxY, d.content.bounds.height + eps)
     }

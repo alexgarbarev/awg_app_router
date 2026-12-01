@@ -257,8 +257,8 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         }
         okButton.isEnabled = !assemble().isEmpty
         okButton.toolTip = okButton.isEnabled ? nil : "пустой список матчил бы весь трафик — не сохраняем"
-        // сводка меняет intrinsic height ряда кнопок — высота окна обязана
-        // следить за ней, иначе тот же LR-4, только «на лету»
+        // сводка меняет высоту своей строки в цепи — окно обязано следить,
+        // иначе тот же LR-4, только «на лету»
         sizeWindowToFittingContent()
     }
 
