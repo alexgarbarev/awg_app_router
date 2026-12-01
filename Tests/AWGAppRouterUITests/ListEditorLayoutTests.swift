@@ -165,6 +165,75 @@ final class ListEditorLayoutTests: XCTestCase {
         XCTAssertTrue(d.ok.isEnabled)
     }
 
+    /// Клики достают до текстовых полей (геометрическая часть LR-8): documentView
+    /// не вырожден, лежит под кликом, готов принять first responder. Путь hitTest
+    /// — ТОЛЬКО от корня content: hitTest у NSScrollView напрямую — невалидный
+    /// вызов (возвращает nil и на живом tv, ложная тревога в первом зонде).
+    func testTextAreasAreReachableAndFocusable() throws {
+        let e = try buildEditor()
+        let d = try dialog(e)
+        for (name, scroll) in [("Домены", d.dScroll), ("CIDR", d.cScroll)] {
+            let tv = try XCTUnwrap(scroll.documentView as? NSTextView,
+                                   "\(name): documentView не NSTextView")
+            XCTAssertGreaterThan(tv.frame.width, 1, "\(name): documentView схлопнут по ширине")
+            XCTAssertGreaterThan(tv.frame.height, 1, "\(name): documentView схлопнут по высоте")
+            XCTAssertGreaterThanOrEqual(tv.frame.width, scroll.contentView.bounds.width - eps,
+                "\(name): documentView шире/уже clip'а — текст не там, где поле")
+            let p = d.content.convert(NSPoint(x: scroll.bounds.midX, y: scroll.bounds.midY),
+                                      from: scroll)
+            let hit = d.content.hitTest(p)
+            XCTAssertTrue(isSelfOrDescendant(hit, of: tv),
+                "\(name): клик по центру поля ловит \(hit.map { String(describing: type(of: $0)) } ?? "ничего"), а не текстовый view")
+            XCTAssertTrue(e.window.makeFirstResponder(tv),
+                "\(name): NSTextView не принимаетFirstResponder")
+            XCTAssertTrue(e.window.firstResponder === tv,
+                "\(name): после makeFirstResponder фокус не на текстовом view")
+        }
+    }
+
+    /// Живой путь LR-8: КЛИК мышью (NSEvent → window.sendEvent → hitTest →
+    /// mouseDown:) обязан захватить фокус. Реальный корень, который офф-скрин
+    /// геометрия не видит: NSTextView по умолчанию НЕ принимает первый клик в
+    /// неактивном окне (acceptsFirstMouse=false), а NSButton — принимает. В
+    /// LSUIElement-приложении с модальным диалогом это ровно симптом живого
+    /// ревью: «кнопки работают, а поля не кликабельны». Офф-скрин окно сюда
+    /// и не становится key — тот же gate, что ловил пользователя.
+    func testClickAtCenterFocusesTextView() throws {
+        let e = try buildEditor()
+        let d = try dialog(e)
+        let win = try XCTUnwrap(e.window)
+        win.makeKeyAndOrderFront(nil)
+        for (name, scroll) in [("Домены", d.dScroll), ("CIDR", d.cScroll)] {
+            let tv = try XCTUnwrap(scroll.documentView as? NSTextView,
+                                   "\(name): documentView не NSTextView")
+            let p = d.content.convert(NSPoint(x: scroll.bounds.midX, y: scroll.bounds.midY),
+                                      from: scroll)
+            for t: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
+                let ev = try XCTUnwrap(NSEvent.mouseEvent(with: t, location: p,
+                                                          modifierFlags: [], timestamp: 0,
+                                                          windowNumber: win.windowNumber,
+                                                          context: nil, eventNumber: 0,
+                                                          clickCount: 1, pressure: 1))
+                win.sendEvent(ev)
+            }
+            let fr = try XCTUnwrap(win.firstResponder as? NSTextView,
+                "\(name): клик не оставил фокус на NSTextView (firstResponder=\(String(describing: win.firstResponder.map { String(describing: type(of: $0)) })))")
+            XCTAssertTrue(fr === tv, "\(name): фокус ушёл на чужой NSTextView")
+        }
+        win.orderOut(nil)
+    }
+
+    /// LR-9 (тот же скрин): у СОВЕРШЕННО пустого редактора сводка не должна
+    /// врать «не уедут в ядро: 1 домен(ов)» — одна пустая строка в пустом
+    /// поле это не «мусор», это ничего.
+    func testEmptyEditorKeepsSummaryQuiet() throws {
+        let d = try dialog(buildEditor())
+        XCTAssertEqual(d.summary.stringValue, "пуст",
+            "пустой редактор обязан показывать только «пуст», без предупреждений")
+        XCTAssertFalse(d.summary.stringValue.contains("⚠"),
+            "пустой редактор не должен объявлять дропнутые строки: \(d.summary.stringValue)")
+    }
+
     /// isDescendant(of:) есть в UIKit, в AppKit — руками по superview
     private func isSelfOrDescendant(_ v: NSView?, of ancestor: NSView) -> Bool {
         var cur = v
