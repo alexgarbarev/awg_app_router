@@ -5,8 +5,9 @@ import XCTest
 /// GUI-сущность с processTree=true отдаёт ВТОРОЕ правило (route и dns) с
 /// движковым условием process_chain_regex (патч awg-process-chain): матчит,
 /// если ЛЮБОЙ путь цепочки self+предков совпадает. Это закрывает дыру
-/// «Claude.app породил bash→curl, curl ушёл с реальным IP». CLI-строки не
-/// цепляются намеренно (план: «запущено из…» для CLI не нужно).
+/// «Claude.app породил bash→curl, curl ушёл с реальным IP». CLI цепляется по
+/// basename (LR-6, ветка D): цепочка — пути (proc_pidpath), а CLI-правило —
+/// имя, поэтому chain-условие для CLI = per-element regex «(^|/)<имя>$».
 final class ProcessTreeTests: XCTestCase {
 
     private func conf(host: String) -> String {
@@ -99,13 +100,41 @@ final class ProcessTreeTests: XCTestCase {
         XCTAssertTrue((r.route + r.dns).allSatisfy { $0["process_chain_regex"] == nil })
     }
 
-    func testCLINeverChains() throws {
+    // MARK: LR-6 (ветка D): CLI тоже цепляется, но по basename
+
+    /// CLI-правило матчит process_name (совпал basename), а цепочка ядра —
+    /// это proc_pidpath (пути). Значит для chain нужен per-element regex по
+    /// basename: «(^|/)<имя>$» совпадёт с элементом /usr/bin/curl и не
+    /// совпадёт с /usr/bin/mycurl. Ядро патчить не надо (it matches any
+    /// element by regex already).
+    func testCLITreeChainsByBasename() throws {
         let cli = AppRule(name: "curl", path: "/usr/bin/curl", bundlePath: nil,
                           includeChildren: false, isCLI: true, processTree: true)
         let r = try rules(builder(apps: [cli]))
+        let chains = (r.route + r.dns).compactMap { $0["process_chain_regex"] as? [String] }
+        XCTAssertEqual(chains.count, 2, "одно chain-правило в route и зеркало в dns")
+        XCTAssertTrue(chains.allSatisfy { $0 == ["(^|/)curl$"] },
+                      "per-element basename regex, got \(chains)")
+        XCTAssertTrue((r.route + r.dns).contains { ($0["process_name"] as? String) == "curl" },
+                      "базовое process_name-правило остаётся")
+    }
+
+    func testCLITreeOffNeverChains() throws {
+        let cli = AppRule(name: "curl", path: "/usr/bin/curl", bundlePath: nil,
+                          includeChildren: false, isCLI: true, processTree: false)
+        let r = try rules(builder(apps: [cli]))
         XCTAssertTrue((r.route + r.dns).allSatisfy { $0["process_chain_regex"] == nil },
-                      "план ⑨: CLI-строки остаются process_name")
-        XCTAssertTrue((r.route + r.dns).contains { ($0["process_name"] as? String) == "curl" })
+                      "тумбл выключен — конфиг обязан быть побайтово как до LR-6")
+    }
+
+    func testCLIChainRegexEscapesName() throws {
+        // «имя» приходит из имени бинаря и может содержать метасимволы
+        let cli = AppRule(name: "my.tool+2", path: "/usr/local/bin/my.tool+2",
+                          bundlePath: nil, includeChildren: false, isCLI: true,
+                          processTree: true)
+        let rules = cli.routeRules(outbound: "srv-1")
+        let chain = try XCTUnwrap(rules.last?["process_chain_regex"] as? [String])
+        XCTAssertEqual(chain, ["(^|/)my\\.tool\\+2$"])
     }
 
     // MARK: миграция Codable
