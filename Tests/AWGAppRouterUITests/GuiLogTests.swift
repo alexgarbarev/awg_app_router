@@ -56,6 +56,47 @@ final class GuiLogTests: XCTestCase {
         XCTAssertTrue(raw.contains("клик down win=Новый список hit=FirstMouseTextView"), raw)
     }
 
+    /// R3-2 (прогон №3): «запасной путь» при сбое seek/open писал .atomic /
+    /// plain write — ЭТО ЗАМЕНА всего gui.log одной строкой (rename поверх),
+    /// ровно то, чего ветвь обязана избегать. Не можем append — оставляем
+    /// файл как есть, потеря строки лучше потери канала
+    func testUnwritableExistingFileIsNeverTruncated() throws {
+        try "важная строка поддержки\n".write(toFile: tmp, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o444],
+                                              ofItemAtPath: tmp)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644],
+                                                       ofItemAtPath: tmp) }
+        GuiLog.always("после сбоя")
+        GuiLog.flush()
+        let raw = try String(contentsOfFile: tmp, encoding: .utf8)
+        XCTAssertTrue(raw.contains("важная строка поддержки"),
+                      "существовавший журнал не должен заменяться одной строкой: \(raw)")
+    }
+
+    /// R3-2: детерминированный сбой seek — FIFO: lseek на нём всегда ESPIPE.
+    /// Запасная ветвь обязана НЕ трогать файл (атомарный rename поверх FIFO
+    /// = потеря всего журнала; именно это делал прежний .atomic-фолбэк)
+    func testUnseekableJournalIsNeverReplaced() throws {
+        let fifo = tmp + ".fifo"
+        XCTAssertEqual(0, mkfifo(fifo, 0o644))
+        defer { try? FileManager.default.removeItem(atPath: fifo) }
+        GuiLog.pathOverride = fifo
+        // читатель с O_NONBLOCK: без него любой writer в FIFO без читателя
+        // вешает тест навсегда (первая версия теста на этом и висела)
+        let reader = open(fifo, O_RDONLY | O_NONBLOCK)
+        defer { if reader >= 0 { close(reader) } }
+        XCTAssertGreaterThanOrEqual(reader, 0)
+        let h = try FileHandle(forWritingTo: URL(fileURLWithPath: fifo))
+        defer { try? h.close() }   // держим конец открытым: open не зависнет
+        try h.write(contentsOf: Data("важная строка поддержки\n".utf8))
+        GuiLog.always("после сбоя seek")
+        GuiLog.flush()
+        var st = stat()
+        XCTAssertEqual(0, stat(fifo, &st))
+        XCTAssertTrue((st.st_mode & S_IFMT) == S_IFIFO,
+                      "журнал обязан остаться FIFO, а не быть заменённым regular-файлом")
+    }
+
     func testRotationKeepsJournalBounded() throws {
         // ~600 КБ мусора до верхней границы ротации
         let junk = String(repeating: "x", count: 200)

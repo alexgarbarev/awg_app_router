@@ -118,22 +118,24 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate {
             NSLog("%@", "awgapprouterd: xpc " + s)
         }
 
-        /// R2-11 (прогон №2): denial-storm — локальный процесс без handshake
-        /// мог залить root-лог и вытеснить настоящую диагностику. Окно 60 с,
-        /// не более 20 строк «отказ» в окно: молчаливый отказ = отравленный
-        /// оракул, это хуже; лог не должен становиться оружием
+        /// бюджет force-строк на соединение (R2-11/R3-1): окно 60 с, не более
+        /// 20 строк. Молчаливый отказ = отравленный оракул (хуже), но лог не
+        /// должен становиться оружием: ни «отказ», ни «handshake ОТКЛОНЁН»
+        /// (перебор ключа) не льются бесконечно. Вызовы одной connection —
+        /// сериальны (очередь соединения), гонки нет
         private var denyWindowStart = Date.distantPast
         private var denyWindowCount = 0
-        private func deny(_ reply: (Bool, String) -> Void) {
+        private func logWithinBudget(_ s: String) {
             let now = Date()
             if now.timeIntervalSince(denyWindowStart) > 60 {
                 denyWindowStart = now
                 denyWindowCount = 0
             }
             denyWindowCount += 1
-            if denyWindowCount <= 20 {
-                xlog("✗ отказ (не авторизован handshake)", force: true)
-            }
+            if denyWindowCount <= 20 { xlog(s, force: true) }
+        }
+        private func deny(_ reply: (Bool, String) -> Void) {
+            logWithinBudget("✗ отказ (не авторизован handshake)")
             reply(false, "не авторизовано: нужен handshake контрольного ключа")
         }
 
@@ -143,7 +145,7 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate {
             // встанет authenticated, — GUI получит пустой снимок (гонка).
             let ok = Supervisor.shared.verifyControlToken(token)
             authenticated = ok
-            xlog("← handshake " + (ok ? "OK" : "ОТКЛОНЁН (ключ не совпал)"), force: !ok)
+            if ok { xlog("← handshake OK", force: true) } else { logWithinBudget("← handshake ОТКЛОНЁН (ключ не совпал)") }
             if ok, let conn = connection,
                let data = try? JSONEncoder().encode(Supervisor.shared.lastState),
                let json = String(data: data, encoding: .utf8) {

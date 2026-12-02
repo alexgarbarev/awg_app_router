@@ -27,6 +27,11 @@ rm -f /var/log/approuter-daemon.log /var/log/approuter-box.log 2>/dev/null || tr
 rm -f /etc/awgapprouter/diagnostics
 for d in /Users/*; do
   rm -f "$d/Library/Logs/AWGAppRouter/gui.log" 2>/dev/null || true
+  # R3-6 (прогон №3): «полное удаление» не должно оставлять приватные ключи:
+  # profiles/*.conf, state.json (в нём тоже ключи), ctl.key и копии
+  # state.json.corrupt-* жили в домашнем каталоге вечно, тогда как gui.log
+  # и defaults вычищались — несогласованный умысел; чистим каталог целиком
+  rm -rf "$d/Library/Application Support/AWGAppRouter" 2>/dev/null || true
   uid=$(stat -f %u "$d" 2>/dev/null) || continue
   [ "$uid" -gt 0 ] && launchctl asuser "$uid" sudo -u "#$uid" \
     defaults delete com.awgapprouter.app diag.trace 2>/dev/null || true

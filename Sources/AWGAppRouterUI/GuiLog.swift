@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 
 /// Файловый journal GUI (LR-14, живой ревью 1.1.5: «в диагностике нет ничего
@@ -98,19 +99,33 @@ public enum GuiLog {
         // никогда бы не сжимался (поймано тестом ротации)
         if let h = FileHandle(forUpdatingAtPath: p) {
             defer { try? h.close() }
-            // R2-9 (прогон №2): сбой seek — не «0»: запись с нуля ПЕРЕТИРАЕТ
-            // начало журнала, а размер тогда кажется маленьким и ротация не
-            // сработает никогда. Не знаем конец — дописываем по атомарному
-            // append-пути, молча портить файл не будем
+            // R2-9/R3-2 (прогоны №2/№3): сбой seek — не «0» (запись с нуля
+            // перетёрла бы начало), и НЕ .atomic (rename поверх = ЗАМЕНА всего
+            // журнала одной строкой — поддержку лишить канала хуже потери
+            // строки). Не знаем конец — дописываем append'ом без замены файла
             guard let end = try? h.seekToEnd() else {
-                try? Data(entry.utf8).write(to: url, options: .atomic)
+                appendRaw(entry, to: url)
                 return
             }
             try? h.write(contentsOf: Data(entry.utf8))
             if end + UInt64(entry.utf8.count) > UInt64(maxBytes) { rotate(h) }
         } else {
-            try? Data(entry.utf8).write(to: url)
+            // R3-2: и здесь append: plain write снёс бы существовавший файл
+            // (для отсутствующего append эквивалентен create)
+            appendRaw(entry, to: url)
         }
+    }
+
+    /// R3-2 (прогон №3): запасной путь записи журнала. POSIX O_APPEND —
+    /// дописывает в конец, НИЧЕГО не заменяя (.atomic = rename поверх всего
+    /// файла, plain write = truncate), и создаёт файл, если его нет.
+    /// Молчаливый пропуск строки лучше потери канала поддержки
+    private static func appendRaw(_ entry: String, to url: URL) {
+        let fd = open(url.path, O_WRONLY | O_APPEND | O_CREAT, 0o644)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        let data = Data(entry.utf8)
+        data.withUnsafeBytes { _ = Darwin.write(fd, $0.baseAddress, data.count) }
     }
 
     /// удержание границ: оставляем хвост ~keepBytes с начала полной строки

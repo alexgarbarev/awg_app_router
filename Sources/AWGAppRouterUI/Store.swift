@@ -80,9 +80,15 @@ final class Store {
         // R2-4 (прогон №2): копия конфига с ПРИВАТНЫМ КЛЮЧОМ переживала
         // «Удалить сервер» вечно (профиль лежит в profiles/<id>.conf,
         // uninstall root-часть чистит, домашнюю — нет). Живёт копия ровно
-        // столько, сколько сервер: удаляем вместе с записью
-        try? fm.removeItem(at: Paths.appSupport
-            .appendingPathComponent("profiles").appendingPathComponent(id + ".conf"))
+        // столько, сколько сервер: удаляем вместе с записью. R3-11 (прогон
+        // №3): id из state.json не доверяем на веру — путь обязан остаться
+        // внутри profiles/ (установка в домен пользователя — не защита,
+        // state.json уже может быть чужим)
+        let profileDir = Paths.appSupport.appendingPathComponent("profiles")
+        let profile = profileDir.appendingPathComponent(id + ".conf")
+        if profile.standardizedFileURL.path.hasPrefix(profileDir.path + "/") {
+            try? fm.removeItem(at: profile)
+        }
         save()
     }
 
@@ -277,18 +283,20 @@ final class Store {
 
     private func load() {
         guard let data = try? Data(contentsOf: stateURL) else { return }
-        guard let s = try? JSONDecoder().decode(State.self, from: data) else {
-            // R2-3 (прогон №2): раньше битый/оборванный файл давал ТИХОЕ
-            // «конфиг пустой», и первое же действие (из ~23 мутантов save())
-            // затирало state.json начисто — серверы с ключами терялись молча.
-            // Эвакуируем содержимое и пишем громкую строку (gui.log always —
-            // это канал «пришли в поддержку»)
+        // R2-3/R3-9 (прогоны №2/№3): битый/оборванный ИЛИ «содержательно
+        // пустой» («{}» без ключей — толерантный decode проглатывает) файл
+        // давал ТИХОЕ «конфиг пустой», и первое же действие (из ~23 мутантов
+        // save()) затирало state.json начисто — серверы с ключами терялись
+        // молча. Эвакуируем содержимое и пишем громкую строку (gui.log
+        // always — это канал «пришли в поддержку»)
+        guard Store.isLiveState(stateURL) else {
             if Store.recoverCorruptState(at: stateURL) > 0 {
                 GuiLog.always("state.json битый — эвакуирован в state.json.corrupt-*; "
                             + "сессию начинаем с пустого конфига (restore вручную из копии)")
             }
             return
         }
+        guard let s = try? JSONDecoder().decode(State.self, from: data) else { return }
         apps = s.apps
         servers = s.servers
         lists = s.lists ?? []
@@ -311,15 +319,25 @@ final class Store {
         }
     }
 
-    /// R2-3: перенос битого state.json в state.json.corrupt-<время>-<uid8>.
-    /// Возвращает число эвакуированных (0/1). Битый = не декодируется как State
-    /// (тот же decode, что и в load()) или пуст (0 байт — типичный след обрыва
-    /// не-атомарной записи). Валидный файл не трогаем никогда
+    /// живой боевой файл: декодируется И содержит следы нашей модели —
+    /// ключи apps+servers (пишем ВСЕГДА с ними) или legacy v1 profileText
+    /// (иначе эвакуация убила бы миграцию v1→v2 — RED-тест поймал). Файл без
+    /// обоих — чужой/битый («{}»), тихий «конфиг пустой» опасен (R2-3/R3-9)
+    static func isLiveState(_ url: URL) -> Bool {
+        guard let data = try? Data(contentsOf: url),
+              (try? JSONDecoder().decode(State.self, from: data)) != nil,
+              let keys = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (keys["apps"] != nil && keys["servers"] != nil)
+                  || keys["profileText"] != nil else { return false }
+        return true
+    }
+
+    /// R2-3/R3-9: перенос битого state.json в state.json.corrupt-<время>-<uid8>.
+    /// Возвращает число эвакуированных (0/1). Критерий «битый» — isLiveState
     @discardableResult
     static func recoverCorruptState(at url: URL) -> Int {
         let fm = FileManager.default
-        guard let data = try? Data(contentsOf: url) else { return 0 }
-        if (try? JSONDecoder().decode(State.self, from: data)) != nil { return 0 }  // живой файл
+        guard (try? Data(contentsOf: url)) != nil, !isLiveState(url) else { return 0 }
         let df = DateFormatter()
         df.dateFormat = "yyyyMMdd-HHmmss"
         let tag = df.string(from: Date()) + "-" + UUID().uuidString.prefix(8)

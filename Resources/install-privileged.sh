@@ -92,7 +92,11 @@ fi
 if [ -n "$MODESRC" ]; then
     case "$(tr -d '[:space:]' < "$MODESRC")" in
         off) MODE=off ;;
-        *)   AUTO=yes ;;
+        running|block|tunnel) AUTO=yes ;;
+        # R3-3 (прогон №3): мусор в mode-файле — НЕ авковключением (прежнее
+        # «*)» включала серверы при битом файле, где мог читаться «off»);
+        # незнакомое ≠ «разрешено», здесь fail-closed дешевле ошибки
+        *)   AUTO=no ;;
     esac
 fi
 if [ -f "$GUI/state.json" ]; then

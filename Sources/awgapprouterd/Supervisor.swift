@@ -247,9 +247,11 @@ final class Supervisor {
         // обещание «в обоих секрет» было шире кода — .servers.json.* (приватные
         // ключи!) и .api.secret.* не убирались никогда. Foundation пишет temp как
         // «.<имя>.<random>» в том же каталоге: метим ТОЛЬКО имена с ведущей точкой
-        // (боевые файлы не трогаем ни при каких масках)
+        // (боевые файлы не трогаем ни при каких масках). R3-4 (прогон №3):
+        // «.global-choice» выкинут — боевое имя global_choice, точки нет,
+        // запись была мертва
         let sweepBases = [".config.json", ".servers.json", ".lists.json", ".apps.json",
-                          ".api.secret", ".mode", ".global-choice", ".check-"]
+                          ".api.secret", ".mode", ".check-"]
         for name in (try? FileManager.default.contentsOfDirectory(atPath: Paths.etcDir)) ?? []
         where name.hasPrefix(".") && sweepBases.contains(where: { name.hasPrefix($0) }) {
             try? FileManager.default.removeItem(atPath: Paths.etcDir + "/" + name)
@@ -1962,7 +1964,11 @@ final class Supervisor {
         guard let s = try? String(contentsOfFile: Paths.modeFile, encoding: .utf8) else { return nil }
         switch s.trimmingCharacters(in: .whitespacesAndNewlines) {
         case "off": return .off
-        default:    return .running   // block/tunnel/старое -> running (серверы решают)
+        case "running", "block", "tunnel": return .running   // легасийные значения -> running (серверы решают)
+        default:    return nil   // R3-3 (прогон №3): мусор/пусто — НЕ «тихий running»:
+                                 // иначе туннель молча включался бы вопреки
+                                 // паролевому «Выключить», без единой строки в логе;
+                                 // nil включает громкую строку в boot
         }
     }
 }

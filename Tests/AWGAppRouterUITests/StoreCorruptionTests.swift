@@ -58,6 +58,8 @@ final class StoreCorruptionTests: XCTestCase {
         // тесте — «нет файла» здесь надо обеспечить явно
         try? FileManager.default.removeItem(at: url)
         XCTAssertEqual(Store.recoverCorruptState(at: url), 0, "нет файла — нечего эвакуировать")
+        // R3-9: боевой файл ВСЕГДА содержит ключи apps+servers — fixture тоже
+        // (файл без ключей теперь и есть «содержательно битый»)
         let valid = "{\"apps\":[],\"servers\":[]}"
         try valid.write(to: url, atomically: true, encoding: .utf8)
         XCTAssertEqual(Store.recoverCorruptState(at: url), 0)
@@ -87,5 +89,39 @@ final class StoreCorruptionTests: XCTestCase {
         store.removeServer(id: spec.id)
         XCTAssertFalse(FileManager.default.fileExists(atPath: profile.path),
                        "осиротевший приватный ключ удалён вместе с сервером")
+    }
+
+    /// R3-9 (прогон №3): толерантный decode State проглатывает «синтаксически
+    /// живой, содержательно пустой» JSON («{}») — это тот же тихий «конфиг
+    /// пустой» из R2-3. Боевой writer ВСЕГДА пишет ключи apps+servers, значит
+    /// файл без них — битый: эвакуировать
+    func testSemanticEmptyJsonIsQuarantined() throws {
+        try FileManager.default.createDirectory(at: Paths.appSupport,
+                                                withIntermediateDirectories: true)
+        let url = Paths.appSupport.appendingPathComponent("state.json")
+        try? FileManager.default.removeItem(at: url)
+        try "{}".write(to: url, atomically: true, encoding: .utf8)
+        XCTAssertEqual(Store.recoverCorruptState(at: url), 1,
+                       "«{}» без ключей — не боевой файл, эвакуировать")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        for c in try FileManager.default.contentsOfDirectory(atPath: Paths.appSupport.path)
+        where c.hasPrefix("state.json.corrupt-") {
+            try? FileManager.default.removeItem(at: Paths.appSupport.appendingPathComponent(c))
+        }
+    }
+
+    /// ловушка R3-9 (перепроверка руками): v1-файл легально НЕ содержит
+    /// ключей apps/servers (только profileName/profileText) — live-критерий
+    /// обязан принимать его, иначе эвакуация убьёт миграцию v1→v2 до запуска
+    func testLegacyV1FileIsNotQuarantined() throws {
+        try FileManager.default.createDirectory(at: Paths.appSupport,
+                                                withIntermediateDirectories: true)
+        let url = Paths.appSupport.appendingPathComponent("state.json")
+        let v1 = #"{"profileName":"дом","profileText":"[Interface]\nPrivateKey = x=\n"}"#
+        try v1.write(to: url, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertEqual(Store.recoverCorruptState(at: url), 0,
+                       "v1-файл (только profileText) — живой, не эвакуировать")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
     }
 }
