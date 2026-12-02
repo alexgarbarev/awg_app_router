@@ -93,4 +93,50 @@ final class GlobalHintTests: XCTestCase {
         XCTAssertNotEqual(tone, .danger)
         XCTAssertTrue(t.contains("Напрямую".lowercased()) || t.contains("напрямую"), t)
     }
+
+    // MARK: - LR-33: окно переключения (pending) не имеет права кричать красным
+
+    func testPendingTunnelSwitchIsNotDanger() {
+        // щёлкнули «через Альфу», ядро ещё напрямую — это процесс, не авария
+        // (кадры 62–91 видео 02.12: красный «не применён» висел при ШТАТНОМ клике)
+        let (t, tone) = GlobalHint.text(mode: .running, choice: "srv-1", actual: "direct",
+                                        serverName: "Альфа", serverPhase: .up,
+                                        pending: true)
+        XCTAssertEqual(tone, .warning, t)
+        XCTAssertTrue(t.contains("⏳"), t)
+        XCTAssertTrue(t.contains("Альфа"), t)      // цель переключения обязана быть названа
+        XCTAssertFalse(t.contains("не примен"), t) // «не применён» — провал, не ожидание
+        XCTAssertFalse(t.contains("Нажмите"), t)   // и тем более «нажмите ⟳» в штатном окне
+    }
+
+    func testPendingServerToServerIsNotDanger() {
+        let (t, tone) = GlobalHint.text(mode: .running, choice: "srv-2", actual: "srv-1",
+                                        serverName: "Бета", serverPhase: .up,
+                                        actualName: "Альфа", pending: true)
+        XCTAssertEqual(tone, .warning, t)
+        XCTAssertTrue(t.contains("⏳"), t)
+        XCTAssertTrue(t.contains("Бета"), t)
+        XCTAssertFalse(t.contains("не примен"), t)
+    }
+
+    func testPendingBackToDirectIsNotDanger() {
+        // обратное переключение «Напрямую», фактически ещё через Альфу
+        let (t, tone) = GlobalHint.text(mode: .running, choice: "direct", actual: "srv-1",
+                                        serverName: "Напрямую", serverPhase: nil,
+                                        actualName: "Альфа", pending: true)
+        XCTAssertEqual(tone, .warning, t)
+        XCTAssertTrue(t.contains("⏳"), t)
+        XCTAssertTrue(t.contains("Напрямую"), t)
+        XCTAssertFalse(t.contains("не примен"), t)
+    }
+
+    func testPendingDoesNotInventProblemsWhenAgreed() {
+        // выбор уже сошёлся с фактом — pending не должен добавлять «⏳» туда,
+        // где показывать нечего (обычная нейтральная строка)
+        let (t, tone) = GlobalHint.text(mode: .running, choice: "srv-1", actual: "srv-1",
+                                        serverName: "Альфа", serverPhase: .up,
+                                        pending: true)
+        XCTAssertEqual(tone, .neutral, t)
+        XCTAssertFalse(t.contains("⏳"), t)
+    }
 }

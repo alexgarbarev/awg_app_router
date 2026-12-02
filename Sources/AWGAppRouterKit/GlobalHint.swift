@@ -15,17 +15,29 @@ public enum GlobalHint {
     /// демона ("direct"|"block"|""|"srv-N"), serverName — отображаемое имя
     /// выбранного сервера (для удалённого — «удалённый сервер»), serverPhase —
     /// фаза выбранного сервера из снимка (nil = данных нет), actualName — имя
-    /// фактического сервера из снимка (для строк «не применено»).
+    /// фактического сервера из снимка (для строк «не применено»), pending —
+    /// GUI ждёт применения переключения (startPoll): рассогласование choice/
+    /// actual в этом окне — штатный процесс, а не поломка (замер видео 02.12:
+    /// красный «не применён» встречал каждое нормальное переключение).
     public static func text(mode: TunnelMode, choice: String, actual: String,
                             serverName: String, serverPhase: ServerPhase?,
-                            actualName: String? = nil) -> (String, GlobalHintTone) {
+                            actualName: String? = nil,
+                            pending: Bool = false) -> (String, GlobalHintTone) {
         // Инцидент 30.11: выбор есть, а ядро живёт СТАРЫМ конфигом (новый был
         // отвергнут) — показывать выбранный режим как действующий запрещено.
         // actual == "block" — не рассогласование, а семантика выключенного
         // сервера (свой ряд ниже); пустой actual — ядро молчит/поднимается.
         if mode != .off, !actual.isEmpty, actual != choice, actual != "block" {
-            let chosen = choice == "direct" ? "Напрямую" : "«\(serverName)»"
             let real = actual == "direct" ? "напрямую" : "через «\(actualName ?? actual)»"
+            if pending {
+                // Штатное окно применения (замер видео 02.12: клик → зелёный
+                // ~1–2 с при применении ядром за 45 мс): цель ещё не достигнута
+                // — это ПРОЦЕСС. Красный «не применён / нажмите ⟳» здесь врал
+                // при каждом нормальном переключении (кадры 62–201).
+                let to = choice == "direct" ? "на Напрямую" : "через «\(serverName)»"
+                return ("⏳ переключаю \(to) — сейчас \(real); дождись зелёного", .warning)
+            }
+            let chosen = choice == "direct" ? "Напрямую" : "«\(serverName)»"
             return ("⚠ выбрано \(chosen), фактически \(real) — выбор не применён. "
                     + "Нажмите ⟳ или переключите заново", .danger)
         }

@@ -507,8 +507,10 @@ public final class MainViewController: NSViewController {
     /// после команды — опрос 1 Гц ДО ПОЯВЛЕНИЯ ожидаемого состояния (🟢 или
     /// «защита»), максимум `timeout` сек. Ждём именно зелёного, а не «любого
     /// изменения»: промежуточный снимок показывает красный, которого быть не должно.
-    private func startPoll(serverIDs: Set<String>, timeout: TimeInterval,
-                           check: @escaping (DaemonState?) -> Bool) {
+    /// internal — тесты входят в НАСТОЯЩИЙ pending (LR-33: честность строк
+    /// в окне переключения проверяется на production-механизме ожидания)
+    internal func startPoll(serverIDs: Set<String>, timeout: TimeInterval,
+                            check: @escaping (DaemonState?) -> Bool) {
         pending = true
         pendingServerIDs = serverIDs
         pendingCheck = check
@@ -546,7 +548,7 @@ public final class MainViewController: NSViewController {
         stopPoll()
     }
 
-    private func stopPoll() {
+    internal func stopPoll() {
         pollTimer?.invalidate()
         pollTimer = nil
         pollDeadline = nil
@@ -557,6 +559,10 @@ public final class MainViewController: NSViewController {
         refreshButtons.forEach { $0.isEnabled = true }
         reloadServersIfNeeded(force: true)   // спиннеры → реальные точки
         updateControls()
+        // LR-33: конец ожидания — само по себе изменение состояния: подсказку
+        // перерисовать немедленно, ⏳ не должен переживать свой pending
+        globalSig = ""
+        refreshGlobalRow(force: true)
     }
 
     // ожидаемые состояния
@@ -594,12 +600,40 @@ public final class MainViewController: NSViewController {
         }
     }
 
-    ///temporary сообщение в статусной строке (например, про сбой)
-    private func flashStatus(_ text: String) {
+    /// Вспышка поверх строки статуса: текст+тон до дедлайна (LR-33).
+    private struct StatusFlash { let text: String; let tone: GlobalHintTone; let until: Date }
+    private var statusFlash: StatusFlash?
+    /// последняя «снятковая» строка — вернуть её после смерти вспышки
+    private var statusBaseLine: String?
+
+    static func color(for tone: GlobalHintTone) -> NSColor {
+        switch tone {
+        case .neutral: return .secondaryLabelColor
+        case .warning: return .systemOrange
+        case .danger:  return .systemRed
+        }
+    }
+
+    /// Временное сообщение в статусной строке (например, про сбой).
+    /// ТОН задаёт цвет: danger — авария, warning/neutral — штатные подсказки
+    /// (красный «переключаю…» врал при каждом нормальном переключении, LR-33).
+    /// Вспышка переживает следующие снимки — перекрывает их целиком, досрочно
+    /// текст больше не затирается (наследие F-10: ошибка обязана быть видна),
+    /// но и НЕ переживает дедлайн: applyStatus перекрашивает строку сам,
+    /// цвет — часть строки (4-секундный фантомный красный с видео 02.12).
+    /// internal (не private) — тесты гоняют ровно production-путь вспышки (LR-33)
+    internal func flashStatus(_ text: String, tone: GlobalHintTone = .danger,
+                              duration: TimeInterval = 4) {
+        let until = Date().addingTimeInterval(duration)
+        guard Date() < until else { return }   // просроченная вспышка не красит
+        statusFlash = StatusFlash(text: text, tone: tone, until: until)
         statusLabel.stringValue = text
-        statusLabel.textColor = .systemRed
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
-            self?.statusLabel.textColor = .secondaryLabelColor
+        statusLabel.textColor = Self.color(for: tone)
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
+            guard let self, self.statusFlash?.until == until else { return }
+            self.statusFlash = nil
+            if let base = self.statusBaseLine { self.statusLabel.stringValue = base }
+            self.statusLabel.textColor = self.daemonOffline ? .systemOrange : .secondaryLabelColor
         }
     }
 
@@ -812,7 +846,10 @@ public final class MainViewController: NSViewController {
                 primaryButton.title = "Остановить все → защита"
                 // ждём 🟢 — не красим промежуточное «ещё не live»
                 if pending {
-                    statusLabel.stringValue = "⏳ поднимаю: \(aliveCount)/\(enabledCount) live · tun \(status?.tunUp == true ? "✓" : "…")"
+                    // LR-33: глобальное переключение (серверов не ждём) — это
+                    // «переключаю», а не «поднимаю» (кадры 63–91 видео 02.12)
+                    let verb = pendingServerIDs.isEmpty ? "переключаю" : "поднимаю"
+                    statusLabel.stringValue = "⏳ \(verb): \(aliveCount)/\(enabledCount) live · tun \(status?.tunUp == true ? "✓" : "…")"
                 } else {
                     let carrying = (status?.appRoutes.isEmpty == false) ? (status?.carryingCount ?? 0) : aliveCount
                     statusLabel.stringValue = "🟢 \(aliveCount)/\(enabledCount) серверов live · \(carrying)/\(appsCount) приложений в туннеле · tun \(status?.tunUp == true ? "✓" : "✗")\(status?.sealed == true ? " · ЗАПЕЧАТАНО" : "")"
@@ -832,6 +869,13 @@ public final class MainViewController: NSViewController {
             switch st.globalActual {
             case "block": statusLabel.stringValue += " · ⚠ остальное молчит (сервер недоступен)"
             case "":      statusLabel.stringValue += " · остальное: ждём туннель…"
+            case "direct":
+                // LR-33: раньше "direct" ловила default-ветка и шапка клялась
+                // «через туннель» ровно в тот момент, когда рядом стоял красный
+                // «фактически напрямую» (кадры 62–91)
+                statusLabel.stringValue += pending
+                    ? " · ⏳ остальное: ещё напрямую"
+                    : " · ⚠ остальное: напрямую — выбор не применён"
             default:      statusLabel.stringValue += " · остальное через туннель"
             }
         }
@@ -849,6 +893,19 @@ public final class MainViewController: NSViewController {
             }
         } else {
             statusLabel.toolTip = nil
+        }
+        // LR-33: цвет — часть строки. Активная вспышка перекрывает снимок
+        // и текстом, и тоном; без неё ЛЮБОЙ снимок рисуется нейтрально —
+        // раньше applyStatus менял текст, но не цвет, и 4-секундный красный
+        // flash переживал здоровые снимки («авария» при штатном переключении,
+        // кадры 62–201 видео 02.12).
+        statusBaseLine = statusLabel.stringValue
+        if let f = statusFlash, Date() < f.until {
+            statusLabel.stringValue = f.text
+            statusLabel.textColor = Self.color(for: f.tone)
+        } else {
+            statusFlash = nil
+            statusLabel.textColor = .secondaryLabelColor
         }
         showUpdateNotice(stale: stale, offline: offline)
     }
@@ -1272,7 +1329,9 @@ public final class MainViewController: NSViewController {
     private func refreshGlobalRow(force: Bool = false) {
         let choice = status?.globalChoice ?? store.globalChoice
         let actual = status?.globalActual ?? ""
-        let sig = "\(choice)|\(actual)|\(status?.mode.rawValue ?? "")|"
+        // LR-33: pending — часть сигнатуры: вход/выход из окна ожидания сам
+        // по себе обязан перекрашивать подсказку (снимок может не меняться)
+        let sig = "\(choice)|\(actual)|\(status?.mode.rawValue ?? "")|\(pending ? "⏳" : "")|"
             + store.servers.map { "\($0.id):\($0.name)" }.joined(separator: ",")
             // фаза/включённость из СНИМКА: без них «сервер не отвечает» залипало
             // при зелёном статусе (рассинхрон ручного теста 30.11, шаг down→up)
@@ -1305,6 +1364,12 @@ public final class MainViewController: NSViewController {
         (globalHint.stringValue, globalPopup.titleOfSelectedItem ?? "")
     }
 
+    /// строка статуса текстом И ЦВЕТОМ — для тестов (LR-33: цвет — часть
+    /// состояния; фантомный красный при штатном переключении ловится здесь)
+    var statusLineProbe: (text: String, color: NSColor) {
+        (statusLabel.stringValue, statusLabel.textColor ?? .labelColor)
+    }
+
     /// честная расшифровка состояния: «молчит WAN» — самое опасное недоумение,
     /// оно должно быть написано словами (решение хостки 30.11: либо туннель,
     /// либо тишина; побег — «Напрямую», без пароля). Таблица — в Kit
@@ -1321,14 +1386,10 @@ public final class MainViewController: NSViewController {
                                            choice: choice, actual: actual,
                                            serverName: name,
                                            serverPhase: choice == "direct" ? nil : serverStatus(choice)?.phase,
-                                           actualName: actualName)
-        let color: NSColor
-        switch tone {
-        case .neutral: color = .secondaryLabelColor
-        case .warning: color = .systemOrange
-        case .danger:  color = .systemRed
-        }
-        return (hint, color)
+                                           actualName: actualName,
+                                           // LR-33: рассогласование в окне ожидания — процесс, не поломка
+                                           pending: pending)
+        return (hint, Self.color(for: tone))
     }
 
     @objc private func globalPicked(_ sender: NSPopUpButton) {
@@ -1336,7 +1397,10 @@ public final class MainViewController: NSViewController {
         if id == (status?.globalChoice ?? store.globalChoice) { return }
         // оптимистичное зеркало; при отказе демона снимок вернёт реальный выбор
         store.setGlobalChoice(id)
-        flashStatus("остальной трафик: переключаю…")
+        // LR-33 (кадры 62–201 видео 02.12): здесь висел красный flashStatus
+        // «переключаю…» на 4 с — красный = авария, а переключение штатное;
+        // он врал при КАЖДОМ клике и переживал здоровые снимки. Честные
+        // свидетели ожидания: «⏳ переключаю» в строке статуса и ⏳-подсказка.
         DaemonClient.shared.setGlobalTunnel(id) { [weak self] ok, msg in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -1480,7 +1544,7 @@ public final class MainViewController: NSViewController {
         guard let actualMode = status?.mode,
               ConnectSync.decide(mode: actualMode) != .pullFirst else {
             sender.isEnabled = true
-            flashStatus("демон молчит — сначала запрашиваю его состояние…")
+            flashStatus("демон молчит — сначала запрашиваю его состояние…", tone: .warning)
             refreshStatus()
             return
         }
@@ -1496,7 +1560,7 @@ public final class MainViewController: NSViewController {
             if ConnectSync.decide(mode: actualMode) == .saveOnly {
                 self.flashStatus(enable
                     ? "ядро выключено — сервер сохранён, подключится после «Включить защиту»"
-                    : "ядро выключено — изменения сохранены")
+                    : "ядро выключено — изменения сохранены", tone: .warning)
                 return
             }
             if enable {
