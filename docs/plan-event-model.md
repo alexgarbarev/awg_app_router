@@ -25,9 +25,9 @@
 ```
 PF_ROUTE socket ──┐
 terminationHandler┤
-clash WS /proxies ─┼─→ serial queue "supervisor" ─→ те же apply/сэл-механики
-XPC-команды ──────┤        (lock сохраняется)
-адаптивный Timer ─┘
+XPC-команды ──────┼─→ serial queue "supervisor" ─→ те же apply/сэл-механики
+адаптивный Timer ─┘        (lock сохраняется)
+(строка «clash WS /proxies» из схемы удалена 02.12: REST-only в ядре, см. риск-реестр)
 ```
 
 1. **TUN-переходы → PF_ROUTE.** `socket(AF_ROUTE, SOCK_RAW, 0)` + подписка на
@@ -77,7 +77,8 @@ XPC-команды ──────┤        (lock сохраняется)
   захардкоженными срезми (снять дамп с живого сокета и вшить в тест);
 - `SupervisorSchedule.nextInterval(mode:tunUp:recovering:bouncePending:)
   -> TimeInterval` — политика таймера, таблица сверху;
-- `ClashWS.frameDecoder` — инкрементальный разбор WS-кадров (чистый decode);
+- ~~`ClashWS.frameDecoder`~~ — был (WsCodec, шаг 4), удалён 02.12: WS-контракт
+  /proxies в ядре отсутствует (риск-реестр);
 - существующая механика apply/select/publish НЕ трогаем — только источник
   и момент вызова. Инварианты lock'а сохранить (источники сыпят на одну
   serial-очередь; terminationHandler/XPC-коллбэки — через неё же).

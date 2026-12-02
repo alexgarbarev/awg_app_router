@@ -2,7 +2,7 @@ import Foundation
 
 /// Политика единственного остатка поллинга после перехода на событийную
 /// модель (docs/plan-event-model.md): one-shot dispatch-таймер супервизора.
-/// Источники событий (PF_ROUTE, terminationHandler, XPC, WS) будят супервизор
+/// Источники событий (PF_ROUTE, terminationHandler, XPC) будят супервизор
 /// сами; таймер — только страховка «дрейфа» и медленные gates. Дешёвая чистая
 /// функция — вся таблица видна из тестов.
 public enum SupervisorSchedule {

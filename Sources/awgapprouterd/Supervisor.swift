@@ -29,8 +29,9 @@ final class Supervisor {
     private let pidLock = NSLock()
     private(set) var mode: TunnelMode = .running
     private(set) var sealed = false
-    /// G-7 (ревью LR-27): пишут boot/applyQ, читают eventQ (tick, drain),
-    /// WS-поток (shouldRun→tunUp) и XPC — String не атомен. Маленький
+    /// G-7 (ревью LR-27): пишут boot/applyQ, читают eventQ (tick, drain) и
+    /// XPC — String не атомен (WS-поток, бывший четвёртым читателем, удалён
+    /// в bc54a5b — лок остаётся: читателей всё ещё трое). Маленький
     /// leaf-lock, с основным `lock` не вкладывается (addrLock нигде не
     /// берётся под lock)
     private let addrLock = NSLock()
@@ -112,7 +113,7 @@ final class Supervisor {
 
     // publish
     private var generation = 0
-    /// G-6 (ревью LR-27): публикация приезжает с eventQ (тик, clash-bounce),
+    /// G-6 (ревью LR-27): публикация приезжает с eventQ (тик, вотчдоги),
     /// global (scheduleSelections) и XPC (status pull) — lastFP/lastState
     /// непотомные String (COW), гонка = torn read. publishLock сериализует
     /// сравнение-и-запись; onPublish — вне критической секции (ре-энтра в
@@ -409,7 +410,8 @@ final class Supervisor {
     }
 
     func status() -> DaemonState {
-        // живой снимок не старше 1 тика (1 с); pull дешёвый — без clash-похода
+        // снимок: после команд — мгновенно (tickNow), иначе не старше
+        // healthy-heartbeat 30 с; pull дешёвый — без clash-похода
         refreshClashCache(force: false)
         publishIfChanged()
         return lastState
@@ -1013,7 +1015,7 @@ final class Supervisor {
 
     /// единственный источник будильников: one-shot по таблице
     /// SupervisorSchedule (off→300 с, старт ждём→5 с, healthy→30 с).
-    /// События (PF_ROUTE, terminationHandler, WS-дебаунс, XPC) будят
+    /// События (PF_ROUTE, terminationHandler, XPC) будят
     /// машину состояний сами и через tickNow→reschedule переставляют
     /// таймер под новое состояние; таймер страхует «дрейф» (box, поднятый
     /// руками, забытый флаг). Поток-опрос 1 Гц (~86к spawn pfctl/сутки) убран.
