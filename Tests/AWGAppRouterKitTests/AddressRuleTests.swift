@@ -184,6 +184,30 @@ final class AddressRuleTests: XCTestCase {
         XCTAssertNil(r?["ip_cidr"], "выживший после фильтра пустой список ключа не даёт")
     }
 
+    /// Голый IP-литерал = host-маршрут (живой ревью 02.12: пользователь ввёл
+    /// «92.124.130.126», GUI заклеймил «битый», в ядро не ехало). v4 → /32,
+    /// v6 → /128. В конфиг уходит КАНОНИЧЕСКАЯ форма с маской — ядро парсит
+    /// netip.ParsePrefix, голый адрес без слэша для него FATAL. Строгость
+    /// не ослабляется: «10.0.0»/«01.2.3.4»/«256...»/embedded-нули — и по
+    /// маске, и без неё мусор.
+    func testBareIPIsHostRoute() throws {
+        let l = AddressRule(name: "L", cidrs: ["92.124.130.126", "2001:db8::1",
+                                               "198.51.100.0/24", "10.0.0",
+                                               "01.2.3.4", "256.0.0.1",
+                                               "::ffff:01.2.3.4"],
+                            serverID: "direct")
+        XCTAssertEqual(l.normalizedCIDRs,
+                       ["92.124.130.126/32", "2001:db8::1/128", "198.51.100.0/24"])
+        XCTAssertEqual(l.droppedCIDRs,
+                       ["10.0.0", "01.2.3.4", "256.0.0.1", "::ffff:01.2.3.4"])
+        let r = l.routeRule(outbound: "direct")
+        XCTAssertEqual(r["ip_cidr"] as? [String],
+                       ["92.124.130.126/32", "2001:db8::1/128", "198.51.100.0/24"],
+                       "ядро обязано получить явную маску")
+        // список из одного голого IP больше не «пуст» (раньше_ok-кнопка умирала)
+        XCTAssertFalse(AddressRule(name: "h", cidrs: ["92.124.130.126"]).isEmpty)
+    }
+
     /// embedded dotted-v4 внутри IPv6: Darwin IPv6Address принимает ведущие
     /// нули октетов (::ffff:01.2.3.4), а netip ядра FATAL-ит (revью CIDR F-1,
     /// эмпирика box run rc=1 на 11 вариантах) — фильтр обязан дропать

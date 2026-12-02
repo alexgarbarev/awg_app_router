@@ -86,12 +86,14 @@ public struct AddressRule: Codable, Equatable, Identifiable {
         }
     }
 
-    /// CIDR-строки, не прошедшие validCIDR (битые — ядро упало бы на них);
-    /// пустые строки — разделители, не дропнутые записи (LR-9)
+    /// Строки, которые НЕ уедут в конфиг (canonicalCIDR = nil): битые маски,
+    /// нестрогие литералы; пустые строки — разделители, не дропнутые записи
+    /// (LR-9). Голые строгие IP сюда больше НЕ попадают — они host-маршруты
+    /// (LR-39)
     public var droppedCIDRs: [String] {
         cidrs.filter {
             let t = $0.trimmingCharacters(in: .whitespacesAndNewlines)
-            return !t.isEmpty && !Self.validCIDR(t)
+            return !t.isEmpty && Self.canonicalCIDR(t) == nil
         }
     }
 
@@ -109,12 +111,18 @@ public struct AddressRule: Codable, Equatable, Identifiable {
               mask.allSatisfy({ $0.isASCII && $0.isNumber }),
               mask.count == 1 || mask.first != "0",
               let len = Int(mask) else { return false }
-        let addr = String(parts[0])
+        guard let width = hostWidth(String(parts[0])) else { return false }
+        return len <= width
+    }
+
+    /// Литерал адреса (без маски) → максимальная ширина сети: 32 для строгого
+    /// IPv4, 128 для IPv6; nil — ядро (Go netip) его не примет. Единый
+    /// валидатор адреса для validCIDR и канонизации голых IP (LR-39).
+    private static func hostWidth(_ addr: String) -> Int? {
         if IPv4Address(addr) != nil {
             // Network принимает сокращённые формы (10.0.0 -> 10.0.0.0), а Go
             // netip — нет (FATAL). Строго: 4 октета по 0...255 без лидирующих нулей.
-            guard Self.strictIPv4Octets(addr) else { return false }
-            return (0...32).contains(len)
+            return strictIPv4Octets(addr) ? 32 : nil
         }
         if IPv6Address(addr) != nil {
             // embedded dotted-v4 хвост: Darwin IPv6Address принимает ведущие
@@ -124,15 +132,27 @@ public struct AddressRule: Codable, Equatable, Identifiable {
             let host = addr.split(separator: "%", maxSplits: 1).first.map(String.init) ?? addr
             if host.contains(".") {
                 let tail = host.split(separator: ":").last.map(String.init) ?? host
-                guard Self.strictIPv4Octets(tail) else { return false }
+                guard strictIPv4Octets(tail) else { return nil }
             }
             // зоны: чистый netipReject'ит их с Go 1.21 (go.dev/issue/51899),
             // но AWG-форк срезает %... до парсинга — паритет держим с ФОРКОМ
             // (живой box check rc=0, go1.27.4; revью CIDR F-3). Если форк
             // синхронизируют с ванильным sing-box — здесь же и дропать '%'.
-            return (0...128).contains(len)
+            return 128
         }
-        return false
+        return nil
+    }
+
+    /// LR-39 (живой ревью 02.12: «92.124.130.126» объявлялся битым): голый
+    /// строгий литерал — host-маршрут, канонизируется в /32|/128. Ядро
+    /// получает ТОЛЬКО форму с маской (netip.ParsePrefix без слэша — FATAL),
+    /// поэтому нормализация — здесь, а не «просто принять» в validCIDR.
+    static func canonicalCIDR(_ s: String) -> String? {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return nil }
+        if t.contains("/") { return validCIDR(t) ? t : nil }
+        guard let w = hostWidth(t) else { return nil }
+        return t + "/\(w)"
     }
 
     /// ровно 4 ASCII-октета 0...255 без ведущих нулей — правило netip
@@ -148,9 +168,10 @@ public struct AddressRule: Codable, Equatable, Identifiable {
         }
     }
 
+    /// в конфиг уходит каноническая форма: голый литерал — с хост-маской
+    /// /32|/128 (LR-39), маска — как введена (валидная)
     public var normalizedCIDRs: [String] {
-        cidrs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { Self.validCIDR($0) }
+        cidrs.compactMap { Self.canonicalCIDR($0) }
     }
 
     /// sing-box route rule на outbound маршрута списка. Ключи только

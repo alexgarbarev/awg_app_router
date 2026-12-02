@@ -89,7 +89,7 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         let dScroll = textScroll(domainsView,
                                  placeholder: "домены, по одному на строку:\n*.openai.com\nexample.com")
         let cScroll = textScroll(cidrsView,
-                                 placeholder: "CIDR, по одному на строку:\n203.0.113.0/24\n2001:db8::/64")
+                                 placeholder: "IP или CIDR, по одному на строку:\n203.0.113.7\n203.0.113.0/24\n2001:db8::/64")
         dScroll.identifier = NSUserInterfaceItemIdentifier("le-dscroll")
         cScroll.identifier = NSUserInterfaceItemIdentifier("le-cscroll")
 
