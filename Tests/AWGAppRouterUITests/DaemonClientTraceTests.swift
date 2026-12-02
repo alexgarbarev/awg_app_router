@@ -14,10 +14,14 @@ final class DaemonClientTraceTests: XCTestCase {
     override func setUpWithError() throws {
         tmp = NSTemporaryDirectory() + "xpc-trace-\(UUID().uuidString).log"
         GuiLog.pathOverride = tmp
+        // LR-40: трасса молчит без флага диагностики — тесты формата пишут
+        // при включённом (молчание по умолчанию проверяет GuiLogTests)
+        UserDefaults.standard.set(true, forKey: GuiLog.diagKey)
     }
     override func tearDown() {
         GuiLog.flush()
         GuiLog.pathOverride = nil
+        UserDefaults.standard.removeObject(forKey: GuiLog.diagKey)
         try? FileManager.default.removeItem(atPath: tmp)
     }
 

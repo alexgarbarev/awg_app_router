@@ -104,10 +104,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppM
     /// приложения (окно, координаты, hitTest, responder, key/active); тишина
     /// монитора при клике = клик до приложения не дошёл (window-server).
     /// Плюс таймлайн key/active-переходов — по нему видно, в каком state было
-    /// окно в момент клика. Философия: пишет всегда, стоит строчку на событие.
+    /// окно в момент клика. LR-40 (запрос 02.12): живёт только под флагом
+    /// диагностики — без него мониторы вообще не регистрируются (не только
+    /// записи: сам разбор события — это CPU на каждом клике/фокусе).
+    /// Баннер запуска — всегда: по нему видно, что gui.log пишется.
     private func startJournal() {
         let bundleBuild = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
-        GuiLog.line("GUI запущен: v\(appReleaseVersion) (\(bundleBuild)) — журнал кликов активен")
+        GuiLog.always("GUI запущен: v\(appReleaseVersion) (\(bundleBuild)) — диагностика "
+            + (GuiLog.diagnosticsEnabled ? "ВКЛЮЧЕНА (журнал событий активен)" : "выключена"))
+        guard GuiLog.diagnosticsEnabled else { return }
         clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { ev in
             GuiLog.line(GuiLog.clickLine(ev, kind: ev.type == .leftMouseDown ? "down" : "up",
                                          win: ev.window))

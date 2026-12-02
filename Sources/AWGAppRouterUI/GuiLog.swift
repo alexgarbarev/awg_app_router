@@ -45,14 +45,36 @@ public enum GuiLog {
         return f
     }()
 
+    /// LR-40 (запрос пользователя 02.12: «не хочу заполнять чужой диск,
+    /// изнашивать SSD и тратить CPU»): journal и XPC-трасса пишутся только
+    /// с флагом диагностики — по умолчанию тишина. Включение:
+    /// `defaults write com.awgapprouter.app diag.trace -bool true` (перезапуск
+    /// GUI; позже прирастёт галочкой LR-32). Сбойные строки — always() —
+    /// пишутся всегда: gui.log единственный канал пользователя сообщить
+    /// о «немом» XPC.
+    public static let diagKey = "diag.trace"
+    public static var diagnosticsEnabled: Bool {
+        UserDefaults.standard.bool(forKey: diagKey)
+    }
+
     /// journal обязан переживать молчание unified log — пишем в файл и дублим
-    /// в NSLog (stderr-канала достаточно при запуске из терминала)
+    /// в NSLog (stderr-канала достаточно при запуске из терминала).
+    /// LR-40: молчит без флага диагностики
     public static func line(_ s: String) {
+        guard diagnosticsEnabled else { return }
         q.async { write(s, fmt: fmt) }
     }
 
-    /// трассировка XPC-потока (LR-34): события с точностью до мс
+    /// строки, пишутся безусловно: сбои, отказы handshake, потеря снимков —
+    /// то, что пользователь пришлёт в поддержке
+    public static func always(_ s: String) {
+        q.async { write(s, fmt: fmt) }
+    }
+
+    /// трассировка XPC-потока (LR-34): события с точностью до мс.
+    /// LR-40: молчит без флага диагностики
     public static func trace(_ s: String) {
+        guard diagnosticsEnabled else { return }
         q.async { write(s, fmt: fmtMs) }
     }
 

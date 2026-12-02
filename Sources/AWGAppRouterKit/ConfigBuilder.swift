@@ -93,16 +93,25 @@ public struct ConfigBuilder {
     /// «остальной трафик»: "direct" или id сервера ("srv-1"); default — прямое
     /// поведение (обратная совместимость со старым GUI/демоном)
     public let globalChoice: String
+    /// LR-40: уровень лога ядра. По умолчанию false → «warning»: sing-box на
+    /// debug/info печатает каждое соединение со sniffed-доменом и пути
+    /// процессов в неограниченный /var/log/awgapprouter-box.log (G-4 ревью
+    /// 02.12 + запрос пользователя «не жечь диск»). true ставит демон, когда
+    /// существует /etc/awgapprouter/diagnostics — подробный оратель LR-29
+    /// (handshake/udp-bind) остаётся включаемым
+    public let boxLogDebug: Bool
 
     public init(servers: [Endpoint], apps: [AppRule], lists: [AddressRule] = [],
                 gateway: String,
                 apiSecret: String = ConfigBuilder.legacyClashSecret,
-                globalChoice: String = "direct") {
+                globalChoice: String = "direct",
+                boxLogDebug: Bool = false) {
         self.servers = servers
         self.apps = apps
         self.lists = lists
         self.gateway = gateway
         self.apiSecret = apiSecret
+        self.boxLogDebug = boxLogDebug
         self.globalChoice = globalChoice
     }
 
@@ -363,7 +372,9 @@ public struct ConfigBuilder {
         routeRules.append(["action": "route", "outbound": Self.globalSelector])
 
         let root: [String: Any] = [
-            "log": ["level": "debug", "timestamp": true],
+            // LR-40: тихий режим warning (только ошибки ядра); debug — по
+            // флагу диагностики (детальные handshake/oracle-строки LR-29)
+            "log": ["level": boxLogDebug ? "debug" : "warning", "timestamp": true],
             "dns": [
                 "servers": dnsServers,
                 "rules": dnsRules,

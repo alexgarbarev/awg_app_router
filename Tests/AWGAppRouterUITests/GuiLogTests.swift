@@ -13,10 +13,35 @@ final class GuiLogTests: XCTestCase {
     override func setUpWithError() throws {
         tmp = NSTemporaryDirectory() + "guilog-\(UUID().uuidString).log"
         GuiLog.pathOverride = tmp
+        // LR-40: journal/trace живут под флагом диагностики — форматные тесты
+        // пишут, когда он включён (молчание по умолчанию проверяет отдельный тест)
+        UserDefaults.standard.set(true, forKey: GuiLog.diagKey)
     }
     override func tearDown() {
         GuiLog.pathOverride = nil
+        UserDefaults.standard.removeObject(forKey: GuiLog.diagKey)
         try? FileManager.default.removeItem(atPath: tmp)
+    }
+
+    /// LR-40 (запрос 02.12: «не хочу заполнять чужой диск»): по умолчанию
+    /// journal и XPC-трасса НЕ пишутся вообще — ни байта в файл
+    func testJournalAndTraceMuteWithoutDiagnostics() throws {
+        UserDefaults.standard.removeObject(forKey: GuiLog.diagKey)
+        GuiLog.line("клик down win=Новый список hit=FirstMouseTextView")
+        GuiLog.trace("xpc → status[heartbeat]")
+        GuiLog.flush()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tmp),
+                       "файл журнала не должен даже создаваться в тихом режиме")
+    }
+
+    /// но сбойные строки (XPC ✗, отказ handshake) — единственный канал
+    /// диагностики для пользователя — пишутся всегда
+    func testAlwaysLinesSurviveQuietMode() throws {
+        UserDefaults.standard.removeObject(forKey: GuiLog.diagKey)
+        GuiLog.always("xpc ✗ status: демон не ответил (offline)")
+        GuiLog.flush()
+        let raw = try String(contentsOfFile: tmp, encoding: .utf8)
+        XCTAssertTrue(raw.contains("xpc ✗ status: демон не ответил (offline)"), raw)
     }
 
     func testLineWritesTimestampedLineAndLogsNSLog() throws {

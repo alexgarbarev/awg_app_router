@@ -37,6 +37,12 @@ public enum Paths {
     public static let globalChoice = "/etc/awgapprouter/global_choice"
     /// debug-гейт живых wire-дампов (файл есть = дампим); вывод — рядом:
     public static let routeDebugGate = "/etc/awgapprouter/route-debug"
+    /// LR-40 (запрос пользователя 02.12): флаг «подробного» режима демона
+    /// (файл есть = пишем XPC-трассу в stderr/журнал и ставим ядру log
+    /// debug). По умолчанию файл отсутствует — тихий уровень error/warning.
+    /// Включается `sudo touch /etc/awgapprouter/diagnostics`, проверяется на
+    /// каждый лог-вызов (дешёвый stat), перезапуск демона не нужен.
+    public static let diagnosticsGate = "/etc/awgapprouter/diagnostics"
     /// route-debug.log: root-only (0600), бюджет на источник (см. DebugDump).
     /// On-disk, а не лог: NSLog-дампы Tahoe режет в <private>.
     public static let routeDebugLog = "/etc/awgapprouter/route-debug.log"

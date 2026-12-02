@@ -29,7 +29,7 @@ public final class DaemonClient {
                                                    from: Data(stateJSON.utf8)) else {
                 // пропуск пуша раньше был ТИХИМ — UI залипал на прошлом снимке
                 // и никто не знал почему. Логируем и сами просим pull
-                GuiLog.line("push: снимок не разобрался — запрашиваем pull")
+                GuiLog.always("push: снимок не разобрался — запрашиваем pull")
                 DispatchQueue.main.async {
                     DaemonClient.shared.status(from: "push-broken") { st in
                         if let st { DaemonClient.shared.onState?(st) }
@@ -75,14 +75,14 @@ public final class DaemonClient {
     private func handshake(_ c: NSXPCConnection) {
         let url = Paths.appSupport.appendingPathComponent(ControlKey.fileName)
         guard let token = ControlKey.loadOrCreate(at: url) else {
-            GuiLog.line("контрольный ключ не создан — демон отклонит команды")
+            GuiLog.always("контрольный ключ не создан — демон отклонит команды")
             return
         }
         let proxy = c.remoteObjectProxyWithErrorHandler { _ in } as? AWGAppRouterDaemon
         traceSend("handshake")
         proxy?.handshake(token) { [weak self] ok, msg in
             if ok { self?.traceGot("handshake ok") }
-            else { GuiLog.line("handshake отклонён демоном: \(msg)") }
+            else { GuiLog.always("handshake отклонён демоном: \(msg)") }
         }
     }
 
@@ -95,7 +95,9 @@ public final class DaemonClient {
     // журнал не зависит от транспорта (тестируется напрямую)
     private func traceSend(_ s: String) { GuiLog.trace("xpc → \(s)") }
     private func traceGot(_ s: String) { GuiLog.trace("xpc ← \(s)") }
-    private func traceNo(_ s: String) { GuiLog.trace("xpc ✗ \(s)") }
+    // LR-40: ✗ — не трасса, а сбой: пишется безусловно (единственный след
+    // «немого» демона для пользователя)
+    private func traceNo(_ s: String) { GuiLog.always("xpc ✗ \(s)") }
 
     /// Синхронный pull снимка (для верификации после установки; reply приходит
     /// на фоновой очереди XPC — допустимо ждать и на вызывающем потоке).

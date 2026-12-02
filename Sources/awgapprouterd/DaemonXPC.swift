@@ -41,9 +41,13 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate {
         let targets = clients
         clientsLock.unlock()
         let authed = targets.filter { $0.agent.authenticated }
-        NSLog("%@", "awgapprouterd: xpc ⇒ push gen=\(state.generation)"
-                  + " mode=\(state.mode.rawValue) choice=\(state.globalChoice)"
-                  + " actual=\(state.globalActual) клиентам=\(authed.count)")
+        // LR-40: push-строка — отладочный оракул (LR-35/36), под флагом
+        // диагностики; события-ошибки в демоне и так пишутся без гейта
+        if FileManager.default.fileExists(atPath: Paths.diagnosticsGate) {
+            NSLog("%@", "awgapprouterd: xpc ⇒ push gen=\(state.generation)"
+                      + " mode=\(state.mode.rawValue) choice=\(state.globalChoice)"
+                      + " actual=\(state.globalActual) клиентам=\(authed.count)")
+        }
         for (agent, conn) in targets where agent.authenticated {
             // errorHandler НЕ удаляет клиента: одна сбойная доставка (GUI во
             // время ресайза/сна) не должна глушить пуш навсегда — при этом
@@ -104,11 +108,18 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate {
         /// LR-34 (запрос хостки 02.12): каждый XPC-вызов виден в
         /// /var/log/awgapprouter-daemon.log (launchd льёт stderr сюда):
         /// «xpc → метод …» при входе, «xpc ← метод …» с итогом. Payload
-        /// не пишется — только размеры и id (ключи не должны попасть в лог)
-        private func xlog(_ s: String) { NSLog("%@", "awgapprouterd: xpc " + s) }
+        /// не пишется — только размеры и id (ключи не должны попасть в лог).
+        /// LR-40 (запрос 02.12): по умолчанию ТИХО — строка только при
+        /// /etc/awgapprouter/diagnostics (stat на вызов, включается на лету);
+        /// force:true — сбойные ✗-строки, они пишутся всегда
+        private func xlog(_ s: String, force: Bool = false) {
+            guard force || FileManager.default.fileExists(atPath: Paths.diagnosticsGate)
+            else { return }
+            NSLog("%@", "awgapprouterd: xpc " + s)
+        }
 
         private func deny(_ reply: (Bool, String) -> Void) {
-            xlog("✗ отказ (не авторизован handshake)")
+            xlog("✗ отказ (не авторизован handshake)", force: true)
             reply(false, "не авторизовано: нужен handshake контрольного ключа")
         }
 
@@ -118,7 +129,7 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate {
             // встанет authenticated, — GUI получит пустой снимок (гонка).
             let ok = Supervisor.shared.verifyControlToken(token)
             authenticated = ok
-            xlog("← handshake " + (ok ? "OK" : "ОТКЛОНЁН (ключ не совпал)"))
+            xlog("← handshake " + (ok ? "OK" : "ОТКЛОНЁН (ключ не совпал)"), force: !ok)
             if ok, let conn = connection,
                let data = try? JSONEncoder().encode(Supervisor.shared.lastState),
                let json = String(data: data, encoding: .utf8) {
@@ -222,7 +233,7 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate {
 
         func status(_ reply: @escaping (String) -> Void) {
             guard authenticated else {
-                xlog("✗ status: не авторизован")
+                xlog("✗ status: не авторизован", force: true)
                 reply("{}")
                 return
             }

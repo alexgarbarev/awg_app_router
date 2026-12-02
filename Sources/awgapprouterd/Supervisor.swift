@@ -1012,7 +1012,13 @@ final class Supervisor {
         let builder = ConfigBuilder(servers: endpoints, apps: apps, lists: lists,
                                     gateway: gw,
                                     apiSecret: apiSecretFile(),
-                                    globalChoice: globalChoice)
+                                    globalChoice: globalChoice,
+                                    // LR-40: ядро болтает (debug, каждое соединение
+                                    // с доменом) только под /etc/awgapprouter/diagnostics.
+                                    // structuralHash секцию log выбрасывает — флаг сам
+                                    // по себе рестарт не вызывает, уровень доживёт
+                                    // до ближайшей плановой перегенерации+перезапуска
+                                    boxLogDebug: FileManager.default.fileExists(atPath: Paths.diagnosticsGate))
         computeDesiredLocked(builder: builder, apps: apps, lists: lists)
         let json = try builder.buildJSON()
         // валидация ядром во УНИКАЛЬНОМ tmp (параллельные генерации не дерутся),
