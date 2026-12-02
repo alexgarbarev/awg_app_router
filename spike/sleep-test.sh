@@ -50,6 +50,19 @@ probe_direct() {   # → "код|мс|http"
 }
 
 echo "== префлайт"
+# питание — свидетели, а не подстраховка: DarkWake-эпизоды (powernap) в pmset
+# -g log могут объяснять «самовосстановление», а PreventSystemSleep=1
+# (расшаринг экрана) блокирует даже принудительный sleepnow — тест был бы пустым
+{
+    echo "model=$(sysctl -n hw.model machdep.cpu.brand_string | tr '\n' ' ')"
+    pmset -g custom
+    echo '--- assertions ---'
+    pmset -g assertions
+} > "$OUT/power-settings.txt" 2>&1
+if pmset -g assertions | grep -qE '^ *PreventSystemSleep +1'; then
+    echo "PreventSystemSleep=1 (кто-то прямо блокирует сон — расшаринг?) — sleepnow не уснёт, тест будет пустым; устрани и перезапусти"
+    exit 1
+fi
 grep -q "$VIA_HOST" "$LISTS" \
     || { echo "домен $VIA_HOST не в списках — добавь его в GUI в список с рабочим сервером, перезапусти"; exit 1; }
 CHOICE_NOW=$(cat "$CHOICE" 2>/dev/null || echo direct)
