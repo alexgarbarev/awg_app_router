@@ -12,7 +12,10 @@
 # считается циклами, НЕ wall-clock: сон жрёт wall-clock). НИЧЕГО не пишет
 # в конфиг и не трогает ядро — только наблюдает.
 set -u
-ROOT="/Users/alex/Development/open/app_proxy_router"
+# G-2 (ревью 02.12): артефакты этого теста ЛИЧНЫЕ (egress-WAN в probes.csv,
+# снимки LAN) — spike/out в .gitignore, в git НЕ коммитить (история spike/out
+# вычищена filter-branch 02.12 после G-1); box-лог в выход льётся фильтрованным
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LISTS="/etc/awgapprouter/lists.json"
 CHOICE="/etc/awgapprouter/global_choice"
 SECRET="/etc/awgapprouter/api.secret"
@@ -20,7 +23,7 @@ DLOG="/var/log/awgapprouter-daemon.log"
 BLOG="/var/log/awgapprouter-box.log"
 OUT="$ROOT/spike/out/sleep-$(date +%Y%m%d-%H%M%S)"
 [ "${EUID:-$(id -u)}" = 0 ] || { echo "запусти через sudo: sudo bash $0"; exit 1; }
-WHO="${SUDO_USER:-alex}"
+WHO="${SUDO_USER:-$(id -un)}"
 mkdir -p "$OUT" && chown "$WHO" "$OUT"
 echo "выход: $OUT"
 
@@ -31,6 +34,7 @@ POST_CYCLES=60    # 60×5 = 300 с после wake
 CYCLE=5
 
 ms() { python3 -c 'import time;print(int(time.time()*1000))'; }
+maskip() { perl -pe 's/\b\d{1,3}(\.\d{1,3}){3}\b/[IP]/g'; }   # как diag-dump.sh
 
 probe_via() {   # → "код|мс|ip|-"
     local f=/tmp/.sleep-probe-trace.$$ t0 t1 code ip
@@ -112,8 +116,11 @@ cycle() {   # $1 = фаза
 
 summary() {
     pmset -g log 2>/dev/null | grep -Ei 'sleep|wake' | tail -150 > "$OUT/pmset-log.txt"
-    tail -c 400000 "$DLOG" > "$OUT/daemon-log.tail" 2>/dev/null
-    tail -c 400000 "$BLOG" > "$OUT/box-log.tail" 2>/dev/null
+    tail -c 400000 "$DLOG" 2>/dev/null | maskip > "$OUT/daemon-log.tail"
+    # G-1: box-логinfo-уровня содержит посещённые домены и пути процессов —
+    # в артефакт только сетевая механика (awg/bind/ошибки), IPv4.masked
+    grep -aE 'endpoint/awg|udp bind|ERROR|WARN|FATAL|panic' "$BLOG" 2>/dev/null \
+        | tail -c 400000 | maskip > "$OUT/box-log.tail"
     chown -R "$WHO" "$OUT"
     echo; echo "===== СВОДКА ====="
     awk -F, 'NR>1{ n[$2]++; w[$2";"$5]++ }

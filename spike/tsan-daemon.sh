@@ -8,7 +8,7 @@
 # (trap на любой выход). TSan-отчёты симовленируются офлайн (atos) — здесь
 # сырые адреса, это нормально.
 set -u
-ROOT="/Users/alex/Development/open/app_proxy_router"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"   # G-2: без личных путей в репо
 BIN="$ROOT/.build/debug/awgapprouterd"
 LIVE="/usr/local/lib/awgapprouter/awgapprouterd"
 OUT="$ROOT/spike/out/tsan-$(date +%Y%m%d-%H%M%S)"
