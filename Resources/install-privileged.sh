@@ -95,6 +95,12 @@ if [ -n "$MODESRC" ]; then
     esac
 fi
 if [ -f "$GUI/state.json" ]; then
+    # G-8 (ревью 02.12): без CLT python3 отсутствует («xcode-select: no
+    # developer tools» из заглушки /usr/bin/python3) — command-not-found +
+    # set -e валили ВСЮ установку, хотя демон уже лежал на месте. Сам сиид
+    # и так try/except ("seed skip") внутри, отваливаемся теперь только за
+    # отсутствие интерпретатора — предупреждением, не падением
+    if command -v python3 >/dev/null 2>&1; then
     python3 - "$GUI/state.json" "$AUTO" <<'PY'
 import json, os, sys
 state_path, auto = sys.argv[1], sys.argv[2]
@@ -138,6 +144,10 @@ try:
 except Exception as e:
     print("seed skip:", e)
 PY
+    else
+        echo "WARNING: python3 не найден — миграция v1 (state.json) пропущена;" \
+             "демон установлен, приложения/серверы заведите вручную в GUI" >&2
+    fi
 fi
 echo -n "$MODE" > /etc/awgapprouter/mode
 chmod 0644 /etc/awgapprouter/mode /etc/awgapprouter/apps.json 2>/dev/null || true

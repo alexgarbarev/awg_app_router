@@ -208,6 +208,17 @@ final class AddressRuleTests: XCTestCase {
         XCTAssertFalse(AddressRule(name: "h", cidrs: ["92.124.130.126"]).isEmpty)
     }
 
+    /// G-9 (ревью 02.12): зона в ГОЛОМ виде (новый путь LR-39) — паритет с
+    /// форком как у маскированной (тест 162+: «fe80::1%en0/64» жив): канон
+    /// дополняет /128, embedded-нули в голой зоне дропаются тем же гейтом
+    func testBareZoneAddressesCanonizeToHostWidth() throws {
+        let l = AddressRule(name: "L", cidrs: ["fe80::1%en0", "::ffff:1.2.3.4%zz",
+                                               "::ffff:01.2.3.4%en0"], serverID: "direct")
+        XCTAssertEqual(l.normalizedCIDRs, ["fe80::1%en0/128", "::ffff:1.2.3.4%zz/128"])
+        XCTAssertEqual(l.droppedCIDRs, ["::ffff:01.2.3.4%en0"],
+                       "ведущие нули embedded-v4 — мусор и без маски")
+    }
+
     /// embedded dotted-v4 внутри IPv6: Darwin IPv6Address принимает ведущие
     /// нули октетов (::ffff:01.2.3.4), а netip ядра FATAL-ит (revью CIDR F-1,
     /// эмпирика box run rc=1 на 11 вариантах) — фильтр обязан дропать
