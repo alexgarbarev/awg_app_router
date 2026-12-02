@@ -45,8 +45,23 @@ final class GuiLogTests: XCTestCase {
         XCTAssertTrue(tail.hasSuffix("последняя\n"), "новая строка сохранена при ротации")
     }
 
-    func testClickLineCarriesWindowHitAndResponder() throws {
-        let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
+    /// LR-34: XPC-трассировка требует порядка событий внутри секунды — у
+    /// trace-строк префикс «yyyy-MM-dd HH:mm:ss.SSS»; первые 19 символов
+    /// остаются читаемыми фильтром Диагностики (timestampFilter)
+    func testTraceLineCarriesMillisecondsAndKeepsFilterPrefix() throws {
+        GuiLog.trace("xpc → status")
+        GuiLog.flush()
+        let raw = try String(contentsOfFile: tmp, encoding: .utf8)
+        let head = String(raw.prefix(23))
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        XCTAssertNotNil(fmt.date(from: head), "префикс с мс, got \(head)")
+        XCTAssertNotNil(Int(head.suffix(3)), "дробная часть — миллисекунды, got \(head)")
+        XCTAssertTrue(raw.contains("xpc → status"), raw)
+    }
+
+    func testClickLineCarriesWindowHitAndResponder() throws {        let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
                            styleMask: [.titled], backing: .buffered, defer: false)
         win.title = "Новый список"
         let v = FirstMouseTextView(frame: NSRect(x: 10, y: 10, width: 100, height: 40))

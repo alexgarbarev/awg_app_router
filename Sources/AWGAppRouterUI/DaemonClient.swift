@@ -21,8 +21,9 @@ public final class DaemonClient {
         didSet { oldValue?.invalidate() }
     }
 
-    /// приёмник пушей: декларативно слабый — клиент-синглтон, живёт вечно
-    private final class Observer: NSObject, AWGAppRouterObserver {
+    /// приёмник пушей: декларативно слабый — клиент-синглтон, живёт вечно.
+    /// internal — тест трассировки (LR-34) подаёт снимки напрямую
+    final class Observer: NSObject, AWGAppRouterObserver {
         func stateChanged(_ stateJSON: String) {
             guard let s = try? JSONDecoder().decode(DaemonState.self,
                                                    from: Data(stateJSON.utf8)) else {
@@ -36,6 +37,10 @@ public final class DaemonClient {
                 }
                 return
             }
+            // LR-34: каждый снимок с generation — видно КТО что прислал и в
+            // каком порядке (разбор тайны двойной «(синхронизация)»)
+            GuiLog.trace("xpc ← push gen=\(s.generation) mode=\(s.mode.rawValue)"
+                       + " choice=\(s.globalChoice) actual=\(s.globalActual)")
             DispatchQueue.main.async {
                 if !s.daemonVersion.isEmpty { DaemonClient.shared.cachedDaemonVersion = s.daemonVersion }
                 if s.proto != "0" { DaemonClient.shared.cachedDaemonProto = s.proto }
@@ -74,13 +79,23 @@ public final class DaemonClient {
             return
         }
         let proxy = c.remoteObjectProxyWithErrorHandler { _ in } as? AWGAppRouterDaemon
-        proxy?.handshake(token) { ok, msg in
-            if !ok { GuiLog.line("handshake отклонён демоном: \(msg)") }
+        traceSend("handshake")
+        proxy?.handshake(token) { [weak self] ok, msg in
+            if ok { self?.traceGot("handshake ok") }
+            else { GuiLog.line("handshake отклонён демоном: \(msg)") }
         }
     }
 
     /// ошибка XPC — соединение протухло: сбросить кэш
     private func dropConnection() { connection = nil }
+
+    // LR-34 (запрос хостки 02.12 — «хочу сам видеть поток XPC»): каждая
+    // команда пишется в gui.log с миллисекундами: → отправил, ← ответ,
+    // ✗ отказ/таймаут. В песочнице AWG_NO_DAEMON строки тоже пишутся —
+    // журнал не зависит от транспорта (тестируется напрямую)
+    private func traceSend(_ s: String) { GuiLog.trace("xpc → \(s)") }
+    private func traceGot(_ s: String) { GuiLog.trace("xpc ← \(s)") }
+    private func traceNo(_ s: String) { GuiLog.trace("xpc ✗ \(s)") }
 
     /// Синхронный pull снимка (для верификации после установки; reply приходит
     /// на фоновой очереди XPC — допустимо ждать и на вызывающем потоке).
@@ -227,13 +242,20 @@ public final class DaemonClient {
     func sync(servers: [ServerSpec], apps: [AppRule], lists: [AddressRule],
               mode: TunnelMode,
               completion: @escaping (Bool, String) -> Void) {
+        // счётчики вместо payload: секретные ключи в журнал не пишутся
+        traceSend("sync(servers=\(servers.count), apps=\(apps.count),"
+                + " lists=\(lists.count), mode=\(mode.rawValue))")
         guard daemonInstalled() else {
-            completion(false, "Демон не установлен. «Установить демон…»")
+            let m = "Демон не установлен. «Установить демон…»"
+            traceNo("sync: \(m)")
+            completion(false, m)
             return
         }
         if Self.blocksV17Sync(daemonVersion: cachedDaemonVersion, proto: cachedDaemonProto) {
-            completion(false, "Установленный демон устарел для списка изменений — "
-                            + "«Обновить демон» (синхронизация не отправлена)")
+            let m = "Установленный демон устарел для списка изменений — "
+                  + "«Обновить демон» (синхронизация не отправлена)"
+            traceNo("sync: \(m)")
+            completion(false, m)
             return
         }
         func enc<T: Encodable>(_ v: T) -> String {
@@ -250,12 +272,17 @@ public final class DaemonClient {
                         mode: mode.rawValue) { ok, msg in
                 settle((ok, msg))
             } ?? settle((false, "демон недоступен"))
-        } completion: { ok, msg in completion(ok, msg) }
+        } completion: { [weak self] ok, msg in
+            self?.traceGot("sync ok=\(ok) \(msg)")
+            completion(ok, msg)
+        }
     }
 
     /// Подключить/отключить один сервер.
     func setServer(id: String, enabled: Bool, completion: @escaping (Bool, String) -> Void) {
+        traceSend("setServer(\(id), \(enabled ? "on" : "off"))")
         guard daemonInstalled() else {
+            traceNo("setServer(\(id)): демон не установлен")
             completion(false, "Демон не установлен")
             return
         }
@@ -266,12 +293,17 @@ public final class DaemonClient {
             } as? AWGAppRouterDaemon
             proxy?.setServer(id, enabled: enabled) { ok, msg in settle((ok, msg)) }
                 ?? settle((false, "демон недоступен"))
-        } completion: { ok, msg in completion(ok, msg) }
+        } completion: { [weak self] ok, msg in
+            self?.traceGot("setServer(\(id)) ok=\(ok) \(msg)")
+            completion(ok, msg)
+        }
     }
 
     /// «Подключать нужные серверы при старте системы» (Настройки) — демоном.
     func setAutoConnect(_ on: Bool, completion: @escaping (Bool, String) -> Void) {
+        traceSend("setAutoConnect(\(on ? "on" : "off"))")
         guard daemonInstalled() else {
+            traceNo("setAutoConnect: демон не установлен")
             completion(false, "Демон не установлен")
             return
         }
@@ -282,14 +314,19 @@ public final class DaemonClient {
             } as? AWGAppRouterDaemon
             proxy?.setAutoConnect(on) { ok, msg in settle((ok, msg)) }
                 ?? settle((false, "демон недоступен"))
-        } completion: { ok, msg in completion(ok, msg) }
+        } completion: { [weak self] ok, msg in
+            self?.traceGot("setAutoConnect ok=\(ok) \(msg)")
+            completion(ok, msg)
+        }
     }
 
     /// «Остальной трафик»: "direct" | id сервера. Хранится демоном; сервер↔сервер
     /// — hot, direct↔туннель — морг ядра (DNS-секция). Старый демон (v15) метод
     /// не знает — guardXPC отвалится по дедлайну с подсказкой «Обновить демон».
     func setGlobalTunnel(_ choice: String, completion: @escaping (Bool, String) -> Void) {
+        traceSend("setGlobalTunnel(\(choice))")
         guard daemonInstalled() else {
+            traceNo("setGlobalTunnel(\(choice)): демон не установлен")
             completion(false, "Демон не установлен")
             return
         }
@@ -300,13 +337,18 @@ public final class DaemonClient {
             } as? AWGAppRouterDaemon
             proxy?.setGlobalTunnel(choice) { ok, msg in settle((ok, msg)) }
                 ?? settle((false, "демон недоступен"))
-        } completion: { ok, msg in completion(ok, msg) }
+        } completion: { [weak self] ok, msg in
+            self?.traceGot("setGlobalTunnel(\(choice)) ok=\(ok) \(msg)")
+            completion(ok, msg)
+        }
     }
 
     /// Полное выключение ядра: сначала одноразовый admin-токен через osascript,
     /// потом команда демону. Диалог с паролем показывает система, не мы.
     func powerOff(completion: @escaping (Bool, String) -> Void) {
+        traceSend("powerOff (запрашиваю admin-токен)")
         guard daemonInstalled() else {
+            traceNo("powerOff: демон не установлен")
             completion(false, "Демон не установлен")
             return
         }
@@ -317,6 +359,7 @@ public final class DaemonClient {
             var errDict: NSDictionary?
             appleScript?.executeAndReturnError(&errDict)
             if let err = errDict, err["NSErrorCode"] as? Int != nil {
+                self.traceNo("powerOff: отменено (admin-токен не выдан)")
                 DispatchQueue.main.async { completion(false, "отменено") }
                 return
             }
@@ -327,12 +370,20 @@ public final class DaemonClient {
                 } as? AWGAppRouterDaemon
                 proxy?.powerOff { ok, msg in settle((ok, msg)) }
                     ?? settle((false, "демон недоступен"))
-            } completion: { ok, msg in completion(ok, msg) }
+            } completion: { [weak self] ok, msg in
+                self?.traceGot("powerOff ok=\(ok) \(msg)")
+                completion(ok, msg)
+            }
         }
     }
 
     public func status(completion: @escaping (DaemonState?) -> Void) {
-        guard daemonInstalled() else { completion(nil); return }
+        traceSend("status")
+        guard daemonInstalled() else {
+            traceNo("status: демон не установлен")
+            completion(nil)
+            return
+        }
         // зависший демон: reply не придёт, errorHandler не дёрнется — 4 с и offline
         guardXPC(fallback: nil as DaemonState?) { settle in
             let proxy = self.connect().remoteObjectProxyWithErrorHandler { [weak self] _ in
@@ -342,9 +393,15 @@ public final class DaemonClient {
             proxy?.status { json in
                 settle(try? JSONDecoder().decode(DaemonState.self, from: Data(json.utf8)))
             } ?? settle(nil)
-        } completion: { s in
-            if let v = s?.daemonVersion, !v.isEmpty { self.cachedDaemonVersion = v }
-            if let p = s?.proto, p != "0" { self.cachedDaemonProto = p }
+        } completion: { [weak self] (s: DaemonState?) in
+            if let s {
+                self?.traceGot("status gen=\(s.generation) mode=\(s.mode.rawValue)"
+                             + " choice=\(s.globalChoice) actual=\(s.globalActual)")
+            } else {
+                self?.traceNo("status: снимок не получен (демон offline/таймаут)")
+            }
+            if let v = s?.daemonVersion, !v.isEmpty { self?.cachedDaemonVersion = v }
+            if let p = s?.proto, p != "0" { self?.cachedDaemonProto = p }
             completion(s)
         }
     }

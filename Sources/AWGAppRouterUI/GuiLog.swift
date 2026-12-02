@@ -36,16 +36,30 @@ public enum GuiLog {
         return f
     }()
 
+    /// LR-34: XPC-трассировка — тот же префикс + миллисекунды (порядок
+    /// событий внутри секунды; первые 19 символов timestampFilter читает)
+    private static let fmtMs: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        f.locale = Locale(identifier: "en_US_POSIX")
+        return f
+    }()
+
     /// journal обязан переживать молчание unified log — пишем в файл и дублим
     /// в NSLog (stderr-канала достаточно при запуске из терминала)
     public static func line(_ s: String) {
-        q.async { write(s) }
+        q.async { write(s, fmt: fmt) }
+    }
+
+    /// трассировка XPC-потока (LR-34): события с точностью до мс
+    public static func trace(_ s: String) {
+        q.async { write(s, fmt: fmtMs) }
     }
 
     /// дождаться всех отложенных записей (тесты; в UI не нужен)
     public static func flush() { q.sync {} }
 
-    private static func write(_ s: String) {
+    private static func write(_ s: String, fmt: DateFormatter) {
         let p = path
         let entry = "\(fmt.string(from: Date())) \(s)\n"
         NSLog("AWGAppRouter: %@", s)

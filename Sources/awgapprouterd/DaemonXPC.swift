@@ -40,6 +40,10 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate {
         clientsLock.lock()
         let targets = clients
         clientsLock.unlock()
+        let authed = targets.filter { $0.agent.authenticated }
+        NSLog("%@", "awgapprouterd: xpc ⇒ push gen=\(state.generation)"
+                  + " mode=\(state.mode.rawValue) choice=\(state.globalChoice)"
+                  + " actual=\(state.globalActual) клиентам=\(authed.count)")
         for (agent, conn) in targets where agent.authenticated {
             // errorHandler НЕ удаляет клиента: одна сбойная доставка (GUI во
             // время ресайза/сна) не должна глушить пуш навсегда — при этом
@@ -79,7 +83,14 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate {
         fileprivate(set) var authenticated = false
         weak var connection: NSXPCConnection?   // ставит listener при accept
 
+        /// LR-34 (запрос хостки 02.12): каждый XPC-вызов виден в
+        /// /var/log/awgapprouter-daemon.log (launchd льёт stderr сюда):
+        /// «xpc → метод …» при входе, «xpc ← метод …» с итогом. Payload
+        /// не пишется — только размеры и id (ключи не должны попасть в лог)
+        private func xlog(_ s: String) { NSLog("%@", "awgapprouterd: xpc " + s) }
+
         private func deny(_ reply: (Bool, String) -> Void) {
+            xlog("✗ отказ (не авторизован handshake)")
             reply(false, "не авторизовано: нужен handshake контрольного ключа")
         }
 
@@ -89,7 +100,7 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate {
             // встанет authenticated, — GUI получит пустой снимок (гонка).
             let ok = Supervisor.shared.verifyControlToken(token)
             authenticated = ok
-            NSLog("awgapprouterd: handshake %@", ok ? "OK" : "ОТКЛОНЁН (ключ не совпал)")
+            xlog("← handshake " + (ok ? "OK" : "ОТКЛОНЁН (ключ не совпал)"))
             if ok, let conn = connection,
                let data = try? JSONEncoder().encode(Supervisor.shared.lastState),
                let json = String(data: data, encoding: .utf8) {
@@ -120,8 +131,11 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate {
         private func handleSync(serversJSON: String, appsJSON: String, listsJSON: String,
                                 mode: String, reply: @escaping (Bool, String) -> Void) {
             guard authenticated else { deny(reply); return }
+            xlog("→ sync(servers=\(serversJSON.utf8.count)Б, apps=\(appsJSON.utf8.count)Б,"
+               + " lists=\(listsJSON.utf8.count)Б, mode=\(mode))")
             DispatchQueue.global(qos: .userInitiated).async {
                 guard let m = TunnelMode(rawValue: mode) else {
+                    self.xlog("✗ sync: неизвестный режим \(mode)")
                     reply(false, "неизвестный режим: \(mode)")
                     return
                 }
@@ -129,6 +143,7 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate {
                 // СВЕЖИМ (≤60 с) одноразовым off-ack токеном от osascript-admin
                 if m == .off, Supervisor.shared.mode != .off,
                    !Supervisor.shared.consumeOffToken() {
+                    self.xlog("✗ sync→off: нет admin-токена")
                     reply(false, "выключение ядра требует подтверждения паролем администратора")
                     return
                 }
@@ -136,58 +151,75 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate {
                 // отвергнутый ядром конфиг обязан приходить в GUI как ok=false
                 let r = Supervisor.shared.sync(serversJSON: serversJSON, appsJSON: appsJSON,
                                                listsJSON: listsJSON, newMode: m)
+                self.xlog("← sync ok=\(r.ok) \(r.msg)")
                 reply(r.ok, r.msg)
             }
         }
 
         func setServer(_ id: String, enabled: Bool, reply: @escaping (Bool, String) -> Void) {
             guard authenticated else { deny(reply); return }
+            xlog("→ setServer(\(id), \(enabled ? "on" : "off"))")
             DispatchQueue.global(qos: .userInitiated).async {
                 let r = Supervisor.shared.setServer(id: id, enabled: enabled)
+                self.xlog("← setServer(\(id)) ok=\(r.ok) \(r.msg)")
                 reply(r.ok, r.msg)
             }
         }
 
         func setAutoConnect(_ on: Bool, reply: @escaping (Bool, String) -> Void) {
             guard authenticated else { deny(reply); return }
+            xlog("→ setAutoConnect(\(on ? "on" : "off"))")
             DispatchQueue.global(qos: .userInitiated).async {
                 let msg = Supervisor.shared.setAutoConnect(on: on)
                 // ok = флаг на диске действительно в состоянии on (отказ в тюрьме
                 // даёт msg без записи флага → ok=false, GUI не должен его сохранять)
                 let applied = FileManager.default.fileExists(atPath: Paths.autoConnect) == on
+                self.xlog("← setAutoConnect ok=\(applied) \(msg)")
                 reply(applied, msg)
             }
         }
 
         func setGlobalTunnel(_ choice: String, reply: @escaping (Bool, String) -> Void) {
             guard authenticated else { deny(reply); return }
+            xlog("→ setGlobalTunnel(\(choice))")
             DispatchQueue.global(qos: .userInitiated).async {
                 let r = Supervisor.shared.applyGlobalChoice(choice)
                 // ok = выбор на диске совпал с запрошенным (отказ «сервера нет»
                 // не пишет → ok=false, GUI не хранит несбывшийся выбор)
                 let applied = Supervisor.shared.globalChoice == (choice.isEmpty ? "direct" : choice)
+                self.xlog("← setGlobalTunnel ok=\(r.ok && applied) \(r.msg)")
                 reply(r.ok && applied, r.msg)
             }
         }
 
         func powerOff(_ reply: @escaping (Bool, String) -> Void) {
             guard authenticated else { deny(reply); return }
+            xlog("→ powerOff")
             DispatchQueue.global(qos: .userInitiated).async {
                 let msg = Supervisor.shared.powerOff()
+                self.xlog("← powerOff \(msg)")
                 reply(msg == "ok", msg)
             }
         }
 
         func status(_ reply: @escaping (String) -> Void) {
-            guard authenticated else { reply("{}"); return }
+            guard authenticated else {
+                xlog("✗ status: не авторизован")
+                reply("{}")
+                return
+            }
             let s = Supervisor.shared.status()
             let data = (try? JSONEncoder().encode(s)) ?? Data()
+            xlog("← status gen=\(s.generation) mode=\(s.mode.rawValue)"
+               + " choice=\(s.globalChoice) actual=\(s.globalActual)")
             reply(String(data: data, encoding: .utf8) ?? "{}")
         }
 
         /// версия открыта: установщик и диагностика сверяют контракт до handshake
         func version(_ reply: @escaping (String) -> Void) {
-            reply(Supervisor.shared.version())
+            let v = Supervisor.shared.version()
+            xlog("← version \(v)")
+            reply(v)
         }
     }
 }
