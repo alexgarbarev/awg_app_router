@@ -118,8 +118,22 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate {
             NSLog("%@", "awgapprouterd: xpc " + s)
         }
 
+        /// R2-11 (прогон №2): denial-storm — локальный процесс без handshake
+        /// мог залить root-лог и вытеснить настоящую диагностику. Окно 60 с,
+        /// не более 20 строк «отказ» в окно: молчаливый отказ = отравленный
+        /// оракул, это хуже; лог не должен становиться оружием
+        private var denyWindowStart = Date.distantPast
+        private var denyWindowCount = 0
         private func deny(_ reply: (Bool, String) -> Void) {
-            xlog("✗ отказ (не авторизован handshake)", force: true)
+            let now = Date()
+            if now.timeIntervalSince(denyWindowStart) > 60 {
+                denyWindowStart = now
+                denyWindowCount = 0
+            }
+            denyWindowCount += 1
+            if denyWindowCount <= 20 {
+                xlog("✗ отказ (не авторизован handshake)", force: true)
+            }
             reply(false, "не авторизовано: нужен handshake контрольного ключа")
         }
 
@@ -233,7 +247,7 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate {
 
         func status(_ reply: @escaping (String) -> Void) {
             guard authenticated else {
-                xlog("✗ status: не авторизован", force: true)
+                deny { _, _ in }        // троттлинг denial-storm (R2-11)
                 reply("{}")
                 return
             }

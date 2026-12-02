@@ -106,6 +106,15 @@ EOF
     awk -v v="## v$VERSION" 'index($0, v)==1 {f=1; next} /^## v[0-9]/ {f=0} f' CHANGELOG.md
 } >> "$NOTES"
 
+# R2-1 (прогон Геннадия №2): пуш и тег имеют смысл только с main — иначе тег
+# уезжает на коммит рабочей ветки, а origin/main получает старый код. Молча
+# делать этого не будем; merge --ff-only безопасен (главное дерево не трогает)
+BRANCH=$(git rev-parse --abbrev-ref HEAD)
+if [ "$BRANCH" != "main" ]; then
+    echo "!! HEAD в '$BRANCH', а релиз пушится из main. Сделайте:" >&2
+    echo "   git checkout main && git merge --ff-only $BRANCH && scripts/release.sh ..." >&2
+    exit 1
+fi
 git push origin main
 git tag -a "v$VERSION" -m "AWG App Router v$VERSION"
 git push origin "v$VERSION"

@@ -238,14 +238,29 @@ final class Supervisor {
         // LR-40 слой 2 (G-3/G-4 ревью 02.12): daemon/box-логи — вечный append.
         // Здоровый прогон на warning/✗ почти молчит, а crash-loop launchd
         // крутит демона часто — старт и есть главный колпак (+часовой guard
-        // в tick и трим перед каждым стартом box)
-        logHygiene()
+        // в tick и трим перед стартом box); firstBoot — ещё и вытирание
+        // наследия debug-эры (R2-2: box.log 59 МиБ доменов на живой машине)
+        scheduleHygiene(force: true, firstBoot: true)
         migrateLegacyFiles()
         // F-9/N-3 (ревью): счищаем осиротевшие временные файлы — и валидационные
-        // .check-*, и скрытые temp атомарной записи .config.json.* (в обоих секрет)
+        // .check-*, и скрытые temp атомарной записи. R2-5 (прогон №2): прежнее
+        // обещание «в обоих секрет» было шире кода — .servers.json.* (приватные
+        // ключи!) и .api.secret.* не убирались никогда. Foundation пишет temp как
+        // «.<имя>.<random>» в том же каталоге: метим ТОЛЬКО имена с ведущей точкой
+        // (боевые файлы не трогаем ни при каких масках)
+        let sweepBases = [".config.json", ".servers.json", ".lists.json", ".apps.json",
+                          ".api.secret", ".mode", ".global-choice", ".check-"]
         for name in (try? FileManager.default.contentsOfDirectory(atPath: Paths.etcDir)) ?? []
-        where name.contains(".check-") || name.hasPrefix(".config.json") {
+        where name.hasPrefix(".") && sweepBases.contains(where: { name.hasPrefix($0) }) {
             try? FileManager.default.removeItem(atPath: Paths.etcDir + "/" + name)
+        }
+        // R2-12 (прогон №2): нет/битый mode-файл — раньше ТИХО возвращало
+        // .running, включая то, что выключали паролем администратора. Менять
+        // дефолт нельзя (свежая установка законно живёт без файла), но молчать
+        // демон не вправе — громкая строка в логе и в последующем описании
+        if readModeFile() == nil {
+            NSLog("awgapprouterd: !! mode-файл отсутствует/бит — считаем running "
+                + "(если выключали «Выключить полностью» — выключите заново)")
         }
         mode = readModeFile() ?? .running
         writeMode(mode)
@@ -1204,24 +1219,38 @@ final class Supervisor {
     //  пересматривается даже в off (G-18 ревью LR-27, см. tick).
     /// LR-40 слой 2: колпаки живых журналов (root /var/log). 4 МиБ потолок,
     /// 1 МиБ хвоста — диагностики хватает, диск пользователя (и системный)
-    /// не истирается. Старт демона, перед каждым стартом box и часовой guard
-    /// в тике; trimIfOversized сам ничего не делает под колпаком (mtime не
-    /// будит) и глотает I/O-ошибки — страж не мешает оберегаемому
-    private var lastHygiene = Date.distantPast
-    private func logHygiene() {
-        lastHygiene = Date()
-        _ = try? LogRotate.trimIfOversized(Paths.daemonLog, maxBytes: 4 << 20, keepBytes: 1 << 20)
-        _ = try? LogRotate.trimIfOversized(Paths.boxLog, maxBytes: 4 << 20, keepBytes: 1 << 20)
+    /// не истирается. ВСЯ файловая работа — на сериальной hygieneQ (R2-6/7
+    /// прогона №2: трим box.log держал глоковый lock, а тримы из разных
+    /// очередей могли перетереть друг друга; lastHygiene теперь тоже только
+    /// на hygieneQ). trimIfOversized под колпаком содержимое не читает и
+    /// mtime не будит; ошибки глотает — страж не мешает оберегаемому
+    private let hygieneQ = DispatchQueue(label: "awgapprouter.hygiene")
+    private var lastHygiene = Date.distantPast   // только на hygieneQ!
+    private func scheduleHygiene(force: Bool = false, firstBoot: Bool = false) {
+        hygieneQ.async { [weak self] in
+            guard let self else { return }
+            if !force && Date().timeIntervalSince(self.lastHygiene) <= 3600 { return }
+            self.lastHygiene = Date()
+            if firstBoot {
+                // R2-2: box.log эпохи log.level=debug — на живой машине замер
+                // 59 МиБ посещённых доменов в world-readable файле. С нового
+                // warning-уровня прирост копеечный, значит >1 МиБ на старте
+                // НОВОГО демона = наследие debug-эры: вытереть ПОЛНОСТЬЮ —
+                // сохранять «хвост» этой приватщины при апгрейде нельзя
+                _ = try? LogRotate.wipeIfOversized(Paths.boxLog, maxBytes: 1 << 20)
+            }
+            _ = try? LogRotate.trimIfOversized(Paths.daemonLog, maxBytes: 4 << 20, keepBytes: 1 << 20)
+            _ = try? LogRotate.trimIfOversized(Paths.boxLog, maxBytes: 4 << 20, keepBytes: 1 << 20)
+        }
     }
 
     private func tickNow(force: Bool = false) {
         eventQ.async { [weak self] in
             guard let self else { return }
             autoreleasepool { self.tick(forced: force) }
-            // LR-40: часовой страж журналов — дешёвый stat на тике (тики
-            // адаптивные 5/30/300 с, не 1 Гц — цикл 5-с heartbeat проверит
-            // Date только «на переполнение часа»)
-            if Date().timeIntervalSince(self.lastHygiene) > 3600 { self.logHygiene() }
+            // LR-40: часовой страж журналов — тик только бросает задачу на
+            // hygieneQ («созрел ли час?» решается там же, под своей очередью)
+            self.scheduleHygiene()
             // шаг 5: каждое исполнение тика переставляет heartbeat под
             // итоговое состояние (off → 300 с, ждём старт → 5 с, healthy → 30)
             self.reschedule()
@@ -1788,9 +1817,10 @@ final class Supervisor {
 
     private func launchBoxLocked() {
         // LR-40: box crash-loop (FATAL на плохом конфиге) крутит этот путь
-        // без перезапуска демона — колпак на каждом старте, под колпаком
-        // это один stat
-        _ = try? LogRotate.trimIfOversized(Paths.boxLog, maxBytes: 4 << 20, keepBytes: 1 << 20)
+        // без перезапуска демона — колпак на каждом старте. R2-6 (прогон №2):
+        // НЕ делать I/O под lock — scheduleHygiene только бросает задачу на
+        // свою сериальную очередь, файловая работа пойдёт без всех лока
+        scheduleHygiene(force: true)
         // вывод ядра — надёжно: sh exec с >> (FileHandle из-под launchd не долетал,
         // а FATAL без лога — не диагностика)
         let p = Process()
@@ -1835,7 +1865,11 @@ final class Supervisor {
         killOrphans()
     }
 
-    /// убить все awgapprouter-box (осиротевших от прежних демонов тоже)
+    /// убить все awgapprouter-box (осиротевших от прежних демонов тоже).
+    /// R2-13 (прогон №2) честно: путь синхронный и живёт до resume() XPC-ворот
+    /// — худший случай (зависшие в pf box-и) ≈ 4×pgrep + 2 с ожидания ≈ единицы
+    /// секунд, GUI в это время offline. Полный перенос в фон меняет порядок
+    /// boot (сироты должны быть сняты ДО первого применения) — в 1.2.0 не трогаем
     private func killOrphans() {
         for pid in Self.pgrepBox() { kill(pid, SIGTERM) }
         for _ in 0..<10 {
