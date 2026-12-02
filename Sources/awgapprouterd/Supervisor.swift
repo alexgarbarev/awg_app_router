@@ -17,6 +17,15 @@ import AWGAppRouterKit
 final class Supervisor {
     static let shared = Supervisor()
 
+    /// LR-28 (TSan-прогон 02.12, spike/out/tsan-20261202-065649): этот лок НЕ
+    /// был защитой от гонок — applyQ его никогда не брала, а имена
+    /// *Locked означали «сериализовано очередью applyQ». Дисциплина теперь:
+    /// String/Dictionary-поля, читаемые с чужих очередей (publish-пути
+    /// computeState идёт с eventQ, глобальной и XPC), — за leaf-локами
+    /// (clashLock/lastErrorLock/usedLock/desiredLock/connLock/startLock);
+    /// слово-скаляры (mode/sealed/swapsPending) — принятый остаток: на arm64
+    /// выровненные load/store атомарны, torn-чтение физически невозможно,
+    /// TSan-рапорта на них не было. Ничего из leaf-локов не вкладывается.
     private let lock = NSLock()
     private var box: Process?
     /// pid ядра, о котором известно: свой spawn или подобранный на boot осиротевший.
@@ -40,52 +49,121 @@ final class Supervisor {
         get { addrLock.lock(); defer { addrLock.unlock() }; return expectedAddrStorage }
         set { addrLock.lock(); expectedAddrStorage = newValue; addrLock.unlock() }
     }
-    private var emergencyRules: String?
-    private var lastStart = Date.distantPast
+    private let emergencyLock = NSLock()   // leaf: пишет regenerateConfig (applyQ), читают тик/откат unseal (eventQ) — String? без лока = torn read на ребре seal
+    private var emergencyRulesStorage: String?
+    private var emergencyRules: String? {
+        get { emergencyLock.lock(); defer { emergencyLock.unlock() }; return emergencyRulesStorage }
+        set { emergencyLock.lock(); emergencyRulesStorage = newValue; emergencyLock.unlock() }
+    }
     /// каждое изменение lastError поднимает версию — обёртка applyIntentLocked
     /// по ней отличает ошибку, написанную В ЭТОМ ЖЕ apply, от залипшего хвоста
-    /// (F-22: сравнение текстов ломалось на повторных идентичных отказах)
-    private var lastError = "" { didSet { if lastError != oldValue { lastErrorBumps += 1 } } }
-    private var lastErrorBumps = 0
-    private var usedIPs: [String: String] = [:]
-    private var dnsCheckTime = Date.distantPast
+    /// (F-22: сравнение текстов ломалось на повторных идентичных отказах).
+    /// G-19/TSan 02.12: String писался с applyQ/eventQ (в т.ч. termination-
+    /// handler) и читался publish-путями без лока — torn read = двойной free.
+    /// lastErrorLock — leaf; счётчик пишется в том же лока, семантика didSet
+    /// сохранена (bump только при фактической смене текста)
+    private let lastErrorLock = NSLock()
+    private var lastErrorStorage = ""
+    private var lastErrorBumpsStorage = 0
+    private var lastError: String {
+        get { lastErrorLock.lock(); defer { lastErrorLock.unlock() }; return lastErrorStorage }
+        set {
+            lastErrorLock.lock()
+            if newValue != lastErrorStorage { lastErrorBumpsStorage += 1 }
+            lastErrorStorage = newValue
+            lastErrorLock.unlock()
+        }
+    }
+    private var lastErrorBumps: Int {
+        lastErrorLock.lock(); defer { lastErrorLock.unlock() }
+        return lastErrorBumpsStorage
+    }
+    /// атомарное read→transform→write под lastErrorLock: RMW через геттер/сеттер
+    /// терял чужую запись между чтением и записью (termination-handler пишет
+    /// «box exited» с eventQ параллельно apply). bump — только при фактической
+    /// смене (семантика прежнего didSet). Возвращает, изменилось ли
+    private func transformLastError(_ f: (String) -> String) -> Bool {
+        lastErrorLock.lock(); defer { lastErrorLock.unlock() }
+        let cleared = f(lastErrorStorage)
+        guard cleared != lastErrorStorage else { return false }
+        lastErrorBumpsStorage += 1
+        lastErrorStorage = cleared
+        return true
+    }
+    private var usedIPs: [String: String] = [:]   // usedLock
+    private var usedLock = NSLock()               // leaf: applyQ/regenerate пишет, computeState читает
+    private var dnsCheckTime = Date.distantPast   // только eventQ (tick→recheck), lock не нужен
     /// LR-27 шаг 5: bounce-watchdog'и были «N тиков цикла 1 Гц» — с адаптивным
     /// интервалом счётчики тиков теряют смысл (3 тика ≠ 3 секунды). Стало два
     /// one-shot будильника на eventQ с отменой поколением (gen bump = cancel;
     /// fire сверяет gen). Поля — ТОЛЬКО с eventQ (tick и сами будильники),
     /// lock не нужен; арминг однократен (armed), иначе каждый 5-с тик
-    /// отодвигал бы pending-будильник и тот не сработал бы никогда.
+    /// отодвигал бы pending-будильник и тот не сработал бы никогда..
     private var mismatchArmed = false
     private var mismatchGen = 0
     private var rejectArmed = false
     private var rejectGen = 0
-    private var lastTunUp = false        // ребра tun up/down для pf state flush
-    private var connCounts: [String: (direct: Int, tun: Int)] = [:]  // tag → сокеты
-    private var lastConnCheck = Date.distantPast
+    private var lastTunUp = false        // ребра tun up/down для pf state flush (только eventQ)
+    private var connCounts: [String: (direct: Int, tun: Int)] = [:]  // tag → сокеты; connLock
+    private var lastConnCheck = Date.distantPast   // connLock: refresh дерётся из publish-путей (computeState) с eventQ/глобальной/XPC
+    private var connLock = NSLock()     // leaf: lsof выполняется ВНЕ лока, закрывается только сверка троттла и итог
     private var lastAddrRefresh = Date.distantPast
+    private var startLock = NSLock()    // leaf: lastStart пишут spawn/restart с eventQ (под lock — но readers без), читают boot-гейты publish-путей
+    private var lastStartStorage = Date.distantPast
+    private var lastStart: Date {
+        get { startLock.lock(); defer { startLock.unlock() }; return lastStartStorage }
+        set { startLock.lock(); lastStartStorage = newValue; startLock.unlock() }
+    }
 
-    // clash состояние
-    private var clashNow: [String: String] = [:]    // tag -> now ("" = ещё не live)
-    private var clashOK = false                       // /proxies отвечал на свежем снимке
-    private var clashCacheTime = Date.distantPast
-    private var clashUrgentUntil = Date.distantPast
+    // clash состояние — все четыре поля за clashLock (leaf): писатели applyQ
+    // (hot-путь, scheduleSelections) и eventQ (тик, вотчдоги), читатели —
+    // publish-пути computeState с трёх очередей (TSan 02.12: clashNow —
+    // Dictionary, torn = память на свободных узлах). clashRequest (HTTP по
+    // петле) выполняется ВНЕ лока
+    private let clashLock = NSLock()
+    private var clashNowStorage: [String: String] = [:]  // tag -> now ("" = ещё не live)
+    private var clashOKStorage = false                     // /proxies отвечал на свежем снимке
+    private var clashCacheTimeStorage = Date.distantPast
+    private var clashUrgentUntilStorage = Date.distantPast
+    /// атомарная пара для снимка: actual валиден только если API отвечал
+    private func clashSnapshot() -> (ok: Bool, now: [String: String]) {
+        clashLock.lock(); defer { clashLock.unlock() }
+        return (clashOKStorage, clashNowStorage)
+    }
+    private func clashNowRead(_ tag: String) -> String? {
+        clashLock.lock(); defer { clashLock.unlock() }
+        return clashNowStorage[tag]
+    }
+    private func clashNowWrite(_ tag: String, _ value: String) {
+        clashLock.lock(); clashNowStorage[tag] = value; clashLock.unlock()
+    }
+    private var clashOKLive: Bool {
+        clashLock.lock(); defer { clashLock.unlock() }
+        return clashOKStorage
+    }
 
     // применение
-    private var appliedStruct = ""                    // структурный хеш рабочего конфига
+    private var appliedStruct = ""   // структурный хеш рабочего конфига; только applyQ (boot — до оживления очередей)
     /// Правда о ядре: ТЕЛА role-*, которые живое ядро реально несет. Перепекается
     /// на рестарте, на hot-пути дотягивается УСПЕШНЫМИ свапами (F-6-review:
     /// хранить «полный конфиг ядра» было бы ложью — default'ы селекторов
     /// hot-путём не доезжают; nil = не знаем — планировщик честно отправит
     /// на структурный рестарт, а не на недо-свап).
-    private var appliedRoles: [String: DNSRoleSwapOp]?
+    private var appliedRoles: [String: DNSRoleSwapOp]?   // только applyQ (см. appliedStruct)
     /// Несделанный свап (частичный отказ API): фоновым тикам селекторов ходить
     /// нельзя — они не знают про план и перетыкнули бы трафик вперёд DNS
     /// (F-1-review). Снимается полным успешным применением или рестартом.
+    /// word-scalar (Bool), writers/readers через applyQ/eventQ — принятый остаток
     private var swapsPending = false
     private var hotRetryScheduled = false
     private let governor = RestartGovernor(coalesce: 2)   // коалесинг составов,
     // backoff bounce tun и watchdog «box мёртв» — все паузы в одном месте
-    private var desired: [String: String] = [:]     // selector tag -> target
+    private var desired: [String: String] = [:]   // selector tag -> target; desiredLock (leaf): пишет applyQ, читает computeState с трёх очередей + applySelections
+    private let desiredLock = NSLock()
+    private func desiredSnapshot() -> [String: String] {
+        desiredLock.lock(); defer { desiredLock.unlock() }
+        return desired
+    }
     private let applyQ = DispatchQueue(label: "awgapprouter.apply")
     /// LR-27: сериализующая очередь супервизорного тика. События (PF_ROUTE,
     /// смерть ядра) и 1-Гц heartbeat въезжают в машину состояний по одному
@@ -434,7 +512,14 @@ final class Supervisor {
     /// локальному процессу крутить селекторы трафика через 127.0.0.1:39080.
     /// F-8 (ревью 28.11): значение КЭШИРУЕМ — при сбое записи не перегенерируем
     /// на каждый вызов (иначе structuralHash разъезжается → флэп рестартов + 401).
-    private var apiSecretCache: String?
+    private let secretLock = NSLock()   // leaf: читается clashRequest с publish-очередей, пишется applyQ/boot
+    private var apiSecretCacheStorage: String?
+    private var apiSecretCache: String? {
+        get { secretLock.lock(); defer { secretLock.unlock() }; return apiSecretCacheStorage }
+        set { secretLock.lock(); apiSecretCacheStorage = newValue; secretLock.unlock() }
+    }
+    /// RMW-на-промахе не атомарен (pre-existing): пересечение возможно только на
+    /// boot до оживления XPC, обе ветки пишут один файл атомарно — принятый остаток
     private func apiSecretFile() -> String {
         if let s = apiSecretCache { return s }
         if let s = (try? String(contentsOfFile: Paths.apiSecret, encoding: .utf8))?
@@ -472,10 +557,10 @@ final class Supervisor {
         let bumps = lastErrorBumps
         let r = applyIntentInnerLocked(reason)
         if r.ok {
-            let cleared = StaleError.clearedAfterSuccess(lastError,
-                                                         touchedDuringApply: lastErrorBumps != bumps)
-            if cleared != lastError {
-                lastError = cleared
+            let touched = lastErrorBumps != bumps
+            if transformLastError({
+                StaleError.clearedAfterSuccess($0, touchedDuringApply: touched)
+            }) {
                 publishNow()   // ветки успеха публикуют снимок ДО возврата — обновить
             }
         }
@@ -539,9 +624,9 @@ final class Supervisor {
         sealed = false
         terminateBox()
         killStaleBoxes()
-        clashNow = [:]; clashOK = false
+        clashLock.lock(); clashNowStorage = [:]; clashOKStorage = false; clashLock.unlock()
         startBoxIfDead()
-        clashUrgentUntil = Date().addingTimeInterval(15)
+        clashLock.lock(); clashUrgentUntilStorage = Date().addingTimeInterval(15); clashLock.unlock()
         scheduleSelections(attempt: 0)
         let n = loadServers().filter(\.enabled).count
         NSLog("awgapprouterd: применено (\(reason)): серверов вкл \(n)/\(loadServers().count)")
@@ -575,7 +660,7 @@ final class Supervisor {
         }
         if !toTunnel.isEmpty || !toProvider.isEmpty {
             refreshClashCache(force: true)
-            guard clashOK else {
+            guard clashOKLive else {
                 if booting {
                     // ядро только стартовало, API ещё биндится: убивать его
                     // структурным путём — бессмысленный churn (F-7). Отложенный
@@ -611,7 +696,7 @@ final class Supervisor {
         // attempted==0 и счётчики молчат; без этой строки hot-select рапортовал
         // «туннель поднимается» при 100% 401. В booting-API может биндиться
         // медленно — там ложная паника не нужна.
-        if !clashOK, !booting {
+        if !clashOKLive, !booting {
             // zombie-ядро со старым секретом: PUT selector'а не исполнился —
             // рапортовать ok нельзя (F-1, ревью 30.11). Роль-срез при этом
             // честный (stage-A уже влит), pending не нужен: недо-свапнутых
@@ -687,7 +772,7 @@ final class Supervisor {
         }
         d[ConfigBuilder.aiSelector] = builder.enabledTags.first ?? "block"
         d[ConfigBuilder.globalSelector] = builder.globalSelection()
-        desired = d
+        desiredLock.lock(); desired = d; desiredLock.unlock()
     }
 
     /// PUT только туда, где фактический выбор отличается от желаемого.
@@ -702,18 +787,18 @@ final class Supervisor {
         // (декларативная заявка) перепланирует свапы и доведёт до конца.
         guard !swapsPending else { return }
         refreshClashCache(force: true)
-        guard clashOK else { return }
+        guard clashOKLive else { return }
         // NEW-F (регресс, раунд 5): как только API ожил — снимаем свои
         // API-ошибки (в т.ч. «не отвечает» из hot-select). Чужие не трогаем.
-        if lastError.hasPrefix("ядро не приня") || lastError.hasPrefix("ядро не отвечает") {
-            lastError = ""
+        _ = transformLastError {
+            ($0.hasPrefix("ядро не приня") || $0.hasPrefix("ядро не отвечает")) ? "" : $0
         }
         var changed = false
         var attempted = 0, rejected = 0
-        for (tag, target) in desired where clashNow[tag] != target {
+        for (tag, target) in desiredSnapshot() where clashNowRead(tag) != target {
             attempted += 1
             if clashRequest("PUT", "/proxies/" + tag, "{\"name\":\"\(target)\"}") != nil {
-                clashNow[tag] = target
+                clashNowWrite(tag, target)
                 changed = true
             } else {
                 rejected += 1
@@ -748,9 +833,10 @@ final class Supervisor {
             let ok: Bool = self.applyQ.sync {
                 guard self.mode != .off, self.runningBoxPid() != 0 else { return false }
                 self.refreshClashCache(force: true)
-                guard self.clashOK else { return false }
+                guard self.clashOKLive else { return false }
                 self.applySelectionsLocked()
-                return self.desired.allSatisfy { self.clashNow[$0.key] == $0.value }
+                let snap = self.clashSnapshot()
+                return self.desiredSnapshot().allSatisfy { snap.now[$0.key] == $0.value }
             }
             if ok {
                 // туннель живой: прямые состояния pf, прибитые к en0 до его
@@ -851,19 +937,26 @@ final class Supervisor {
                     spec.id, p.endpointHost)
                 continue
             }
-            usedIPs[spec.id] = ip
+            usedLock.lock(); usedIPs[spec.id] = ip; usedLock.unlock()
             endpoints.append(ConfigBuilder.Endpoint(id: spec.id, profile: p,
                                                    enabled: spec.enabled, peerIP: ip))
         }
-        if !brokenEnabled.isEmpty {
-            lastError = "битый conf: " + brokenEnabled.joined(separator: ", ") + " — не будет подключён"
-        } else if lastError.hasPrefix("битый conf") {
-            lastError = ""
-        }
-        if !unresolved.isEmpty {
-            lastError = "не разрешился эндпоинт: " + unresolved.joined(separator: ", ")
-        } else if lastError.hasPrefix("не разрешился") {
-            lastError = ""
+        // оба блока — одним атомарным transform (LR-28): прежде чужая запись
+        // могла вклиниться между проверкой и стиранием; локальная последовательность
+        // веток идентична прежней построчной
+        _ = transformLastError { cur in
+            var v = cur
+            if !brokenEnabled.isEmpty {
+                v = "битый conf: " + brokenEnabled.joined(separator: ", ") + " — не будет подключён"
+            } else if v.hasPrefix("битый conf") {
+                v = ""
+            }
+            if !unresolved.isEmpty {
+                v = "не разрешился эндпоинт: " + unresolved.joined(separator: ", ")
+            } else if v.hasPrefix("не разрешился") {
+                v = ""
+            }
+            return v
         }
         var apps = loadApps()
         let lists = loadLists()
@@ -912,7 +1005,7 @@ final class Supervisor {
                           userInfo: [NSLocalizedDescriptionKey: why])
         }
         // применение ИДЕТ — вчерашний провал check'а в статусной строке врать не должен
-        lastError = StaleError.clearedAfterSuccess(lastError)
+        _ = transformLastError { StaleError.clearedAfterSuccess($0) }
         try json.write(toFile: Paths.configJSON, atomically: true, encoding: .utf8)
         // F-9 (ревью): config.json содержит секрет clash_api — явные 0600,
         // не полагаясь на umask/каталог
@@ -930,8 +1023,12 @@ final class Supervisor {
         let running = runningBoxPid() != 0
         let tun = tunUp()
         let booting = running && Date().timeIntervalSince(lastStart) < 8
+        let clash = clashSnapshot()   // TSan 02.12: ok+now одним захватом — actual валиден только при отвечавшем API
+        let used = usedLock.withLock { usedIPs }   // читается с чужих очередей
+        let desiredNow = desiredSnapshot()
+        let conn = connLock.withLock { connCounts }
         let states = loadServers().map { spec -> ServerState in
-            let valid = usedIPs[spec.id] != nil
+            let valid = used[spec.id] != nil
             let phase: ServerPhase
             if !spec.enabled {
                 phase = .off
@@ -939,10 +1036,10 @@ final class Supervisor {
                 phase = .down
             } else if !running || !tun {
                 phase = booting ? .starting : .down
-            } else if !clashOK {
+            } else if !clash.ok {
                 phase = .starting
             } else {
-                phase = (clashNow[spec.id] ?? "").isEmpty ? .down : .up
+                phase = (clash.now[spec.id] ?? "").isEmpty ? .down : .up
             }
             return ServerState(id: spec.id, name: spec.name, enabled: spec.enabled,
                                phase: phase, endpoint: spec.endpointDisplay)
@@ -951,12 +1048,12 @@ final class Supervisor {
         refreshConnCounts()   // раз в 2 с: кто реально через tun, кто залип direct
         let routes = apps.enumerated().map { (i, app) -> AppRouteState in
             let tag = ConfigBuilder.selectorTag(appIndex: i)
-            let actual = clashOK ? (clashNow[tag] ?? "") : ""
+            let actual = clash.ok ? (clash.now[tag] ?? "") : ""
             let carrying = !actual.isEmpty && actual != "block"
-                && !(clashNow[actual] ?? "").isEmpty
-            let c = connCounts[tag] ?? (0, 0)
+                && !(clash.now[actual] ?? "").isEmpty
+            let c = conn[tag] ?? (0, 0)
             return AppRouteState(name: app.name, selector: tag,
-                                 desired: desired[tag] ?? "block",
+                                 desired: desiredNow[tag] ?? "block",
                                  actual: actual, carrying: carrying,
                                  directConns: c.direct, tunConns: c.tun)
         }
@@ -966,11 +1063,11 @@ final class Supervisor {
         let lroutes: [ListRouteState] = listsForState.enumerated().compactMap { (i, list) in
             guard !list.isEmpty else { return nil }   // селектора нет
             let tag = ConfigBuilder.listSelectorTag(listIndex: i)
-            let actual = clashOK ? (clashNow[tag] ?? "") : ""
+            let actual = clash.ok ? (clash.now[tag] ?? "") : ""
             let carrying = !actual.isEmpty && actual != "block"
-                && !(clashNow[actual] ?? "").isEmpty
+                && !(clash.now[actual] ?? "").isEmpty
             return ListRouteState(name: list.name, selector: tag,
-                                  desired: desired[tag] ?? "block",
+                                  desired: desiredNow[tag] ?? "block",
                                   actual: actual, carrying: carrying)
         }
         return DaemonState(generation: gen, bootID: bootID, mode: mode,
@@ -981,8 +1078,8 @@ final class Supervisor {
                            daemonVersion: daemonVersion,
                            proto: appRouterProtocolVersion,
                            globalChoice: globalChoice,
-                           globalActual: clashOK
-                               ? (clashNow[ConfigBuilder.globalSelector] ?? "") : "")
+                           globalActual: clash.ok
+                               ? (clash.now[ConfigBuilder.globalSelector] ?? "") : "")
     }
 
     private func publishNow() {
@@ -1104,7 +1201,7 @@ final class Supervisor {
             // свежая проверка ДО решения: за 10 с heartbeat (30 с) мог не
             // успеть — bounce обязан опираться на живой clashOK, не на stale
             self.refreshClashCache(force: true)
-            guard !self.clashOK else { return }
+            guard !self.clashOKLive else { return }
             // Находка 2 (ревью шага 5): прежний вотчдог требовал 10 ПОДРЯД
             // неудач — односэмплное подтверждение на огне дало бы bounce на
             // однократном таймауте API. Второй сэмпл через 2 с; gen-проверка
@@ -1113,7 +1210,7 @@ final class Supervisor {
                 guard let self, gen == self.rejectGen,
                       self.mode != .off, self.runningBoxPid() != 0, self.tunUp() else { return }
                 self.refreshClashCache(force: true)
-                guard !self.clashOK else { return }
+                guard !self.clashOKLive else { return }
                 self.applyQ.async {
                     guard self.mode != .off, self.runningBoxPid() != 0,
                         self.governor.bounceAllowed(at: Date()) else { return }
@@ -1266,18 +1363,20 @@ final class Supervisor {
     /// direct-сокет с адресом физ. интерфейса = залипший (kernel route cache) —
     /// починить нельзя, только показать и попросить рестарт приложения
     private func refreshConnCounts() {
-        guard Date().timeIntervalSince(lastConnCheck) >= 2 else { return }
-        lastConnCheck = Date()
+        // троттл под connLock: два publish-пути не должны просочить два lsof
+        // подряд (гипотетически — видимость только в счётчиках, но дёшево)
+        let due = connLock.withLock { Date().timeIntervalSince(lastConnCheck) >= 2 }
+        guard due else { return }
         var apps = loadApps()
         let tunIP = (expectedAddr ?? "").split(separator: "/").first.map(String.init) ?? ""
         var counts: [String: (direct: Int, tun: Int)] = [:]
-        for s in appSocketLines(appPidMap(apps)) {
+        for s in appSocketLines(appPidMap(apps)) {   // lsof — ВНЕ connLock (до 8 с)
             if Self.isPrivateDest(s.rh) { continue }
             var v = counts[s.tag] ?? (0, 0)
             if !tunIP.isEmpty && s.lh == tunIP { v.tun += 1 } else { v.direct += 1 }
             counts[s.tag] = v
         }
-        connCounts = counts
+        connLock.lock(); connCounts = counts; lastConnCheck = Date(); connLock.unlock()
     }
 
     /// macОС кэширует маршрут в pcb established-сокета: смена селектора и
@@ -1409,7 +1508,7 @@ final class Supervisor {
         } else {
             // tun мёртв: индикаторы серверов больше не доверять
             lastTunUp = false
-            clashNow = [:]; clashOK = false
+            clashLock.lock(); clashNowStorage = [:]; clashOKStorage = false; clashLock.unlock()
             // ядро живо, но tun не соответствует конфигу (осиротевший box со старым
             // конфигом пережил bootout) — bounce, иначе seal навсегда. Шаг 5:
             // вместо счётчика тиков — one-shot watchdog «продержалось 3 с»
@@ -1436,14 +1535,14 @@ final class Supervisor {
             refreshEndpointAddrsIfNeeded()
             restartIfThrottled()
         }
-        refreshClashCache(force: Date() < clashUrgentUntil)
+        refreshClashCache(force: Date() < clashLock.withLock { clashUrgentUntilStorage })
         // watchdog «ядро-зомби по секрету» (v1.0.7): ядро живо, tun стоит, а
         // clash_api упорно не принимает наш секрет (типично: ядро v1.0.5 с
         // публичным секретом пережило апгрейд демона на v1.0.6 со случайным).
         // Без этого такое состояние стабильно вечно: трафик по-старому,
         // команды — впустую. Шаг 5: вместо ~10 тиков цикла — one-shot на 10 с
         // (та же абсолютная пауза; условие распалось — отмена, см. disarm).
-        if clashOK || runningBoxPid() == 0 || !tunUp() {
+        if clashOKLive || runningBoxPid() == 0 || !tunUp() {
             disarmReject()
         } else {
             armReject()
@@ -1466,14 +1565,15 @@ final class Supervisor {
     private func recheckEndpointDNS() {
         guard Date().timeIntervalSince(dnsCheckTime) > 300 else { return }
         dnsCheckTime = Date()
+        let used = usedLock.withLock { usedIPs }   // снимок: пишет applyQ из regenerateConfig
         for spec in loadServers() where spec.enabled {
             guard let p = try? spec.profile() else { continue }
             let host = p.endpointHost
             guard !host.isEmpty else { continue }
             guard let ip = EndpointResolver.address(for: host) else { continue }
-            if usedIPs[spec.id] != ip {
+            if used[spec.id] != ip {
                 NSLog("awgapprouterd: %@ сменил IP: %@ → %@ — переподключаю",
-                    spec.id, usedIPs[spec.id] ?? "—", ip)
+                    spec.id, used[spec.id] ?? "—", ip)
                 applyQ.async { _ = self.applyIntentLocked("DNS эндпоинта сменился") }
                 return
             }
@@ -1483,16 +1583,29 @@ final class Supervisor {
     // MARK: - clash-api: живость urltest и фактический выбор selector'ов
 
     private func refreshClashCache(force: Bool) {
-        if !force, Date().timeIntervalSince(clashCacheTime) < 2 { return }
-        clashCacheTime = Date()
+        clashLock.lock()
+        if !force, Date().timeIntervalSince(clashCacheTimeStorage) < 2 {
+            clashLock.unlock()
+            return
+        }
+        clashLock.unlock()
+        // HTTP по петле — ВНЕ clashLock (leaf-дисциплина: под ним нет I/O)
+        let result: (ok: Bool, now: [String: String])
+        defer {
+            clashLock.lock()
+            clashCacheTimeStorage = Date()
+            clashOKStorage = result.ok
+            clashNowStorage = result.now
+            clashLock.unlock()
+        }
         guard let body = clashRequest("GET", "/proxies", nil),
               let data = body.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let proxies = obj["proxies"] as? [String: Any] else {
-            clashOK = false
+            result = (false, clashSnapshotNowCopy())
             return
         }
-        clashOK = true
+        var now = clashSnapshotNowCopy()
         for (tag, v) in proxies {
             // srv-* (живость urltest), app-*/list-* (маршрут сущности),
             // sel-ai/sel-global (страховка/остальной трафик). Раньше list-*
@@ -1505,10 +1618,16 @@ final class Supervisor {
                     || tag == ConfigBuilder.aiSelector
                     || tag == ConfigBuilder.globalSelector else { continue }
             // urltest/selector: now непустой = избрал участника (жив / выбран)
-            if let d = v as? [String: Any], let now = d["now"] as? String {
-                clashNow[tag] = now
+            if let d = v as? [String: Any], let nowValue = d["now"] as? String {
+                now[tag] = nowValue
             }
         }
+        result = (true, now)
+    }
+
+    private func clashSnapshotNowCopy() -> [String: String] {
+        clashLock.lock(); defer { clashLock.unlock() }
+        return clashNowStorage
     }
 
     /// HTTP GET/PUT поверх TCP-петли clash_api (127.0.0.1:39080 + Bearer-секрет).
@@ -1742,5 +1861,13 @@ public enum Gateway {
             if parts.count == 2 && parts[0] == "gateway" { return parts[1] }
         }
         return nil
+    }
+}
+
+private extension NSLock {
+    /// короткий участок без I/O (leaf-дисциплина), снимает шум ручных lock/unlock
+    func withLock<T>(_ body: () -> T) -> T {
+        lock(); defer { unlock() }
+        return body()
     }
 }
