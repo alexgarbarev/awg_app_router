@@ -60,8 +60,11 @@ public let appRouterProtocolVersion = "18"
     /// Флаг хранится демоном на диске; применяется на его boot, не сейчас.
     func setAutoConnect(_ on: Bool, reply: @escaping (Bool, String) -> Void)
     /// «Остальной трафик»: "direct" | id сервера. Выбор хранится демоном
-    /// на диске (переживает переустановку GUI). Сервер↔сервер — hot,
-    /// direct↔туннель — рестарт ядра (DNS-секция конфига).
+    /// на диске (переживает переустановку GUI). Сервер↔сервер — hot;
+    /// direct↔туннель — тоже hot с шага ⑥ (PUT /dns/swap role-final +
+    /// PUT sel-global), КОГДА HOT ВООБЩЕ ВОЗМОЖЕН: при мёртвом API,
+    /// разошедшемся наборе ролей или не-поднятом tun — рестарт ядра
+    /// (условия и полная таблица применений: docs/apply-matrix.md).
     func setGlobalTunnel(_ choice: String, reply: @escaping (Bool, String) -> Void)
     /// Полное выключение ядра. Требует osascript-admin токен.
     func powerOff(_ reply: @escaping (Bool, String) -> Void)
