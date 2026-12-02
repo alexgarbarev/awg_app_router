@@ -8,7 +8,8 @@
 # Запуск на ЗАМЕРШЕМ симптоме (проблема есть прямо сейчас, НИЧЕГО не
 # переподключая):   sudo bash diag-dump.sh      (~1.5-5 мин)
 # Результат: архив diag-<дата>.tar.gz на Рабочем столе — прислать целиком.
-# В архив НЕ попадают: приватные ключи, адреса серверов, api.secret, конфиг.
+# В архив НЕ попадают: приватные ключи, api.secret, конфиг, посещённые домены;
+# все IPv4 (адрес сервера, LAN, gateway) в снимках и логах заменены на [IP].
 set -u
 WHO="${SUDO_USER:-$(id -un)}"
 HOME_DIR=$(dscl . -read "/Users/$WHO" NFSHomeDirectory 2>/dev/null | awk '{print $2}')
@@ -82,10 +83,16 @@ else
 fi
 
 ms() { python3 -c 'import time;print(int(time.time()*1000))' 2>/dev/null || date +%s000; }
+maskip() { perl -pe 's/\b\d{1,3}(\.\d{1,3}){3}\b/[IP]/g'; }
 probe() {  # $1 url [header...] -> "exit|мс|http"
     local t0 t1 rc code
     t0=$(ms); code=$(curl -s -m 6 "$@" -o /dev/null -w '%{http_code}'); rc=$?
     t1=$(ms); echo "$rc|$((t1-t0))|${code:--}"
+}
+row() {  # epoch,probe + разбор "exit|мс|http" в отдельные колонки
+    local name=$1 r=$2 rest
+    rest=${r#*|}
+    echo "$(date +%s),$name,${r%%|*},${rest%%|*},${rest##*|}"
 }
 CSV="$OUT/probes.csv"; echo "epoch,probe,curl_exit,lat_ms,http" > "$CSV"
 SNAP="$OUT/snapshots.txt"; : > "$SNAP"
@@ -100,7 +107,7 @@ snapshot() {
         [ -n "$bp" ] && lsof -nP -iUDP -a -p "$bp" 2>/dev/null | awk 'NR>1{print $8, $9}' | sort | uniq -c | head -8
         echo "--- awg-строки box-лога (последние 15) ---"
         grep "endpoint/awg" "$BLOG" 2>/dev/null | tail -15
-    } >> "$SNAP" 2>&1
+    } | maskip >> "$SNAP" 2>&1
 }
 
 echo "== 2/5 зонды ${CYCLES}x (ничего не переподключай в это время)"
@@ -112,17 +119,15 @@ while [ "$i" -lt "$CYCLES" ]; do
         r=$(curl -s -m 8 -H "Authorization: Bearer $SECRET" \
             "$API/proxies/$tenc/delay?url=http://clients3.google.com/generate_204&timeout=4000")
         case "$r" in
-            *'"delay"'*) echo "$(date +%s),tun:$tname,0,$(grep -oE '[0-9]+' <<<"$r" | head -1),OK" >> "$CSV" ;;
-            *)            echo "$(date +%s),tun:$tname,90,-,FAIL" >> "$CSV" ;;
+            *'"delay"'*) row "tun:$tname" "0|$(grep -oE '[0-9]+' <<<"$r" | head -1)|OK" >> "$CSV" ;;
+            *)            row "tun:$tname" "90|-|FAIL" >> "$CSV" ;;
         esac
     done < "$TUN_FILE"
     while IFS='|' read -r name host; do    # домен списка: обычный клиентский путь
         [ -n "${host:-}" ] || continue
-        r=$(probe "https://$host/")
-        echo "$(date +%s),list:$name,${r%%|*},${r#*|}" >> "$CSV"
+        row "list:$name" "$(probe "https://$host/")" >> "$CSV"
     done < "$HOSTS_FILE"
-    r=$(probe "https://www.gstatic.com/generate_204")   # «вне всяких правил»
-    echo "$(date +%s),direct-gstatic,${r%%|*},${r#*|}" >> "$CSV"
+    row "direct-gstatic" "$(probe "https://www.gstatic.com/generate_204")" >> "$CSV"   # «вне всяких правил»
     [ $((i % 3)) -eq 0 ] && snapshot
     sleep "$CYCLE"
 done
@@ -153,8 +158,11 @@ PY
 } > "$OUT/config-safe.txt" 2>&1
 
 echo "== 4/5 логи"
-tail -c 2000000 "$DLOG" > "$OUT/daemon-log.tail" 2>/dev/null
-tail -c 2000000 "$BLOG" > "$OUT/box-log.tail" 2>/dev/null
+tail -c 2000000 "$DLOG" 2>/dev/null | maskip > "$OUT/daemon-log.tail"
+# box-лог — только сетевая механика (awg/bind/ошибки): посещённые домены и
+# пути процессов в архив не едут; все IPv4 (адрес сервера, LAN) -> [IP]
+grep -aE 'endpoint/awg|udp bind|ERROR|WARN|FATAL|panic' "$BLOG" 2>/dev/null \
+    | tail -c 500000 | maskip > "$OUT/box-log.tail"
 rm -f "$HOSTS_FILE" "$TUN_FILE"
 
 echo "== 5/5 сводка"
