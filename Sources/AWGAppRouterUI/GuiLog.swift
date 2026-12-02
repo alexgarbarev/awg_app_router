@@ -79,7 +79,12 @@ public enum GuiLog {
     }
 
     /// дождаться всех отложенных записей (тесты; в UI не нужен)
-    public static func flush() { q.sync {} }
+    /// R2-18 (прогон №2): sync c очереди gui-log — само-дедлок; сегодня зовут
+    /// только тесты, но публичный API обязан guarded быть
+    public static func flush() {
+        dispatchPrecondition(condition: .notOnQueue(q))
+        q.sync {}
+    }
 
     private static func write(_ s: String, fmt: DateFormatter) {
         let p = path
@@ -93,7 +98,14 @@ public enum GuiLog {
         // никогда бы не сжимался (поймано тестом ротации)
         if let h = FileHandle(forUpdatingAtPath: p) {
             defer { try? h.close() }
-            let end = (try? h.seekToEnd()) ?? 0
+            // R2-9 (прогон №2): сбой seek — не «0»: запись с нуля ПЕРЕТИРАЕТ
+            // начало журнала, а размер тогда кажется маленьким и ротация не
+            // сработает никогда. Не знаем конец — дописываем по атомарному
+            // append-пути, молча портить файл не будем
+            guard let end = try? h.seekToEnd() else {
+                try? Data(entry.utf8).write(to: url, options: .atomic)
+                return
+            }
             try? h.write(contentsOf: Data(entry.utf8))
             if end + UInt64(entry.utf8.count) > UInt64(maxBytes) { rotate(h) }
         } else {
@@ -102,18 +114,25 @@ public enum GuiLog {
     }
 
     /// удержание границ: оставляем хвост ~keepBytes с начала полной строки
-    /// (API — тот же набор, что в DiagnosticsWindow.readTail: он тут проверен)
+    /// (API — тот же набор, что в DiagnosticsWindow.readTail: он тут проверен).
+    /// R2-10 (прогон №2): только throwing-набор — нетhrowing truncateFile/write
+    /// поднимают NSException (не Swift-ошибку), а это падение GUI на пустом месте
     private static func rotate(_ h: FileHandle) {
-        h.seek(toFileOffset: 0)
-        let all = (try? h.readToEnd()) ?? Data()
-        guard all.count > keepBytes else { return }
-        var start = all.count - keepBytes
-        while start < all.count, all[start] != UInt8(ascii: "\n") { start += 1 }
-        if start < all.count { start += 1 }
-        let tail = all.subdata(in: start..<all.count)
-        h.seek(toFileOffset: 0)
-        h.truncateFile(atOffset: 0)
-        h.write(tail)
+        do {
+            try h.seek(toOffset: 0)
+            let all = (try h.readToEnd()) ?? Data()
+            guard all.count > keepBytes else { return }
+            var start = all.count - keepBytes
+            while start < all.count, all[start] != UInt8(ascii: "\n") { start += 1 }
+            if start < all.count { start += 1 }
+            let tail = all.subdata(in: start..<all.count)
+            try h.seek(toOffset: 0)
+            try h.truncate(atOffset: 0)
+            try h.write(contentsOf: tail)
+        } catch {
+            // ротация не состоялась — журнал переживёт ещё один цикл и
+            // догонит на следующей записи; падать из-за журнала нельзя
+        }
     }
 
     /// формат клик-строки для монитора мыши (AppDelegate). Тестируется

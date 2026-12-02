@@ -72,4 +72,23 @@ final class LogRotateTests: XCTestCase {
         XCTAssertFalse(try LogRotate.trimIfOversized(dir + "/nope.log",
                                                      maxBytes: 4096, keepBytes: 512))
     }
+
+    /// R2-2 (прогон №2, замер живьём): на машине 59 МиБ box.log эпохи debug —
+    /// десятки мегабайт посещённых доменов в world-readable файле. Прежний
+    /// трим оставил бы при апгрейде РОВНО последние 1 МиБ этого добра. wipe:
+    /// под колпаком — не трогать; дороже — вытереть ПОЛНОСТЬЮ, оставить только
+    /// маркерную строку (оракел «почему файл пустой»)
+    func testWipeOversizedLeavesMarkerOnly() throws {
+        make(100)
+        XCTAssertFalse(try LogRotate.wipeIfOversized(file, maxBytes: 4096),
+                       "короче колпака — не трогаем")
+        make(1000)
+        XCTAssertTrue(try LogRotate.wipeIfOversized(file, maxBytes: 4096))
+        let raw = try String(contentsOfFile: file, encoding: .utf8)
+        XCTAssertLessThan(raw.utf8.count, 400, "только маркерная строка")
+        XCTAssertFalse(raw.contains("AHEAD"))
+        XCTAssertFalse(raw.contains("l12345678"), "приватное содержимое стёрто целиком")
+        XCTAssertTrue(raw.contains("stale"), "маркер для оператора: \(raw)")
+        XCTAssertFalse(try LogRotate.wipeIfOversized(dir + "/nope.log", maxBytes: 1))
+    }
 }

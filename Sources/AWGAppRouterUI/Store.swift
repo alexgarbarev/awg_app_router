@@ -77,6 +77,12 @@ final class Store {
         servers.removeAll { $0.id == id }
         for i in apps.indices where apps[i].serverID == id { apps[i].serverID = "" }
         for i in lists.indices where lists[i].serverID == id { lists[i].serverID = "" }
+        // R2-4 (прогон №2): копия конфига с ПРИВАТНЫМ КЛЮЧОМ переживала
+        // «Удалить сервер» вечно (профиль лежит в profiles/<id>.conf,
+        // uninstall root-часть чистит, домашнюю — нет). Живёт копия ровно
+        // столько, сколько сервер: удаляем вместе с записью
+        try? fm.removeItem(at: Paths.appSupport
+            .appendingPathComponent("profiles").appendingPathComponent(id + ".conf"))
         save()
     }
 
@@ -270,8 +276,19 @@ final class Store {
     private var stateURL: URL { Paths.appSupport.appendingPathComponent("state.json") }
 
     private func load() {
-        guard let data = try? Data(contentsOf: stateURL),
-              let s = try? JSONDecoder().decode(State.self, from: data) else { return }
+        guard let data = try? Data(contentsOf: stateURL) else { return }
+        guard let s = try? JSONDecoder().decode(State.self, from: data) else {
+            // R2-3 (прогон №2): раньше битый/оборванный файл давал ТИХОЕ
+            // «конфиг пустой», и первое же действие (из ~23 мутантов save())
+            // затирало state.json начисто — серверы с ключами терялись молча.
+            // Эвакуируем содержимое и пишем громкую строку (gui.log always —
+            // это канал «пришли в поддержку»)
+            if Store.recoverCorruptState(at: stateURL) > 0 {
+                GuiLog.always("state.json битый — эвакуирован в state.json.corrupt-*; "
+                            + "сессию начинаем с пустого конфига (restore вручную из копии)")
+            }
+            return
+        }
         apps = s.apps
         servers = s.servers
         lists = s.lists ?? []
@@ -292,6 +309,22 @@ final class Store {
         } else if !servers.isEmpty {
             save()
         }
+    }
+
+    /// R2-3: перенос битого state.json в state.json.corrupt-<время>-<uid8>.
+    /// Возвращает число эвакуированных (0/1). Битый = не декодируется как State
+    /// (тот же decode, что и в load()) или пуст (0 байт — типичный след обрыва
+    /// не-атомарной записи). Валидный файл не трогаем никогда
+    @discardableResult
+    static func recoverCorruptState(at url: URL) -> Int {
+        let fm = FileManager.default
+        guard let data = try? Data(contentsOf: url) else { return 0 }
+        if (try? JSONDecoder().decode(State.self, from: data)) != nil { return 0 }  // живой файл
+        let df = DateFormatter()
+        df.dateFormat = "yyyyMMdd-HHmmss"
+        let tag = df.string(from: Date()) + "-" + UUID().uuidString.prefix(8)
+        let dest = url.appendingPathExtension("corrupt-\(tag)")
+        return (try? fm.moveItem(at: url, to: dest)) != nil ? 1 : 0
     }
 
     /// каталог стора — 0700: там state.json (эндпоинты/конфы серверов) и ctl.key.
@@ -317,7 +350,10 @@ final class Store {
                       profileName: legacyName, profileText: legacyText,
                       autoConnect: autostartConnect, globalChoice: globalChoice)
         if let data = try? JSONEncoder().encode(s) {
-            try? data.write(to: stateURL)
+            // R2-3 (прогон №2): атомарно — раньше полукраш записи оставлял
+            // оборванный JSON, а толерантный decode давал «пустой конфиг» и
+            // первое действие затирало файл начисто (серверы с ключами)
+            try? data.write(to: stateURL, options: .atomic)
         }
     }
 }

@@ -13,7 +13,16 @@ import Foundation
 /// O_APPEND пишет в конец — дыр нет; если бы writer был НЕ append, после
 /// truncate следующий записался бы на старый offset и файл стал бы дырявым
 /// (логические байты, не дисковые) — guard через колпак просто повторил бы
-/// трим на следующем часе. Худшее — косметика, диск не горит.
+/// трим на следующем часе. Худшее — косметика, диск не горит. Доказательства,
+/// что launchd открывает StandardErrorPath именно с O_APPEND, не читали —
+/// для `sh >>` это верно по обещанию shell (R2 слепая зона №3).
+///
+/// Межстрочная потеря (R2-8): между чтением хвоста и truncate+write байты,
+/// дописанные writer'ом, теряются; fsync нет. Допускаем сознательно: журнал,
+/// не гарантийный журнал транзакций. ДВА параллельных трима одного файла —
+/// уже нет (могли перетереть друг друга): все вызовы сериализованы очередью
+/// awgapprouter.hygiene внутри демона — сюда из Supervisor попадает не более
+/// одного трима одновременно.
 public enum LogRotate {
     /// Если файл больше maxBytes — оставить только последние keepBytes,
     /// выровняв начало на ближайную строку. true — файл был изменён.
@@ -41,6 +50,29 @@ public enum LogRotate {
         do {
             try wh.truncate(atOffset: 0)
             try wh.write(contentsOf: tail)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Полный «обнуляющий» вариант трима: вместо хвоста остаётся ТОЛЬКО
+    /// маркерная строка. Для наследия прежних версий, где полные файлы —
+    /// приватный мусор: R2-2 (прогон №2) замерил живьём 59 МиБ box.log эпохи
+    /// log.level=debug — десятки мегабайт посещённых доменов в world-readable
+    /// файле; сохранять из них «хвост» при апгрейде нельзя. Вызывается однократно
+    /// на старте нового демона; под колпаком — не трогает вообще.
+    @discardableResult
+    public static func wipeIfOversized(_ path: String, maxBytes: Int) throws -> Bool {
+        let url = URL(fileURLWithPath: path)
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+              let size = attrs[.size] as? Int, size > maxBytes else { return false }
+        guard let wh = try? FileHandle(forWritingTo: url) else { return false }
+        defer { try? wh.close() }
+        let marker = "(stale oversized log wiped by awgapprouterd at startup — LR-40/R2-2)\n"
+        do {
+            try wh.truncate(atOffset: 0)
+            try wh.write(contentsOf: Data(marker.utf8))
             return true
         } catch {
             return false
