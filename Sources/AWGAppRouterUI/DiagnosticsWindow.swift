@@ -168,7 +168,7 @@ public final class DiagnosticsWindow: NSObject {
     }
 
     private func refreshState() {
-        DaemonClient.shared.status { [weak self] s in
+        DaemonClient.shared.status(from: "diagnostics") { [weak self] s in
             guard let self else { return }
             guard let s else {
                 self.stateLabel.stringValue = "демон: НЕ ОТВЕЧАЕТ — «⚠ Убить демон», launchd поднимет новый"

@@ -190,7 +190,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppM
     /// Иконка рисует РЕЖИМ двух дорог (верх — приложения, низ — остальной
     /// трафик), состояние — из чистой таблицы TrayIcon.pick (Kit, тесты).
     private func refreshIndicator() {
-        DaemonClient.shared.status { [weak self] s in
+        DaemonClient.shared.status(from: "tray") { [weak self] (s: DaemonState?) in
             guard let self else { return }
             let icon = TrayIcon.pick(s).assetName
             // template-иконка: НЕ ставим contentTintColor — тогда меню-бар сам

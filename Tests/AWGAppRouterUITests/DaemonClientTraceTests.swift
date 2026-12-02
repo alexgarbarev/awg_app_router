@@ -39,6 +39,16 @@ final class DaemonClientTraceTests: XCTestCase {
         XCTAssertNil(got)
     }
 
+    func testStatusTraceCarriesCallerTag() throws {
+        // живой трек 02.12 (лог 13:08): на pull «через 5 мс после команды»
+        // было ТРИ кандидата (heartbeat / tray / push-цепочка) и лог не умел
+        // их различать — теперь источник пишется прямо в строку трассы
+        DaemonClient.shared.status(from: "heartbeat") { _ in }
+        GuiLog.flush()
+        let raw = try String(contentsOfFile: tmp, encoding: .utf8)
+        XCTAssertTrue(raw.contains("xpc → status[heartbeat]"), raw)
+    }
+
     func testRefusedCommandIsTracedWithReason() throws {
         DaemonClient.shared.setServer(id: "srv-3", enabled: true) { _, _ in }
         GuiLog.flush()

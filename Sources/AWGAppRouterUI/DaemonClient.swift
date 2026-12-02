@@ -31,7 +31,7 @@ public final class DaemonClient {
                 // и никто не знал почему. Логируем и сами просим pull
                 GuiLog.line("push: снимок не разобрался — запрашиваем pull")
                 DispatchQueue.main.async {
-                    DaemonClient.shared.status { st in
+                    DaemonClient.shared.status(from: "push-broken") { st in
                         if let st { DaemonClient.shared.onState?(st) }
                     }
                 }
@@ -377,10 +377,14 @@ public final class DaemonClient {
         }
     }
 
-    public func status(completion: @escaping (DaemonState?) -> Void) {
-        traceSend("status")
+    /// live-инструмент 02.12: pull'ы плодились быстрее, чем лог умел сказать КТО
+    /// их дёрнул (heartbeat/tray/settle — три кандидата на один «status»).
+    /// Источник теперь часть трассы: «xpc → status[heartbeat]».
+    public func status(from: String = "ад-хок",
+                       completion: @escaping (DaemonState?) -> Void) {
+        traceSend("status[\(from)]")
         guard daemonInstalled() else {
-            traceNo("status: демон не установлен")
+            traceNo("status[\(from)]: демон не установлен")
             completion(nil)
             return
         }

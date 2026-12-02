@@ -93,7 +93,7 @@ public final class SettingsWindow: NSObject {
 
         // автоподключение: истина — в снимке демона (флаг /etc root-only);
         // демон offline — локальное зеркало из store
-        DaemonClient.shared.status { [weak self] st in
+        DaemonClient.shared.status(from: "settings") { [weak self] st in
             guard let self, !self.busy else { return }
             let on = st?.autostartConnect ?? Store.shared.autostartConnect
             self.autoConnectCheck.state = on ? .on : .off

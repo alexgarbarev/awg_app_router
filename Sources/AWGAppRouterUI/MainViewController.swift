@@ -454,7 +454,7 @@ public final class MainViewController: NSViewController {
         heartbeatTimer?.invalidate()
         heartbeatTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             guard let self, self.pollTimer == nil else { return }
-            DaemonClient.shared.status { [weak self] s in self?.applyStatus(s) }
+            DaemonClient.shared.status(from: "heartbeat") { [weak self] s in self?.applyStatus(s) }
         }
     }
 
@@ -492,7 +492,7 @@ public final class MainViewController: NSViewController {
     @objc private func manualRefresh() {
         refreshIndicators.forEach { $0.startAnimation(nil) }
         refreshButtons.forEach { $0.isEnabled = false }
-        DaemonClient.shared.status { [weak self] s in
+        DaemonClient.shared.status(from: "manual") { [weak self] s in
             guard let self else { return }
             self.applyStatus(s)
             self.reloadAppsIfNeeded(force: true)    // ручной ⟳ — рисуй заново всё
@@ -528,7 +528,7 @@ public final class MainViewController: NSViewController {
 
     private func pollTick() {
         guard pollTimer != nil else { return }
-        DaemonClient.shared.status { [weak self] s in
+        DaemonClient.shared.status(from: "settle") { [weak self] s in
             guard let self, self.pollTimer != nil else { return }
             self.applyStatus(s)   // expectation проверится внутри applyStatus
             if let d = self.pollDeadline, Date() >= d {
@@ -595,7 +595,7 @@ public final class MainViewController: NSViewController {
     // MARK: - статус
 
     public func refreshStatus() {
-        DaemonClient.shared.status { [weak self] s in
+        DaemonClient.shared.status(from: "refresh") { [weak self] s in
             self?.applyStatus(s)
         }
     }
@@ -1070,7 +1070,7 @@ public final class MainViewController: NSViewController {
         if let m = status?.mode {
             doPush(m)
         } else {
-            DaemonClient.shared.status { snap in
+            DaemonClient.shared.status(from: "sync") { snap in
                 doPush(snap?.mode ?? .off)   // демон молчит → ничего не поднимаем
             }
         }
