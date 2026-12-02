@@ -26,6 +26,9 @@ final class Supervisor {
     /// слово-скаляры (mode/sealed/swapsPending) — принятый остаток: на arm64
     /// выровненные load/store атомарны, torn-чтение физически невозможно,
     /// TSan-рапорта на них не было. Ничего из leaf-локов не вкладывается.
+    /// В ту же иерархию входит lk у RestartGovernor (Kit): leaf, main→governor
+    /// разрешён (restartIfThrottled), обратно — нет (Геннадий C-9). sync-hop
+    /// resetQueue→applyQ — единственный в кодовой базе, помечен на месте (C-6).
     private let lock = NSLock()
     private var box: Process?
     /// pid ядра, о котором известно: свой spawn или подобранный на boot осиротевший.
@@ -125,6 +128,9 @@ final class Supervisor {
     private var clashOKStorage = false                     // /proxies отвечал на свежем снимке
     private var clashCacheTimeStorage = Date.distantPast
     private var clashUrgentUntilStorage = Date.distantPast
+    /// поколение fetch (Геннадий C-2): инкремент под тем же захватом, что
+    /// троттл-метка; завершившийся ответ пишет в кэш, только если он последний
+    private var clashFetchGen = 0
     /// атомарная пара для снимка: actual валиден только если API отвечал
     private func clashSnapshot() -> (ok: Bool, now: [String: String]) {
         clashLock.lock(); defer { clashLock.unlock() }
@@ -172,6 +178,9 @@ final class Supervisor {
     /// (U-4). applyQ остаётся отдельной — её блоки могут ждать lock, тик не может.
     private let eventQ = DispatchQueue(label: "awgapprouter.event", qos: .utility)
     private var routeFD: Int32 = -1
+    /// якорь удержания dispatch source (readers нет — сам источник жив, пока
+    /// держим; cancel не предусматривается: монитор живёт весь процесс).
+    /// routeFD — int32-скаляр: ложное чтение «−1» одним тиком безвредно
     private var routeSource: DispatchSourceRead?
     // LR-27 шаг4 (WS-подписка clash_api /proxies) УДАЛЁН 02.12: live-сессия +
     // исходники vendored-ядра (vendor/amnezia-box v1.260910.0, build-info
@@ -212,7 +221,16 @@ final class Supervisor {
     /// «остальной трафик»: "direct" | id сервера (файл Paths.globalChoice).
     /// Хозяин — демон: выбор переживает переустановку GUI. Удалённый сервер
     /// сохраняется как выбор (sel-global → block, «молчит WAN»).
-    private(set) var globalChoice = "direct"
+    /// Геннадий C-1 (02.12): applyGlobalChoice пишет с глобальной очереди XPC,
+    /// читают computeState (три очереди) и regenerateConfig — тот же класс
+    /// torn-String, что lastError; choiceLock — leaf, RMW-with-файлом не
+    /// атомарен (pre-existing перекос двух setGlobalTunnel, без torn)
+    private let choiceLock = NSLock()
+    private var globalChoiceStorage = "direct"
+    var globalChoice: String { choiceLock.withLock { globalChoiceStorage } }
+    private func setGlobalChoice(_ v: String) {
+        choiceLock.lock(); globalChoiceStorage = v; choiceLock.unlock()
+    }
 
     // MARK: - запуск демона (launchd RunAtLoad)
 
@@ -229,7 +247,7 @@ final class Supervisor {
         autoConnectOn = FileManager.default.fileExists(atPath: Paths.autoConnect)
         let gChoice = ((try? String(contentsOfFile: Paths.globalChoice, encoding: .utf8)) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        if !gChoice.isEmpty { globalChoice = gChoice }
+        if !gChoice.isEmpty { setGlobalChoice(gChoice) }
         if autoConnectOn && mode != .off {
             autoConnectApply("boot")
         }
@@ -281,9 +299,11 @@ final class Supervisor {
         }
         publishNow()
         // LR-27 шаг 5: вместо потока-буди́льника 1 Гц — one-shot цепочка
-        // (reschedule заводит первый будильник по таблице SupervisorSchedule)
-        eventQ.async { [weak self] in self?.reschedule() }
+        // (reschedule заводит первый будильник по таблице SupervisorSchedule).
+        // Геннадий C-13: монитор первым — reschedule читает routeFD (<0 = cap 5 с),
+        // порядок честный: монитор до первого взгляда на него
         startRouteMonitor()
+        eventQ.async { [weak self] in self?.reschedule() }
     }
 
     /// старые одно-серверные файлы -> servers.json
@@ -413,14 +433,14 @@ final class Supervisor {
         }
         if normalized == globalChoice { return .ok("уже выбран") }
         let previous = globalChoice
-        globalChoice = normalized
+        setGlobalChoice(normalized)
         // F-8 (ревью): ok=true при unverifiable записи = ложь; сбой — откат
         do {
             try Data(normalized.utf8).write(to: URL(fileURLWithPath: Paths.globalChoice))
             try FileManager.default.setAttributes([.posixPermissions: 0o600],
                                                   ofItemAtPath: Paths.globalChoice)
         } catch {
-            globalChoice = previous
+            setGlobalChoice(previous)
             // F-12 (ревью-раунд 2): откат должен быть и на диске — иначе
             // «неудавшийся» выбор переживёт рестарт демона
             try? Data(previous.utf8).write(to: URL(fileURLWithPath: Paths.globalChoice))
@@ -518,8 +538,10 @@ final class Supervisor {
         get { secretLock.lock(); defer { secretLock.unlock() }; return apiSecretCacheStorage }
         set { secretLock.lock(); apiSecretCacheStorage = newValue; secretLock.unlock() }
     }
-    /// RMW-на-промахе не атомарен (pre-existing): пересечение возможно только на
-    /// boot до оживления XPC, обе ветки пишут один файл атомарно — принятый остаток
+    /// RMW-на-промахе не атомарен (pre-existing): держится на порядке main.swift
+    /// (boot→regenerateConfig заполняет кэш ДО listener.resume, Геннадий C-14 —
+    /// сдвиг resume()/boot() местами откроет окно); обе ветки пишут файл
+    /// атомарно — принятый остаток
     private func apiSecretFile() -> String {
         if let s = apiSecretCache { return s }
         if let s = (try? String(contentsOfFile: Paths.apiSecret, encoding: .utf8))?
@@ -557,10 +579,19 @@ final class Supervisor {
         let bumps = lastErrorBumps
         let r = applyIntentInnerLocked(reason)
         if r.ok {
-            let touched = lastErrorBumps != bumps
-            if transformLastError({
-                StaleError.clearedAfterSuccess($0, touchedDuringApply: touched)
-            }) {
+            // одним захватом (Геннадий C-10): text+счётчик читаются вместе —
+            // между двумя отдельными захватами termination-handler мог вписать
+            // свежую ошибку, и touched ошибся бы в false, стерев её как «хвост»
+            let changed = lastErrorLock.withLock { () -> Bool in
+                let touched = lastErrorBumpsStorage != bumps
+                let cleared = StaleError.clearedAfterSuccess(lastErrorStorage,
+                                                             touchedDuringApply: touched)
+                guard cleared != lastErrorStorage else { return false }
+                lastErrorBumpsStorage += 1
+                lastErrorStorage = cleared
+                return true
+            }
+            if changed {
                 publishNow()   // ветки успеха публикуют снимок ДО возврата — обновить
             }
         }
@@ -1026,7 +1057,6 @@ final class Supervisor {
         let clash = clashSnapshot()   // TSan 02.12: ok+now одним захватом — actual валиден только при отвечавшем API
         let used = usedLock.withLock { usedIPs }   // читается с чужих очередей
         let desiredNow = desiredSnapshot()
-        let conn = connLock.withLock { connCounts }
         let states = loadServers().map { spec -> ServerState in
             let valid = used[spec.id] != nil
             let phase: ServerPhase
@@ -1046,6 +1076,9 @@ final class Supervisor {
         }
         var apps = loadApps()
         refreshConnCounts()   // раз в 2 с: кто реально через tun, кто залип direct
+        // снимок ПОСЛЕ refresh (Геннадий C-7): старый код читал живой словарь —
+        // счётчики в том же снимке должны быть свежие, не на цикл старше
+        let conn = connLock.withLock { connCounts }
         let routes = apps.enumerated().map { (i, app) -> AppRouteState in
             let tag = ConfigBuilder.selectorTag(appIndex: i)
             let actual = clash.ok ? (clash.now[tag] ?? "") : ""
@@ -1363,9 +1396,14 @@ final class Supervisor {
     /// direct-сокет с адресом физ. интерфейса = залипший (kernel route cache) —
     /// починить нельзя, только показать и попросить рестарт приложения
     private func refreshConnCounts() {
-        // троттл под connLock: два publish-пути не должны просочить два lsof
-        // подряд (гипотетически — видимость только в счётчиках, но дёшево)
-        let due = connLock.withLock { Date().timeIntervalSince(lastConnCheck) >= 2 }
+        // Геннадий C-3: метка ставится В ТОМ ЖЕ захвате, что проверка (как было
+        // до LR-28) — иначе N publish-очередей одновременно проходят due и
+        // спавнят N lsof по 8 с (шторм против бюджета шага 6). lsof — вне лока
+        let due = connLock.withLock { () -> Bool in
+            guard Date().timeIntervalSince(lastConnCheck) >= 2 else { return false }
+            lastConnCheck = Date()
+            return true
+        }
         guard due else { return }
         var apps = loadApps()
         let tunIP = (expectedAddr ?? "").split(separator: "/").first.map(String.init) ?? ""
@@ -1376,7 +1414,7 @@ final class Supervisor {
             if !tunIP.isEmpty && s.lh == tunIP { v.tun += 1 } else { v.direct += 1 }
             counts[s.tag] = v
         }
-        connLock.lock(); connCounts = counts; lastConnCheck = Date(); connLock.unlock()
+        connLock.lock(); connCounts = counts; connLock.unlock()
     }
 
     /// macОС кэширует маршрут в pcb established-сокета: смена селектора и
@@ -1422,7 +1460,11 @@ final class Supervisor {
                 NSLog("awgapprouterd: socket-reset: \(rules.count) direct-потоков, pids=\(pidTag.count)")
                 Thread.sleep(forTimeInterval: 2)
             }
-            // откат: вернуть актуальный режим (seal, если tun снова умер)
+            // откат: вернуть актуальный режим (seal, если tun снова умер).
+            // ГЕННАДИЙ C-6 (единственный sync-hop чужой очереди → applyQ, и
+            // он же единственная очередь с Thread.sleep): ДИСЦИПЛИНА — путь
+            // applyQ НИКОГДА не должен sync-ждёт resetQueue (все его выходы в
+            // resetQueue — async). Нарушение = классический взаимный sync
             let sealedNow = self.applyQ.sync { self.sealed }
             if sealedNow, let rules = self.emergencyRules {
                 _ = PFFirewall.seal(emergencyRules: rules)
@@ -1588,24 +1630,25 @@ final class Supervisor {
             clashLock.unlock()
             return
         }
+        // Геннадий C-2: метку ставим ДО I/O (как было до LR-28) — иначе каждый
+        // concurrent publish-путь гонит свой GET, пока один висит. Поколение:
+        // поздний ответ на РАННИЙ запрос обязан быть выброшен, а не затереть
+        // свежий ok=true ложным ok=false (фантомный bounce на сэмплах armReject)
+        clashCacheTimeStorage = Date()
+        clashFetchGen += 1
+        let gen = clashFetchGen
         clashLock.unlock()
         // HTTP по петле — ВНЕ clashLock (leaf-дисциплина: под ним нет I/O)
-        let result: (ok: Bool, now: [String: String])
-        defer {
-            clashLock.lock()
-            clashCacheTimeStorage = Date()
-            clashOKStorage = result.ok
-            clashNowStorage = result.now
-            clashLock.unlock()
-        }
         guard let body = clashRequest("GET", "/proxies", nil),
               let data = body.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let proxies = obj["proxies"] as? [String: Any] else {
-            result = (false, clashSnapshotNowCopy())
+            clashLock.lock()
+            if gen == clashFetchGen { clashOKStorage = false }   // протух — решит чужой свежий ответ
+            clashLock.unlock()
             return
         }
-        var now = clashSnapshotNowCopy()
+        var parsed: [String: String] = [:]
         for (tag, v) in proxies {
             // srv-* (живость urltest), app-*/list-* (маршрут сущности),
             // sel-ai/sel-global (страховка/остальной трафик). Раньше list-*
@@ -1619,15 +1662,18 @@ final class Supervisor {
                     || tag == ConfigBuilder.globalSelector else { continue }
             // urltest/selector: now непустой = избрал участника (жив / выбран)
             if let d = v as? [String: Any], let nowValue = d["now"] as? String {
-                now[tag] = nowValue
+                parsed[tag] = nowValue
             }
         }
-        result = (true, now)
-    }
-
-    private func clashSnapshotNowCopy() -> [String: String] {
-        clashLock.lock(); defer { clashLock.unlock() }
-        return clashNowStorage
+        clashLock.lock()
+        if gen == clashFetchGen {
+            clashOKStorage = true
+            // мержим, не перезатирая цельный словарь: параллельный
+            // clashNowWrite (PUT-подтверждение с applyQ) старше ответа, но
+            // свежее его снимка — прежнее поведение тоже не трогало чужие ключи
+            for (tag, nowValue) in parsed { clashNowStorage[tag] = nowValue }
+        }
+        clashLock.unlock()
     }
 
     /// HTTP GET/PUT поверх TCP-петли clash_api (127.0.0.1:39080 + Bearer-секрет).
