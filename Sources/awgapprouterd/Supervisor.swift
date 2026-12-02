@@ -94,16 +94,13 @@ final class Supervisor {
     private let eventQ = DispatchQueue(label: "awgapprouter.event", qos: .utility)
     private var routeFD: Int32 = -1
     private var routeSource: DispatchSourceRead?
-    /// LR-27 шаг4: WS-подписка clash_api /proxies — переключения будят снимок.
-    /// Жизненный цикл = процесс демона (G-14 ревью LR-27): stop() wired не
-    /// будет — bootout убивает процесс целиком, отдельный останова в модели
-    /// нет; поле держим для fd-гигиены (shutdown-хук зарезервирован)
-    private var clashEvents: ClashEventsClient?
-    /// дебаунс WS-штормов (urltest шлёт ProxyChanged на каждый прокси): окно
-    /// 0.5 с, за ним один дешёвый refresh+publish на eventQ; поля живут
-    /// только на eventQ (сериализация — сама)
-    private var clashWSDirty = false
-    private var clashWSTimer = false
+    // LR-27 шаг4 (WS-подписка clash_api /proxies) УДАЛЁН 02.12: live-сессия +
+    // исходники vendored-ядра (vendor/amnezia-box v1.260910.0, build-info
+    // бинарника == vendor) доказали: /proxies в sing-box-слое — REST-only
+    // (experimental/clashapi/proxies.go, ноль websocket в роутере). Клиент
+    // жил в git-истории (201d631..ed75983) — восстановление оттуда, если
+    // апстрим когда-то добавит WS. Свежесть списка: tickNow после команд +
+    // healthy-heartbeat 30 с.
     /// debug-гейт живых векторов парсера (файл etcDir/route-debug): дампы первых
     /// сообщений в root-only файл — снять настоящие NEWADDR/DELADDR при первом
     /// bounce (живёт только на eventQ — там же, где drainRouteSocket)
@@ -208,7 +205,6 @@ final class Supervisor {
         // (reschedule заводит первый будильник по таблице SupervisorSchedule)
         eventQ.async { [weak self] in self?.reschedule() }
         startRouteMonitor()
-        startClashEvents()
     }
 
     /// старые одно-серверные файлы -> servers.json
@@ -1185,47 +1181,6 @@ final class Supervisor {
             // force: и в off настоящее событие будит честный снимок (G-18)
             tickNow(force: true)
             break
-        }
-    }
-
-    /// LR-27 шаг4: события контроллера (WS /proxies) вместо ожидания
-    ///周期ного refresh в тике. Дебаунс 0.5 с: urltest волной шлёт ProxyChanged
-    /// на каждый прокси — один дешёвый refresh+publish на волну. Истина —
-    /// по-прежнему GET /proxies (формат payload форка не парсим намеренно).
-    private func startClashEvents() {
-        let c = ClashEventsClient(
-            secret: { [weak self] in self?.apiSecretFile() ?? "" },
-            shouldRun: { [weak self] in
-                // подключаемся, только когда ядро может отвечать (иначе спим
-                // редким циклом — не долбим мёртвый порт; план: poll-only-tun)
-                guard let self else { return false }
-                return self.runningBoxPid() != 0 && self.tunUp()
-            },
-            onEvent: { [weak self] in self?.clashEventBounce() }
-        )
-        clashEvents = c
-        c.start()
-    }
-
-    /// вызывается с потока WS; состояние дебаунса живёт на eventQ
-    private func clashEventBounce() {
-        eventQ.async { [weak self] in
-            guard let self, !self.clashWSDirty else { return }
-            self.clashWSDirty = true
-            guard !self.clashWSTimer else { return }   // окно уже отсчитывается
-            self.clashWSTimer = true
-            self.eventQ.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                guard let self else { return }
-                self.clashWSTimer = false
-                guard self.clashWSDirty else { return }
-                self.clashWSDirty = false
-                // дешёвый путь без pfctl/ps-веток: только контроллер+снимок
-                // (2-с gate внутри — вторая граница против шторма)
-                autoreleasepool {
-                    self.refreshClashCache(force: false)
-                    self.publishIfChanged()
-                }
-            }
         }
     }
 
