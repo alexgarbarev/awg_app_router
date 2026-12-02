@@ -87,7 +87,18 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate {
     // MARK: - exported-объект на соединение
 
     final class ConnAgent: NSObject, AWGAppRouterDaemon {
-        fileprivate(set) var authenticated = false
+        // G-5 (ревью 02.12): флаг пишется на очереди соединения (handshake),
+        // а читается из broadcast на applyQ/eventQ — обычный Bool = data race
+        // (формально UB; практически — пропущенный/лишний один пуш). Leaf-lock
+        // в стиле LR-28: с clientsLock не вкладывается (broadcast снимает
+        // снапшот clients под clientsLock, а authenticated фильтрует уже ПОСЛЕ
+        // освобождения)
+        private let authLock = NSLock()
+        private var authed = false
+        fileprivate(set) var authenticated: Bool {
+            get { authLock.lock(); defer { authLock.unlock() }; return authed }
+            set { authLock.lock(); authed = newValue; authLock.unlock() }
+        }
         weak var connection: NSXPCConnection?   // ставит listener при accept
 
         /// LR-34 (запрос хостки 02.12): каждый XPC-вызов виден в

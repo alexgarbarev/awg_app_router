@@ -455,16 +455,25 @@ final class Supervisor {
             publishNow()
             return .ok("ядро выключено — выбор сохранён, применится при включении защиты")
         }
+        // G-7 (ревью 02.12): applyIntentLocked публикует на каждой ветке (LR-36),
+        // и внешний publishIfChanged делал ТРЕТИЙ полный computeState (диски +
+        // clash + lsof) ради fingerprint-сравнения — мёртвая работа на XPC-очереди.
+        // Охранка: если во время команды generation подрос, публикатор уже вещал
+        // (сама apply-ветка — она always publishNow, или параллельный status-pull,
+        // пересчитавший уже актуальный снимок) — молчим. Чистая охранка осталась
+        // в ветке «никто не вещал»: publishIfChanged проверяет как раньше. Двойная
+        // неисправность («ветка забыла publishNow» + параллельный bump) ловится
+        // живой трассой LR-34/36: «ровно один ⇒ push на команду»
+        lock.lock(); let genBefore = generation; lock.unlock()
         let msg = applyQ.sync { applyIntentLocked("остальной трафик → \(normalized)") }
         // LR-36 (живой трек 02.12): applyIntentLocked ПУБЛИКУЕТ на каждой ветке
         // (hot :763, рестарт :664, каждая ошибка) — прежний безусловный
         // publishNow() поднимал generation второй раз за команду и слал
         // КЛИНОВИДНЫЙ снимок (замер: «⇒ push gen=10» и «gen=11» в одну
-        // миллисекунду). Это же — объяснение «двойной (синхронизации)» из
-        // журнала 10:02: публикации двоились, не доставка. publishIfChanged
-        // оставляет гарантию «после команды демон точно вещал», но только
-        // когда видимое содержимое правда изменилось.
-        publishIfChanged()
+        // миллисекунду). publishIfChanged оставляет гарантию «после команды
+        // демон точно вещал», но только когда видимое содержимое правда изменилось.
+        lock.lock(); let publishedDuringApply = generation != genBefore; lock.unlock()
+        if !publishedDuringApply { publishIfChanged() }
         return msg
     }
 
@@ -1904,8 +1913,11 @@ public enum Gateway {
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice   // Pipe() тут течь: никто не читал
         do { try p.run() } catch { return nil }
-        p.waitUntilExit()
+        // G-6 (ревью 02.12): ЧИТАЕМ до waitUntilExit — правило проекта после
+        // «уже кусали» (см. :1495): болтливый вывод, не влезший в pipe-буфер, =
+        // вечное ожидание. route отвечает мало, но контракт единообразный.
         let txt = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        p.waitUntilExit()
         try? out.fileHandleForReading.close()
         try? out.fileHandleForWriting.close()
         for line in txt.split(separator: "\n") {
