@@ -235,6 +235,11 @@ final class Supervisor {
     // MARK: - запуск демона (launchd RunAtLoad)
 
     func boot() {
+        // LR-40 слой 2 (G-3/G-4 ревью 02.12): daemon/box-логи — вечный append.
+        // Здоровый прогон на warning/✗ почти молчит, а crash-loop launchd
+        // крутит демона часто — старт и есть главный колпак (+часовой guard
+        // в tick и трим перед каждым стартом box)
+        logHygiene()
         migrateLegacyFiles()
         // F-9/N-3 (ревью): счищаем осиротевшие временные файлы — и валидационные
         // .check-*, и скрытые temp атомарной записи .config.json.* (в обоих секрет)
@@ -1197,10 +1202,26 @@ final class Supervisor {
     //  повторные тики — дешёвые no-op (tunUp/fingerprint дедуплицируют).
     //  force=true — пришло НАСТОЯЩЕЕ событие (не будильник): снимок
     //  пересматривается даже в off (G-18 ревью LR-27, см. tick).
+    /// LR-40 слой 2: колпаки живых журналов (root /var/log). 4 МиБ потолок,
+    /// 1 МиБ хвоста — диагностики хватает, диск пользователя (и системный)
+    /// не истирается. Старт демона, перед каждым стартом box и часовой guard
+    /// в тике; trimIfOversized сам ничего не делает под колпаком (mtime не
+    /// будит) и глотает I/O-ошибки — страж не мешает оберегаемому
+    private var lastHygiene = Date.distantPast
+    private func logHygiene() {
+        lastHygiene = Date()
+        _ = try? LogRotate.trimIfOversized(Paths.daemonLog, maxBytes: 4 << 20, keepBytes: 1 << 20)
+        _ = try? LogRotate.trimIfOversized(Paths.boxLog, maxBytes: 4 << 20, keepBytes: 1 << 20)
+    }
+
     private func tickNow(force: Bool = false) {
         eventQ.async { [weak self] in
             guard let self else { return }
             autoreleasepool { self.tick(forced: force) }
+            // LR-40: часовой страж журналов — дешёвый stat на тике (тики
+            // адаптивные 5/30/300 с, не 1 Гц — цикл 5-с heartbeat проверит
+            // Date только «на переполнение часа»)
+            if Date().timeIntervalSince(self.lastHygiene) > 3600 { self.logHygiene() }
             // шаг 5: каждое исполнение тика переставляет heartbeat под
             // итоговое состояние (off → 300 с, ждём старт → 5 с, healthy → 30)
             self.reschedule()
@@ -1766,6 +1787,10 @@ final class Supervisor {
     }
 
     private func launchBoxLocked() {
+        // LR-40: box crash-loop (FATAL на плохом конфиге) крутит этот путь
+        // без перезапуска демона — колпак на каждом старте, под колпаком
+        // это один stat
+        _ = try? LogRotate.trimIfOversized(Paths.boxLog, maxBytes: 4 << 20, keepBytes: 1 << 20)
         // вывод ядра — надёжно: sh exec с >> (FileHandle из-под launchd не долетал,
         // а FATAL без лога — не диагностика)
         let p = Process()
