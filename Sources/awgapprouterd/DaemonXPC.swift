@@ -63,6 +63,13 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate {
         agent.connection = newConnection
         newConnection.exportedInterface = NSXPCInterface(with: AWGAppRouterDaemon.self)
         newConnection.exportedObject = agent
+        // LR-35 корневая (замер 02.12 через трассировку LR-34, механизм —
+        // XPCPushDeliveryTests): без remoteObjectInterface каст прокси в
+        // AWGAppRouterObserver даёт nil — «observer?.stateChanged(...)» молчал
+        // ГОДАМИ: ни доставки, ни errorHandler. Демон рапортовал «⇒ push
+        // клиентам=1», GUI не видел НИ ОДНОГО снимка: залипания и «двойная
+        // синхронизация» — следствия. Проводка в Kit (PushChannel), оракул там же.
+        PushChannel.enableObserver(newConnection)
         newConnection.invalidationHandler = { [weak self] in
             // GUI умер — демон и не заметил: состояние живёт в /etc/awgapprouter
             self?.remove(newConnection)

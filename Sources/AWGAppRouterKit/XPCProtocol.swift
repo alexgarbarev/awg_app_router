@@ -29,6 +29,21 @@ public let appRouterProtocolVersion = "18"
     func stateChanged(_ stateJSON: String)
 }
 
+/// Прокладка пуш-канала на стороне ДЕМОНА (LR-35).
+public enum PushChannel {
+    /// Подготовить соединение демона к отправке stateChanged: выставить
+    /// remoteObjectInterface ДО первого broadcast. Без него каст
+    /// `remoteObjectProxy as? AWGAppRouterObserver` даёт nil, и
+    /// `observer?.stateChanged(...)` молча не выполняется — ни доставки,
+    /// ни errorHandler (живой замер 02.12: «⇒ push клиентам=1», а GUI не
+    /// видел ни одного снимка; GUI свою сторону выставлял — отсюда асимметрия
+    /// «команды ходят, пуш мёртв»). Порядок критичен: на уже созданный прокси
+    /// задний число не действует (XPCPushDeliveryTests).
+    public static func enableObserver(_ conn: NSXPCConnection) {
+        conn.remoteObjectInterface = NSXPCInterface(with: AWGAppRouterObserver.self)
+    }
+}
+
 /// XPC-контракт. Примитивы (String/Bool) — надёжно через NSXPC.
 /// Демон сам хранит состояние (apps.json + servers.json + mode в /etc/awgapprouter)
 /// и перегенерирует конфиг при загрузке — GUI лишь пульт.
