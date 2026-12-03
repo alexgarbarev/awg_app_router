@@ -22,21 +22,21 @@ public final class DiagnosticsWindow: NSObject {
     public static let shared = DiagnosticsWindow()
 
     var window: NSWindow!   // internal: geometry-тесты проверяют ширину/метки
-    private let stateLabel = NSTextField(labelWithString: "демон: проверяю…")
+    private let stateLabel = NSTextField(labelWithString: NSLocalizedString("демон: проверяю…", comment: ""))
     /// U-5 (скриншот 30.11): длинная ошибка на той же строке растягивала окно
     /// до своей ширины и не давала его уменьшить — у неё своя переносящаяся строка
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
     private let textView = FirstMouseTextView()
     private let spanPopup = NSPopUpButton()
-    private let liveCheck = NSButton(checkboxWithTitle: "живой поток", target: nil, action: nil)
+    private let liveCheck = NSButton(checkboxWithTitle: NSLocalizedString("живой поток", comment: ""), target: nil, action: nil)
     /// LR-32: «Сохранить диагностику» (обезвреженный архив → Рабочий стол)
-    private let saveBtn = NSButton(title: "💾 Сохранить диагностику", target: nil, action: nil)
+    private let saveBtn = NSButton(title: NSLocalizedString("💾 Сохранить диагностику", comment: ""), target: nil, action: nil)
     private var exporting = false
     private var tails: [(proc: Process, pipe: Pipe)] = []
     private var statusTimer: Timer?
     private let q = DispatchQueue(label: "awgapprouter.diag", qos: .utility)
     private static let spans: [TimeInterval] = [300, 1800, 7200, 86_400]
-    private static let spanNames = ["5 мин", "30 мин", "2 часа", "24 часа"]
+    private static let spanNames = ["5 мин", "30 мин", "2 часа", "24 часа"].map { NSLocalizedString($0, comment: "") }
     private static let daemonLog = "/var/log/awgapprouter-daemon.log"
     /// gui-секция читает ровно тот файл, который пишет GuiLog (LR-14:
     /// unified log на macOS 26 для наших NSLog — фиктивный канал)
@@ -68,7 +68,7 @@ public final class DiagnosticsWindow: NSObject {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: 480),
                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
                          backing: .buffered, defer: false)
-        window.title = "Диагностика AWG App Router"
+        window.title = NSLocalizedString("Диагностика AWG App Router", comment: "")
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.center()
@@ -101,11 +101,11 @@ public final class DiagnosticsWindow: NSObject {
         liveCheck.action = #selector(liveToggled)
         liveCheck.translatesAutoresizingMaskIntoConstraints = false
 
-        let reloadBtn = NSButton(title: "Обновить", target: self, action: #selector(reload))
+        let reloadBtn = NSButton(title: NSLocalizedString("Обновить", comment: ""), target: self, action: #selector(reload))
         reloadBtn.bezelStyle = .rounded
-        let killBtn = NSButton(title: "⚠ Убить демон", target: self, action: #selector(forceKillDaemon))
+        let killBtn = NSButton(title: NSLocalizedString("⚠ Убить демон", comment: ""), target: self, action: #selector(forceKillDaemon))
         killBtn.bezelStyle = .rounded
-        let updateBtn = NSButton(title: "⟳ Обновить демон", target: self, action: #selector(updateDaemon))
+        let updateBtn = NSButton(title: NSLocalizedString("⟳ Обновить демон", comment: ""), target: self, action: #selector(updateDaemon))
         updateBtn.bezelStyle = .rounded
         // LR-32: обезвреженный архив на Рабочий стол (для пересылки). Живёт
         // в поле: на время сбора глохнет и меняет подпись, тест ищет по id
@@ -176,12 +176,12 @@ public final class DiagnosticsWindow: NSObject {
         guard !exporting else { return }
         exporting = true
         saveBtn.isEnabled = false
-        saveBtn.title = "Сохраняю…"
+        saveBtn.title = NSLocalizedString("Сохраняю…", comment: "")
         append("—— собираю диагностику: раунд зондов, ~20-40 с ——\n")
         DaemonClient.shared.exportDiagnostics { [weak self] ok, msg in
             guard let self else { return }
             self.exporting = false
-            self.saveBtn.title = "💾 Сохранить диагностику"
+            self.saveBtn.title = NSLocalizedString("💾 Сохранить диагностику", comment: "")
             self.saveBtn.isEnabled = true
             self.append(ok ? "—— сохранено: \(msg) — пришли этот файл целиком ——\n"
                            : "—— НЕ сохранено: \(msg) ——\n")
@@ -204,7 +204,7 @@ public final class DiagnosticsWindow: NSObject {
         DaemonClient.shared.status(from: "diagnostics") { [weak self] s in
             guard let self else { return }
             guard let s else {
-                self.stateLabel.stringValue = "демон: НЕ ОТВЕЧАЕТ — «⚠ Убить демон», launchd поднимет новый"
+                self.stateLabel.stringValue = NSLocalizedString("демон: НЕ ОТВЕЧАЕТ — «⚠ Убить демон», launchd поднимет новый", comment: "")
                 self.errorLabel.stringValue = ""
                 self.stateLabel.toolTip = nil
                 self.errorLabel.toolTip = nil
@@ -336,14 +336,14 @@ public final class DiagnosticsWindow: NSObject {
 
     @objc private func forceKillDaemon() {
         let alert = NSAlert()
-        alert.messageText = "Убить демон принудительно (SIGKILL)?"
-        alert.informativeText = """
+        alert.messageText = NSLocalizedString("Убить демон принудительно (SIGKILL)?", comment: "")
+        alert.informativeText = NSLocalizedString("""
         Зависший awgapprouterd будет убит; launchd поднимет новый экземпляр \
         за пару секунд. Туннель упадёт и поднимется заново (если режим «рабочий»), \
         незащищённое окно — секунды. Требуется пароль администратора.
-        """
-        alert.addButton(withTitle: "Убить")
-        alert.addButton(withTitle: "Отмена")
+        """, comment: "")
+        alert.addButton(withTitle: NSLocalizedString("Убить", comment: ""))
+        alert.addButton(withTitle: NSLocalizedString("Отмена", comment: ""))
         alert.alertStyle = .warning
         alert.beginSheetModal(for: window) { [weak self] resp in
             guard resp == .alertFirstButtonReturn else { return }

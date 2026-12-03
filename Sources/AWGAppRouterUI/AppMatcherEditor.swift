@@ -21,9 +21,9 @@ final class AppMatcherEditor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     /// разворачивается ссылка. Не поле ввода — менять ядру нечего.
     private let pathField = NSTextField(string: "")
     private let hintLabel = NSTextField(wrappingLabelWithString: "")
-    private let okButton = NSButton(title: "Сохранить", target: nil, action: nil)
-    private let autoButton = NSButton(title: "Как раньше (авто)", target: nil, action: nil)
-    private let cancelButton = NSButton(title: "Отмена", target: nil, action: nil)
+    private let okButton = NSButton(title: NSLocalizedString("Сохранить", comment: ""), target: nil, action: nil)
+    private let autoButton = NSButton(title: NSLocalizedString("Как раньше (авто)", comment: ""), target: nil, action: nil)
+    private let cancelButton = NSButton(title: NSLocalizedString("Отмена", comment: ""), target: nil, action: nil)
 
     private var original: AppRule!
     /// LR-46: путь бинаря глазами ядра (симлинки разрешены) — вокруг него
@@ -86,7 +86,7 @@ final class AppMatcherEditor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         window.isReleasedWhenClosed = false
 
         nameField.stringValue = initial.name
-        nameField.placeholderString = "имя (только отображение)"
+        nameField.placeholderString = NSLocalizedString("имя (только отображение)", comment: "")
         nameField.identifier = NSUserInterfaceItemIdentifier("ame-name")
         // маска показываем ВВОД, а не скомпилированный regex: человек
         // редактирует то, что писал, а не то, что увидел бы Go
@@ -106,17 +106,16 @@ final class AppMatcherEditor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         pathField.focusRingType = .none
         pathField.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
         pathField.lineBreakMode = .byTruncatingMiddle
-        pathField.toolTip = "Путь, каким его видит ядро (proc_pidpath). Скопируйте "
-            + "каталог отсюда в маску — для симлинков именно он, а не путь записи."
+        pathField.toolTip = NSLocalizedString("Путь, каким его видит ядро (proc_pidpath). Скопируйте каталог отсюда в маску — для симлинков именно он, а не путь записи.", comment: "")
         pathField.identifier = NSUserInterfaceItemIdentifier("ame-path")
 
         for f in [nameField, maskField, pathField] {
             f.translatesAutoresizingMaskIntoConstraints = false
         }
 
-        let nameTitle = NSTextField(labelWithString: "Имя приложения")
-        let maskTitle = NSTextField(labelWithString: "Маска совпадения (что матчит ядро)")
-        let pathTitle = NSTextField(labelWithString: "Реальный путь бинаря (то, что видит ядро)")
+        let nameTitle = NSTextField(labelWithString: NSLocalizedString("Имя приложения", comment: ""))
+        let maskTitle = NSTextField(labelWithString: NSLocalizedString("Маска совпадения (что матчит ядро)", comment: ""))
+        let pathTitle = NSTextField(labelWithString: NSLocalizedString("Реальный путь бинаря (то, что видит ядро)", comment: ""))
         for l in [nameTitle, maskTitle, pathTitle] {
             l.font = .systemFont(ofSize: 11, weight: .semibold)
             l.translatesAutoresizingMaskIntoConstraints = false

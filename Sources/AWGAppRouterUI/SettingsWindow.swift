@@ -14,16 +14,16 @@ public final class SettingsWindow: NSObject {
     public static let shared = SettingsWindow()
 
     var window: NSWindow!   // internal (LR-32): сборку проверяет тест
-    private let daemonCheck = NSButton(checkboxWithTitle: "Стартовать демон при старте системы",
+    private let daemonCheck = NSButton(checkboxWithTitle: NSLocalizedString("Стартовать демон при старте системы", comment: ""),
                                        target: nil, action: nil)
     private let autoConnectCheck = NSButton(checkboxWithTitle:
-                                        "Автоподключать нужные серверы при старте демона",
+                                        NSLocalizedString("Автоподключать нужные серверы при старте демона", comment: ""),
                                         target: nil, action: nil)
-    private let guiCheck = NSButton(checkboxWithTitle: "Стартовать приложение AWG App Router при старте системы",
+    private let guiCheck = NSButton(checkboxWithTitle: NSLocalizedString("Стартовать приложение AWG App Router при старте системы", comment: ""),
                                     target: nil, action: nil)
     /// LR-32: подробные логи (гейт-файл у демона, /etc root-only — истина
     /// только в снимке; локального зеркала нет: без демона флаг бессмыслен)
-    private let verboseCheck = NSButton(checkboxWithTitle: "Подробные логи (для диагностики)",
+    private let verboseCheck = NSButton(checkboxWithTitle: NSLocalizedString("Подробные логи (для диагностики)", comment: ""),
                                         target: nil, action: nil)
     private let daemonHint = NSTextField(wrappingLabelWithString: "")
     private let autoConnectHint = NSTextField(wrappingLabelWithString: "")
@@ -48,7 +48,7 @@ public final class SettingsWindow: NSObject {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 400),
                          styleMask: [.titled, .closable],
                          backing: .buffered, defer: false)
-        window.title = "Настройки AWG App Router"
+        window.title = NSLocalizedString("Настройки AWG App Router", comment: "")
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.center()
@@ -100,8 +100,8 @@ public final class SettingsWindow: NSObject {
         let daemonOn = FileManager.default.fileExists(atPath: Self.daemonPlist)
         daemonCheck.state = daemonOn ? .on : .off
         daemonHint.stringValue = daemonOn
-            ? "LaunchDaemon com.awgapprouter.daemon (KeepAlive) — защита поднимается сама после перезагрузки. Рекомендуем."
-            : "Демон не автозапускается: после перезагрузки защиты не будет, пока не включишь снова."
+            ? NSLocalizedString("LaunchDaemon com.awgapprouter.daemon (KeepAlive) — защита поднимается сама после перезагрузки. Рекомендуем.", comment: "")
+            : NSLocalizedString("Демон не автозапускается: после перезагрузки защиты не будет, пока не включишь снова.", comment: "")
 
         // автоподключение: истина — в снимке демона (флаг /etc root-only);
         // демон offline — локальное зеркало из store
@@ -110,18 +110,18 @@ public final class SettingsWindow: NSObject {
             let on = st?.autostartConnect ?? Store.shared.autostartConnect
             self.autoConnectCheck.state = on ? .on : .off
             self.autoConnectHint.stringValue = on
-                ? "После перезагрузки демон сам включит серверы, к которым привязаны приложения, — как «Подключиться». Тюрьма при «Выключить» не ломается."
-                : "После перезагрузки будет тюрьма (серверы выключены) — подключение вручную."
+                ? NSLocalizedString("После перезагрузки демон сам включит серверы, к которым привязаны приложения, — как «Подключиться». Тюрьма при «Выключить» не ломается.", comment: "")
+                : NSLocalizedString("После перезагрузки будет тюрьма (серверы выключены) — подключение вручную.", comment: "")
             // LR-32: подробные логи — истина только у демона (зеркала нет:
             // без демона файл-гейт некому ни создать, ни прочитать)
             if let st {
                 self.verboseCheck.isEnabled = true
                 self.verboseCheck.state = st.verboseLogging ? .on : .off
                 self.verboseHint.stringValue = st.verboseLogging
-                    ? "Демон пишет трассировку XPC/снимков в свой журнал; debug-уровень ядра включится с ближайшего перезапуска. Оставь включённым, пока разбираем проблему."
-                    : "Обычный режим: в журнале демона — только события и ошибки. Включи на время разбора проблемы (архив — в «Диагностике»)."
+                    ? NSLocalizedString("Демон пишет трассировку XPC/снимков в свой журнал; debug-уровень ядра включится с ближайшего перезапуска. Оставь включённым, пока разбираем проблему.", comment: "")
+                    : NSLocalizedString("Обычный режим: в журнале демона — только события и ошибки. Включи на время разбора проблемы (архив — в «Диагностике»).", comment: "")
             } else {
-                self.verboseHint.stringValue = "Демон не отвечает — состояние подробных логов неизвестно."
+                self.verboseHint.stringValue = NSLocalizedString("Демон не отвечает — состояние подробных логов неизвестно.", comment: "")
             }
         }
 
@@ -132,7 +132,7 @@ public final class SettingsWindow: NSObject {
             guiOn = false
         }
         guiCheck.state = guiOn ? .on : .off
-        guiHint.stringValue = "Иконка в трее после логина. Не нужно, если запускаешь приложение для управления демоном сам."
+        guiHint.stringValue = NSLocalizedString("Иконка в трее после логина. Не нужно, если запускаешь приложение для управления демоном сам.", comment: "")
     }
 
     private func setBusy(_ b: Bool) {
@@ -150,7 +150,7 @@ public final class SettingsWindow: NSObject {
         let wantOn = daemonCheck.state == .on
         if wantOn {
             setBusy(true)
-            daemonHint.stringValue = "Устанавливаем LaunchDaemon (понадобится пароль администратора)…"
+            daemonHint.stringValue = NSLocalizedString("Устанавливаем LaunchDaemon (понадобится пароль администратора)…", comment: "")
             DaemonClient.shared.installDaemon(force: true) { [weak self] ok, msg in
                 self?.setBusy(false)
                 self?.refresh()
@@ -160,16 +160,16 @@ public final class SettingsWindow: NSObject {
         }
         // выключение — с подтверждением: демон умрёт сразу, туннель упадёт
         let alert = NSAlert()
-        alert.messageText = "Выключить автозапуск демона?"
-        alert.informativeText = """
+        alert.messageText = NSLocalizedString("Выключить автозапуск демона?", comment: "")
+        alert.informativeText = NSLocalizedString("""
         Демон будет остановлен прямо сейчас (launchctl bootout) и удалён \
         автозапуск: после перезагрузки защиты не будет вовсе. Туннель упадёт \
         сразу; запечатанные pf-правила останутся до перезагрузки — приложения, \
         которые шли через туннель, останутся без сети (утечки не будет). \
         Требуется пароль администратора.
-        """
-        alert.addButton(withTitle: "Выключить")
-        alert.addButton(withTitle: "Отмена")
+        """, comment: "")
+        alert.addButton(withTitle: NSLocalizedString("Выключить", comment: ""))
+        alert.addButton(withTitle: NSLocalizedString("Отмена", comment: ""))
         alert.alertStyle = .warning
         setBusy(true)
         alert.beginSheetModal(for: window) { [weak self] resp in
@@ -187,7 +187,7 @@ public final class SettingsWindow: NSObject {
                 DispatchQueue.main.async {
                     self.setBusy(false)
                     self.refresh()
-                    if err != nil { self.daemonHint.stringValue = "Отменено (нужен пароль) — автозапуск оставлен" }
+                    if err != nil { self.daemonHint.stringValue = NSLocalizedString("Отменено (нужен пароль) — автозапуск оставлен", comment: "") }
                 }
             }
         }
@@ -200,7 +200,7 @@ public final class SettingsWindow: NSObject {
     @objc private func autoConnectToggled() {
         guard !busy else { return }
         let wantOn = autoConnectCheck.state == .on
-        autoConnectHint.stringValue = "Сохраняем…"
+        autoConnectHint.stringValue = NSLocalizedString("Сохраняем…", comment: "")
         DaemonClient.shared.setAutoConnect(wantOn) { [weak self] ok, msg in
             guard let self else { return }
             if ok {
@@ -217,9 +217,8 @@ public final class SettingsWindow: NSObject {
                     // установщик засеет флаг из store при первом install
                     Store.shared.setAutostartConnect(wantOn)
                     self.autoConnectCheck.state = wantOn ? .on : .off
-                    self.autoConnectHint.stringValue =
-                        "Демон пока не принял (\(msg)). Намерение сохранено — "
-                        + "применится при установке/перезагрузке."
+                    self.autoConnectHint.stringValue = String(format:
+                        NSLocalizedString("Демон пока не принял (%@). Намерение сохранено — применится при установке/перезагрузке.", comment: ""), msg)
                 }
             }
         }
@@ -233,7 +232,7 @@ public final class SettingsWindow: NSObject {
         guard !busy else { return }
         let wantOn = verboseCheck.state == .on
         setBusy(true)
-        verboseHint.stringValue = "Сохраняем…"
+        verboseHint.stringValue = NSLocalizedString("Сохраняем…", comment: "")
         DaemonClient.shared.setVerboseLogging(wantOn) { [weak self] ok, msg in
             guard let self else { return }
             self.setBusy(false)
@@ -262,7 +261,7 @@ public final class SettingsWindow: NSObject {
                     failure = error.localizedDescription
                 }
             } else {
-                failure = "SMAppService требует macOS 13+"
+                failure = NSLocalizedString("SMAppService требует macOS 13+", comment: "")
             }
             DispatchQueue.main.async {
                 self.setBusy(false)

@@ -18,8 +18,8 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
     private let cidrsView = FirstMouseTextView()
     private let routePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let summaryLabel = NSTextField(wrappingLabelWithString: "")
-    private let okButton = NSButton(title: "Сохранить", target: nil, action: nil)
-    private let cancelButton = NSButton(title: "Отмена", target: nil, action: nil)
+    private let okButton = NSButton(title: NSLocalizedString("Сохранить", comment: ""), target: nil, action: nil)
+    private let cancelButton = NSButton(title: NSLocalizedString("Отмена", comment: ""), target: nil, action: nil)
 
     private var items: [ListsUI.PopupItem] = []
     private var original: AddressRule?
@@ -74,11 +74,13 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         items = ListsUI.popupItems(servers: servers, orphan: initial?.serverID ?? "")
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: Self.dialogWidth, height: 520),
                           styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        window.title = initial == nil ? "Новый список" : "Список: \(initial!.name)"
+        window.title = initial == nil
+            ? NSLocalizedString("Новый список", comment: "")
+            : "Список: \(initial!.name)"
         window.delegate = self
         window.isReleasedWhenClosed = false
 
-        nameField.placeholderString = "имя списка (например: Работа)"
+        nameField.placeholderString = NSLocalizedString("имя списка (например: Работа)", comment: "")
         nameField.target = self
         nameField.action = #selector(changed)
         nameField.translatesAutoresizingMaskIntoConstraints = false
@@ -133,8 +135,8 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         buttons.translatesAutoresizingMaskIntoConstraints = false
         buttons.identifier = NSUserInterfaceItemIdentifier("le-buttons")
 
-        let dTitle = NSTextField(labelWithString: "Домены (и поддомены)")
-        let cTitle = NSTextField(labelWithString: "IP / CIDR")
+        let dTitle = NSTextField(labelWithString: NSLocalizedString("Домены (и поддомены)", comment: ""))
+        let cTitle = NSTextField(labelWithString: NSLocalizedString("IP / CIDR", comment: ""))
         dTitle.identifier = NSUserInterfaceItemIdentifier("le-dtitle")
         cTitle.identifier = NSUserInterfaceItemIdentifier("le-ctitle")
         for l in [dTitle, cTitle] {
@@ -143,7 +145,7 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
             // по маске — оба заголовка падали в левый нижний угол и наслоились
             l.translatesAutoresizingMaskIntoConstraints = false
         }
-        let rTitle = NSTextField(labelWithString: "Куда")
+        let rTitle = NSTextField(labelWithString: NSLocalizedString("Куда", comment: ""))
         rTitle.font = .systemFont(ofSize: 11, weight: .semibold)
         let routeRow = NSStackView(views: [rTitle, routePopup, NSView()])
         routeRow.orientation = .horizontal
@@ -279,9 +281,9 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
     }
 
     private func assemble() -> AddressRule {
-        var r = original ?? AddressRule(name: "Список")
+        var r = original ?? AddressRule(name: NSLocalizedString("Список", comment: ""))
         let nm = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        r.name = nm.isEmpty ? "Список" : nm
+        r.name = nm.isEmpty ? NSLocalizedString("Список", comment: "") : nm
         r.domains = lines(domainsView)
         r.cidrs = lines(cidrsView)
         if let id = routePopup.selectedItem?.identifier?.rawValue { r.serverID = id }
@@ -301,7 +303,8 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
             summaryLabel.textColor = .systemOrange
         }
         okButton.isEnabled = !assemble().isEmpty
-        okButton.toolTip = okButton.isEnabled ? nil : "пустой список матчил бы весь трафик — не сохраняем"
+        okButton.toolTip = okButton.isEnabled ? nil
+            : NSLocalizedString("пустой список матчил бы весь трафик — не сохраняем", comment: "")
         // сводка меняет высоту своей строки в цепи — окно обязано следить,
         // иначе тот же LR-4, только «на лету»
         sizeWindowToFittingContent()

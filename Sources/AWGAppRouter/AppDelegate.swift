@@ -13,7 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppM
     private var trayImgs: [String: NSImage] = [:]
     /// динамический заголовок пункта «Подключиться/Отключиться» (меню
     /// подхватывает при открытии через appMenuWillOpen)
-    private var connectTitle = "Подключиться"
+    private var connectTitle = NSLocalizedString("Подключиться", comment: "")
 
     private func trayImage(_ name: String) -> NSImage {
         if let c = trayImgs[name] { return c }
@@ -31,7 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppM
             added = true
         }
         if !added {
-            let fallback = NSImage(systemSymbolName: "network", accessibilityDescription: "AWG App Router")
+            let fallback = NSImage(systemSymbolName: "network", accessibilityDescription: NSLocalizedString("AWG App Router", comment: ""))
                 ?? NSImage(named: NSImage.networkName)!
             fallback.size = pts
             trayImgs[name] = fallback
@@ -61,14 +61,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppM
         // equivalents (⌘A/⌘C/⌘V/⌘Q/⌘,) не существовали вовсе; второй комплект
         // пунктов в трее конфликтовал с ним за first responder (Tab).
         NSApp.mainMenu = AppMenu.main(extras: [
-            AppMenu.Extra(title: "…", action: Selector(("updateAppMenuStatus:")),
+            AppMenu.Extra(title: NSLocalizedString("…", comment: ""), action: Selector(("updateAppMenuStatus:")),
                           target: self),
             .separator,
         ] + AppMenu.controlExtras(host: self), host: self)
 
         mainVC.onStatusUpdate = { [weak self] text, connected, snap in
             self?.miStatus = text
-            self?.connectTitle = connected ? "Отключиться" : "Подключиться"
+            self?.connectTitle = connected ? NSLocalizedString("Отключиться", comment: "") : NSLocalizedString("Подключиться", comment: "")
             // LR-37: снимок приехал вместе с колбэком — прежний refreshIndicator
             // тянул ЕЩЁ ОДИН status() только ради иконки трея (пара XPC на пуш)
             self?.applyTray(snap)
@@ -76,7 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppM
 
         window = NSWindow(contentViewController: mainVC)
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-        window.title = "AWG App Router"
+        window.title = NSLocalizedString("AWG App Router", comment: "")
         window.setContentSize(NSSize(width: 640, height: 520))
         window.minSize = NSSize(width: 560, height: 440)
         window.center()

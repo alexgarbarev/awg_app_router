@@ -11,9 +11,9 @@ final class AddCLIPicker: NSObject, NSWindowDelegate, NSSearchFieldDelegate,
     private let searchField = FirstMouseSearchField()
     private let table = FirstMouseTableView()
     private let scroll = NSScrollView()
-    private let pathLabel = NSTextField(labelWithString: "начни вводить — например curl")
-    private let okButton = NSButton(title: "ОК", target: nil, action: nil)
-    private let cancelButton = NSButton(title: "Отмена", target: nil, action: nil)
+    private let pathLabel = NSTextField(labelWithString: NSLocalizedString("начни вводить — например curl", comment: ""))
+    private let okButton = NSButton(title: NSLocalizedString("ОК", comment: ""), target: nil, action: nil)
+    private let cancelButton = NSButton(title: NSLocalizedString("Отмена", comment: ""), target: nil, action: nil)
 
     private var entries: [String: String] = [:]   // name → path (первый в PATH побеждает)
     private var filtered: [Entry] = []
@@ -58,12 +58,12 @@ final class AddCLIPicker: NSObject, NSWindowDelegate, NSSearchFieldDelegate,
         // keystroke — 73% CPU в окне по профилю Instruments 28.11
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 372),
                           styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        window.title = "Добавить CLI утилиту"
+        window.title = NSLocalizedString("Добавить CLI утилиту", comment: "")
         window.delegate = self
         window.isReleasedWhenClosed = false
 
         searchField.delegate = self
-        searchField.placeholderString = "имя команды…"
+        searchField.placeholderString = NSLocalizedString("имя команды…", comment: "")
         searchField.sendsWholeSearchString = false
         searchField.translatesAutoresizingMaskIntoConstraints = false
 
@@ -98,7 +98,7 @@ final class AddCLIPicker: NSObject, NSWindowDelegate, NSSearchFieldDelegate,
         spinner.style = .spinning
         spinner.controlSize = .small
         spinner.isDisplayedWhenStopped = false
-        spinner.toolTip = "PATH из шелла ещё сканируется — список пополнится через пару секунд"
+        spinner.toolTip = NSLocalizedString("PATH из шелла ещё сканируется — список пополнится через пару секунд", comment: "")
         spinner.translatesAutoresizingMaskIntoConstraints = false
         let buttons = NSStackView(views: [NSView(), cancelButton, okButton])
         buttons.orientation = .horizontal
@@ -294,7 +294,7 @@ final class AddCLIPicker: NSObject, NSWindowDelegate, NSSearchFieldDelegate,
             okButton.isEnabled = true
         } else {
             chosen = nil
-            pathLabel.stringValue = "начни вводить — например curl"
+            pathLabel.stringValue = NSLocalizedString("начни вводить — например curl", comment: "")
             okButton.isEnabled = false
         }
     }

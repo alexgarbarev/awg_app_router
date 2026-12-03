@@ -63,12 +63,12 @@ public enum AppMenu {
     /// потерял — для accessory-режима это тупик без выхода.
     public static func controlExtras(host: AnyObject) -> [Extra] {
         [
-            Extra(title: "Показать", action: Selector(("showWindow")),
+            Extra(title: NSLocalizedString("Показать", comment: ""), action: Selector(("showWindow")),
                   keyEquivalent: "s", target: host),
-            Extra(title: "Подключиться", action: Selector(("connectToggled")), target: host),
-            Extra(title: "Диагностика…", action: Selector(("showDiagnosticsWindow:")), target: host),
+            Extra(title: NSLocalizedString("Подключиться", comment: ""), action: Selector(("connectToggled")), target: host),
+            Extra(title: NSLocalizedString("Диагностика…", comment: ""), action: Selector(("showDiagnosticsWindow:")), target: host),
             .separator,
-            Extra(title: "Выйти", action: #selector(NSApplication.terminate(_:)),
+            Extra(title: NSLocalizedString("Выйти", comment: ""), action: #selector(NSApplication.terminate(_:)),
                   keyEquivalent: "q", target: NSApplication.shared),
         ]
     }
@@ -86,39 +86,39 @@ public enum AppMenu {
         // App-меню: первый пункт macOS всегда показывает жирным именем процесса
         let appItem = NSMenuItem()
         main.addItem(appItem)
-        let appMenu = NSMenu(title: "AWG App Router")
+        let appMenu = NSMenu(title: NSLocalizedString("AWG App Router", comment: ""))
         appItem.submenu = appMenu
-        appMenu.addItem(withTitle: "О программе",
+        appMenu.addItem(withTitle: NSLocalizedString("О программе", comment: ""),
                         action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
                         keyEquivalent: "")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Настройки…",
+        appMenu.addItem(withTitle: NSLocalizedString("Настройки…", comment: ""),
                         action: Selector(("showSettingsWindow:")), keyEquivalent: ",")
-        appMenu.addItem(withTitle: "Скрыть",
+        appMenu.addItem(withTitle: NSLocalizedString("Скрыть", comment: ""),
                         action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Выйти",
+        appMenu.addItem(withTitle: NSLocalizedString("Выйти", comment: ""),
                         action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 
         // Edit-меню: без него Clipboard-горячих клавиш не существует вовсе
         let editItem = NSMenuItem()
         main.addItem(editItem)
-        let edit = NSMenu(title: "Правка")
+        let edit = NSMenu(title: NSLocalizedString("Правка", comment: ""))
         editItem.submenu = edit
-        edit.addItem(withTitle: "Отменить", action: Selector(("undo:")), keyEquivalent: "z")
-        let redo = edit.addItem(withTitle: "Повторить", action: Selector(("redo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: NSLocalizedString("Отменить", comment: ""), action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = edit.addItem(withTitle: NSLocalizedString("Повторить", comment: ""), action: Selector(("redo:")), keyEquivalent: "z")
         redo.keyEquivalentModifierMask = [.command, .shift]
         edit.addItem(.separator())
-        edit.addItem(withTitle: "Вырезать", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        edit.addItem(withTitle: "Копировать", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        edit.addItem(withTitle: "Вставить", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        edit.addItem(withTitle: "Удалить", action: Selector(("delete:")), keyEquivalent: "")
-        edit.addItem(withTitle: "Выделить всё", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.addItem(withTitle: NSLocalizedString("Вырезать", comment: ""), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: NSLocalizedString("Копировать", comment: ""), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: NSLocalizedString("Вставить", comment: ""), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: NSLocalizedString("Удалить", comment: ""), action: Selector(("delete:")), keyEquivalent: "")
+        edit.addItem(withTitle: NSLocalizedString("Выделить всё", comment: ""), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
 
         // Управление (бывшее трей-меню): те же пункты, единственный экземпляр
         let ctrlItem = NSMenuItem()
         main.addItem(ctrlItem)
-        let ctrl = NSMenu(title: "Управление")
+        let ctrl = NSMenu(title: NSLocalizedString("Управление", comment: ""))
         ctrl.identifier = AppMenu.controlID
         ctrlItem.submenu = ctrl
         var status: NSMenuItem?

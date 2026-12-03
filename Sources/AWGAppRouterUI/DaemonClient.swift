@@ -248,14 +248,13 @@ public final class DaemonClient {
         traceSend("sync(servers=\(servers.count), apps=\(apps.count),"
                 + " lists=\(lists.count), mode=\(mode.rawValue))")
         guard daemonInstalled() else {
-            let m = "Демон не установлен. «Установить демон…»"
+            let m = NSLocalizedString("Демон не установлен. «Установить демон…»", comment: "")
             traceNo("sync: \(m)")
             completion(false, m)
             return
         }
         if Self.blocksV17Sync(daemonVersion: cachedDaemonVersion, proto: cachedDaemonProto) {
-            let m = "Установленный демон устарел для списка изменений — "
-                  + "«Обновить демон» (синхронизация не отправлена)"
+            let m = NSLocalizedString("Установленный демон устарел для списка изменений — «Обновить демон» (синхронизация не отправлена)", comment: "")
             traceNo("sync: \(m)")
             completion(false, m)
             return
@@ -264,7 +263,7 @@ public final class DaemonClient {
             String(data: (try? JSONEncoder().encode(v)) ?? Data("[]".utf8),
                    encoding: .utf8) ?? "[]"
         }
-        guardXPC(fallback: (false, "демон не отвечает — «⟳ Обновить демон»")) { settle in
+        guardXPC(fallback: (false, NSLocalizedString("демон не отвечает — «⟳ Обновить демон»", comment: ""))) { settle in
             let proxy = self.connect().remoteObjectProxyWithErrorHandler { [weak self] error in
                 self?.dropConnection()
                 self?.cachedInstalled = nil
@@ -273,7 +272,7 @@ public final class DaemonClient {
             proxy?.sync(enc(servers), appsJSON: enc(apps), listsJSON: enc(lists),
                         mode: mode.rawValue) { ok, msg in
                 settle((ok, msg))
-            } ?? settle((false, "демон недоступен"))
+            } ?? settle((false, NSLocalizedString("демон недоступен", comment: "")))
         } completion: { [weak self] ok, msg in
             self?.traceGot("sync ok=\(ok) \(msg)")
             completion(ok, msg)
@@ -285,16 +284,16 @@ public final class DaemonClient {
         traceSend("setServer(\(id), \(enabled ? "on" : "off"))")
         guard daemonInstalled() else {
             traceNo("setServer(\(id)): демон не установлен")
-            completion(false, "Демон не установлен")
+            completion(false, NSLocalizedString("Демон не установлен", comment: ""))
             return
         }
-        guardXPC(fallback: (false, "демон не отвечает — «⟳ Обновить демон»")) { settle in
+        guardXPC(fallback: (false, NSLocalizedString("демон не отвечает — «⟳ Обновить демон»", comment: ""))) { settle in
             let proxy = self.connect().remoteObjectProxyWithErrorHandler { [weak self] error in
                 self?.dropConnection()
                 settle((false, Self.xpcFailureText(error.localizedDescription)))
             } as? AWGAppRouterDaemon
             proxy?.setServer(id, enabled: enabled) { ok, msg in settle((ok, msg)) }
-                ?? settle((false, "демон недоступен"))
+                ?? settle((false, NSLocalizedString("демон недоступен", comment: "")))
         } completion: { [weak self] ok, msg in
             self?.traceGot("setServer(\(id)) ok=\(ok) \(msg)")
             completion(ok, msg)
@@ -306,16 +305,16 @@ public final class DaemonClient {
         traceSend("setAutoConnect(\(on ? "on" : "off"))")
         guard daemonInstalled() else {
             traceNo("setAutoConnect: демон не установлен")
-            completion(false, "Демон не установлен")
+            completion(false, NSLocalizedString("Демон не установлен", comment: ""))
             return
         }
-        guardXPC(fallback: (false, "демон не отвечает — «⟳ Обновить демон»")) { settle in
+        guardXPC(fallback: (false, NSLocalizedString("демон не отвечает — «⟳ Обновить демон»", comment: ""))) { settle in
             let proxy = self.connect().remoteObjectProxyWithErrorHandler { [weak self] error in
                 self?.dropConnection()
                 settle((false, Self.xpcFailureText(error.localizedDescription)))
             } as? AWGAppRouterDaemon
             proxy?.setAutoConnect(on) { ok, msg in settle((ok, msg)) }
-                ?? settle((false, "демон недоступен"))
+                ?? settle((false, NSLocalizedString("демон недоступен", comment: "")))
         } completion: { [weak self] ok, msg in
             self?.traceGot("setAutoConnect ok=\(ok) \(msg)")
             completion(ok, msg)
@@ -335,22 +334,22 @@ public final class DaemonClient {
         traceSend("setVerboseLogging(\(on ? "on" : "off"))")
         guard daemonInstalled() else {
             traceNo("setVerboseLogging: демон не установлен")
-            completion(false, "Демон не установлен")
+            completion(false, NSLocalizedString("Демон не установлен", comment: ""))
             return
         }
         guard Self.supportsV19(proto: cachedDaemonProto) else {
-            let m = "демон не знает эту команду — «⟳ Обновить демон»"
+            let m = NSLocalizedString("демон не знает эту команду — «⟳ Обновить демон»", comment: "")
             traceNo("setVerboseLogging: \(m)")
             completion(false, m)
             return
         }
-        guardXPC(fallback: (false, "демон не отвечает — «⟳ Обновить демон»")) { settle in
+        guardXPC(fallback: (false, NSLocalizedString("демон не отвечает — «⟳ Обновить демон»", comment: ""))) { settle in
             let proxy = self.connect().remoteObjectProxyWithErrorHandler { [weak self] error in
                 self?.dropConnection()
                 settle((false, Self.xpcFailureText(error.localizedDescription)))
             } as? AWGAppRouterDaemon
             proxy?.setVerboseLogging(on) { ok, msg in settle((ok, msg)) }
-                ?? settle((false, "демон недоступен"))
+                ?? settle((false, NSLocalizedString("демон недоступен", comment: "")))
         } completion: { [weak self] ok, msg in
             self?.traceGot("setVerboseLogging ok=\(ok) \(msg)")
             completion(ok, msg)
@@ -364,7 +363,7 @@ public final class DaemonClient {
         traceSend("exportDiagnostics")
         guard daemonInstalled() else {
             traceNo("exportDiagnostics: демон не установлен")
-            completion(false, "Демон не установлен")
+            completion(false, NSLocalizedString("Демон не установлен", comment: ""))
             return
         }
         guard Self.supportsV19(proto: cachedDaemonProto) else {
@@ -373,13 +372,13 @@ public final class DaemonClient {
             completion(false, m)
             return
         }
-        guardXPC(timeout: 120, fallback: (false, "демон молчит 2 мин — архив не собран")) { settle in
+        guardXPC(timeout: 120, fallback: (false, NSLocalizedString("демон молчит 2 мин — архив не собран", comment: ""))) { settle in
             let proxy = self.connect().remoteObjectProxyWithErrorHandler { [weak self] error in
                 self?.dropConnection()
                 settle((false, Self.xpcFailureText(error.localizedDescription)))
             } as? AWGAppRouterDaemon
             proxy?.exportDiagnostics { ok, msg in settle((ok, msg)) }
-                ?? settle((false, "демон недоступен"))
+                ?? settle((false, NSLocalizedString("демон недоступен", comment: "")))
         } completion: { [weak self] ok, msg in
             self?.traceGot("exportDiagnostics ok=\(ok)")
             completion(ok, msg)
@@ -393,16 +392,16 @@ public final class DaemonClient {
         traceSend("setGlobalTunnel(\(choice))")
         guard daemonInstalled() else {
             traceNo("setGlobalTunnel(\(choice)): демон не установлен")
-            completion(false, "Демон не установлен")
+            completion(false, NSLocalizedString("Демон не установлен", comment: ""))
             return
         }
-        guardXPC(fallback: (false, "демон не отвечает или устарел — «⟳ Обновить демон»")) { settle in
+        guardXPC(fallback: (false, NSLocalizedString("демон не отвечает или устарел — «⟳ Обновить демон»", comment: ""))) { settle in
             let proxy = self.connect().remoteObjectProxyWithErrorHandler { [weak self] error in
                 self?.dropConnection()
                 settle((false, Self.xpcFailureText(error.localizedDescription)))
             } as? AWGAppRouterDaemon
             proxy?.setGlobalTunnel(choice) { ok, msg in settle((ok, msg)) }
-                ?? settle((false, "демон недоступен"))
+                ?? settle((false, NSLocalizedString("демон недоступен", comment: "")))
         } completion: { [weak self] ok, msg in
             self?.traceGot("setGlobalTunnel(\(choice)) ok=\(ok) \(msg)")
             completion(ok, msg)
@@ -415,7 +414,7 @@ public final class DaemonClient {
         traceSend("powerOff (запрашиваю admin-токен)")
         guard daemonInstalled() else {
             traceNo("powerOff: демон не установлен")
-            completion(false, "Демон не установлен")
+            completion(false, NSLocalizedString("Демон не установлен", comment: ""))
             return
         }
         DispatchQueue.global(qos: .userInitiated).async {
@@ -426,16 +425,16 @@ public final class DaemonClient {
             appleScript?.executeAndReturnError(&errDict)
             if let err = errDict, err["NSErrorCode"] as? Int != nil {
                 self.traceNo("powerOff: отменено (admin-токен не выдан)")
-                DispatchQueue.main.async { completion(false, "отменено") }
+                DispatchQueue.main.async { completion(false, NSLocalizedString("отменено", comment: "")) }
                 return
             }
-            self.guardXPC(fallback: (false, "демон не отвечает — «⟳ Обновить демон» перезапустит его")) { settle in
+            self.guardXPC(fallback: (false, NSLocalizedString("демон не отвечает — «⟳ Обновить демон» перезапустит его", comment: ""))) { settle in
                 let proxy = self.connect().remoteObjectProxyWithErrorHandler { [weak self] error in
                     self?.dropConnection()
                     settle((false, Self.xpcFailureText(error.localizedDescription)))
                 } as? AWGAppRouterDaemon
                 proxy?.powerOff { ok, msg in settle((ok, msg)) }
-                    ?? settle((false, "демон недоступен"))
+                    ?? settle((false, NSLocalizedString("демон недоступен", comment: "")))
             } completion: { [weak self] ok, msg in
                 self?.traceGot("powerOff ok=\(ok) \(msg)")
                 completion(ok, msg)
@@ -490,14 +489,14 @@ public final class DaemonClient {
         if daemonInstalled() && !force &&
             !daemonNeedsUpdate(reportedVersion: knownVersion ?? cachedDaemonVersion) {
             cachedInstalled = true
-            completion(true, "демон уже установлен")
+            completion(true, NSLocalizedString("демон уже установлен", comment: ""))
             return
         }
         let resDir = (Bundle.main.resourceURL ?? Bundle.main.bundleURL).path
         let script = (Bundle.main.resourceURL ?? Bundle.main.bundleURL)
             .appendingPathComponent("install-privileged.sh").path
         guard FileManager.default.fileExists(atPath: script) else {
-            DispatchQueue.main.async { completion(false, "скрипт установки не найден в пакете") }
+            DispatchQueue.main.async { completion(false, NSLocalizedString("скрипт установки не найден в пакете", comment: "")) }
             return
         }
         DispatchQueue.global(qos: .userInitiated).async {
@@ -557,10 +556,10 @@ public final class DaemonClient {
                     if s.proto != "0" { self.cachedDaemonProto = s.proto }
                     self.onState?(s)
                 }
-                completion(alive, alive ? "демон установлен и запущен"
-                    : (fresh.map { "демон не обновился: отвечает версия \($0.daemonVersion) "
-                                   + "(нужна ≥ \(minDaemonVersion)) — права root не хватило?" }
-                       ?? errMsg ?? "демон не отвечает после установки"))
+                completion(alive, alive ? NSLocalizedString("демон установлен и запущен", comment: "")
+                    : (fresh.map { String(format: NSLocalizedString("демон не обновился: отвечает версия %@ (нужна ≥ %@) — права root не хватило?", comment: ""),
+                                     $0.daemonVersion, minDaemonVersion) }
+                       ?? errMsg ?? NSLocalizedString("демон не отвечает после установки", comment: "")))
             }
         }
     }

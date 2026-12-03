@@ -17,13 +17,13 @@ enum ListsUI {
     /// (сервер удалили): отдельный пункт с ⚠, чтобы сохранения редактора не
     /// перекраивало маршрут в «Авто» молча (ревью lists L-4)
     static func popupItems(servers: [ServerSpec], orphan: String = "") -> [PopupItem] {
-        var items = [PopupItem(title: "Авто (первый включённый)", id: autoID)]
+        var items = [PopupItem(title: NSLocalizedString("Авто (первый включённый)", comment: ""), id: autoID)]
         if !orphan.isEmpty, orphan != directID, !servers.contains(where: { $0.id == orphan }) {
             items.append(PopupItem(title: "⚠ \(orphan) (сервер удалён)", id: orphan))
         }
         // LR-20 (живое замечание): в русском UI — «Напрямую» (так же в
         // «Остальном трафике»), id остаётся технический "direct"
-        items.append(PopupItem(title: "Напрямую", id: directID))
+        items.append(PopupItem(title: NSLocalizedString("Напрямую", comment: ""), id: directID))
         items += servers.map { PopupItem(title: $0.enabled ? $0.name : "\($0.name) (выключен)",
                                           id: $0.id) }
         return items
@@ -39,7 +39,7 @@ enum ListsUI {
     /// напечатано»: дубли и пустые строки не считаются
     static func countSummary(_ list: AddressRule) -> String {
         let d = list.normalizedDomains.count, c = list.normalizedCIDRs.count
-        if d == 0 && c == 0 { return "пуст" }
+        if d == 0 && c == 0 { return NSLocalizedString("пуст", comment: "") }
         var parts: [String] = []
         if d > 0 { parts.append("\(d) \(plural(d, "домен", "домена", "доменов"))") }
         if c > 0 { parts.append("\(c) CIDR") }
@@ -58,7 +58,7 @@ enum ListsUI {
         var parts: [String] = []
         if dd > 0 { parts.append("\(dd) домен(ов)") }
         if dc > 0 { parts.append("\(dc) CIDR") }
-        return "⚠ не уедут в ядро (дубли/битые): " + parts.joined(separator: ", ")
+        return NSLocalizedString("⚠ не уедут в ядро (дубли/битые): ", comment: "") + parts.joined(separator: ", ")
     }
 
     enum RouteColor { case gray, orange, green, red }
@@ -75,13 +75,13 @@ enum ListsUI {
         guard let st = state else {
             return ("→ \(title(list.serverID == autoID ? autoID : list.serverID))",
                     .gray, false,
-                    "желаемый выбор из настроек; демон ещё не сообщил фактический маршрут")
+                    NSLocalizedString("желаемый выбор из настроек; демон ещё не сообщил фактический маршрут", comment: ""))
         }
         let base: (String, RouteColor)
         switch st.actual {
-        case "":     base = ("ждём туннель…", .orange)
-        case "block": base = ("молчит (сервер недоступен)", .red)
-        case directID: base = ("Напрямую", .green)
+        case "":     base = (NSLocalizedString("ждём туннель…", comment: ""), .orange)
+        case "block": base = (NSLocalizedString("молчит (сервер недоступен)", comment: ""), .red)
+        case directID: base = (NSLocalizedString("Напрямую", comment: ""), .green)
         default:     base = (st.carrying ? "туннель · \(title(st.actual))"
                                          : "туннель · \(title(st.actual)) (не жив)",
                              st.carrying ? .green : .orange)
