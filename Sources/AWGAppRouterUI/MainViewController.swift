@@ -81,7 +81,9 @@ public final class MainViewController: NSViewController {
     var daemonPresent: () -> Bool = { DaemonClient.shared.daemonInstalled() }
     var initialSyncAction: (() -> Void)?
     /// трей спрашивает нас о статусе/подключении ( AppDelegate buildStatusItem )
-    public var onStatusUpdate: ((String, Bool) -> Void)?
+    /// LR-37: третья компонента — применённый снимок (nil при offline-ветке):
+    /// трей строит иконку из НЕГО, а не дёргает второй status() за XPC
+    public var onStatusUpdate: ((String, Bool, DaemonState?) -> Void)?
 
     private let store = Store.shared
 
@@ -653,7 +655,7 @@ public final class MainViewController: NSViewController {
                 statusLabel.stringValue = "демон не отвечает"
                 statusLabel.textColor = .systemOrange
                 updateControls()
-                onStatusUpdate?(statusLabel.stringValue, trayConnected)
+                onStatusUpdate?(statusLabel.stringValue, trayConnected, nil)
             }
             return
         }
@@ -694,8 +696,9 @@ public final class MainViewController: NSViewController {
         refreshGlobalRow()
         updateControls()
         // трей показывает ровно то же, что в правом верхнем угла окна —
-        // один источник текста на оба UI, никаких расхождений
-        onStatusUpdate?(statusLabel.stringValue, trayConnected)
+        // один источник текста на оба UI, никаких расхождений; LR-37 — и один
+        // источник СОСТОЯНИЯ: снимок едет в колбэке, вторичный pull не нужен
+        onStatusUpdate?(statusLabel.stringValue, trayConnected, s)
     }
 
     /// перезагрузка таблицы приложений только при РЕАЛЬНОМ изменении видимого

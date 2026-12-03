@@ -66,10 +66,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppM
             .separator,
         ] + AppMenu.controlExtras(host: self), host: self)
 
-        mainVC.onStatusUpdate = { [weak self] text, connected in
+        mainVC.onStatusUpdate = { [weak self] text, connected, snap in
             self?.miStatus = text
             self?.connectTitle = connected ? "Отключиться" : "Подключиться"
-            self?.refreshIndicator()
+            // LR-37: снимок приехал вместе с колбэком — прежний refreshIndicator
+            // тянул ЕЩЁ ОДИН status() только ради иконки трея (пара XPC на пуш)
+            self?.applyTray(snap)
         }
 
         window = NSWindow(contentViewController: mainVC)
@@ -194,15 +196,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, AppM
 
     /// Иконка рисует РЕЖИМ двух дорог (верх — приложения, низ — остальной
     /// трафик), состояние — из чистой таблицы TrayIcon.pick (Kit, тесты).
-    private func refreshIndicator() {
-        DaemonClient.shared.status(from: "tray") { [weak self] (s: DaemonState?) in
-            guard let self else { return }
-            let icon = TrayIcon.pick(s).assetName
-            // template-иконка: НЕ ставим contentTintColor — тогда меню-бар сам
-            // перекрасит её под тему (белая на тёмной, чёрная на светлую).
-            // Состояние различается формой, цвет не нужен.
-            self.statusItem.button?.image = self.trayImage(icon)
-            self.statusItem.button?.contentTintColor = nil
-        }
+    /// LR-37: иконка трея — из снимка, приехвшего в колбэке (nil = offline →
+    /// «выкл»); отдельного XPC-похода за «свежим» больше нет — он и был не
+    /// свежее, а просто ВТОРОЙ (fan-out на каждый пуш, живой лог 02.12)
+    private func applyTray(_ s: DaemonState?) {
+        let icon = TrayIcon.pick(s).assetName
+        // template-иконка: НЕ ставим contentTintColor — тогда меню-бар сам
+        // перекрасит её под тему (белая на тёмной, чёрная на светлую).
+        // Состояние различается формой, цвет не нужен.
+        statusItem.button?.image = trayImage(icon)
+        statusItem.button?.contentTintColor = nil
     }
 }

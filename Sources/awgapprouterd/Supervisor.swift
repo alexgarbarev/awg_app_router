@@ -37,6 +37,14 @@ final class Supervisor {
     /// встал 28.11 в 00:29 (waitUntilExit без дедлайна) и демон «залип».
     /// Живость проверяем дешёвым kill(pid, 0).
     private var trackedBoxPid: Int = 0
+    /// LR-41: pid-ы box-ов, которые супервизор снимает САМ (terminate,
+    /// эскалация killOrphans, снятие stale). terminationHandler потребляет
+    /// отметку и пишет «снят при рестарте» вместо криминального «завершился»;
+    /// TTL нужен, чтобы изжившая себя отметка не окрасила будущий реальный
+    /// crash при переиспользовании pid (плановое снятие всегда завершается
+    /// за секунды — killOrphans сам ждёт 2 с + SIGKILL).
+    private var plannedKills = [Int: Date]()
+    private static let plannedKillTTL: TimeInterval = 30
     /// leaf-lock: внутри него основной `lock` брать нельзя
     private let pidLock = NSLock()
     private(set) var mode: TunnelMode = .running
@@ -124,6 +132,11 @@ final class Supervisor {
     // Dictionary, torn = память на свободных узлах). clashRequest (HTTP по
     // петле) выполняется ВНЕ лока
     private let clashLock = NSLock()
+    /// LR-49: кэш проверки «LISTEN порта держит наш box» (≤1 с). Скан fd-ов
+    /// через libproc дорог при сотнях соединений — а connect уже установлен
+    /// на конкретный pcb, так что 1-секундной давности достаточно для гейта
+    private let clashGateLock = NSLock()
+    private var clashGateCache = (pid: 0, port: UInt16(0), until: Date.distantPast)
     private var clashNowStorage: [String: String] = [:]  // tag -> now ("" = ещё не live)
     private var clashOKStorage = false                     // /proxies отвечал на свежем снимке
     private var clashCacheTimeStorage = Date.distantPast
@@ -1764,6 +1777,46 @@ final class Supervisor {
         clashLock.unlock()
     }
 
+    /// LR-49: держит ли НАШ box LISTEN на clash-порту (скан fd-ов процесса
+    /// через libproc). Да — connect() ядром гарантированно приведёт к нему:
+    /// второй bind на порт без SO_REUSEPORT (Go его не включает) даёт
+    /// EADDRINUSE, т.е. слушатель на порту ровно один. Нет — секрет не шлём
+    /// (чужак в окно рестарта; вызывающий увидит «API недоступен» — штатный
+    /// bounce-путь). Pure-сравнение фактов — ClashPeer.ownsListener (Kit).
+    private func boxHoldsClashListener(port: UInt16) -> Bool {
+        let pid = Int32(runningBoxPid())
+        guard pid > 0 else { return false }
+        let now = Date()
+        clashGateLock.lock()
+        if clashGateCache.pid == Int(pid), clashGateCache.port == port,
+           clashGateCache.until > now {
+            clashGateLock.unlock()
+            return true
+        }
+        clashGateLock.unlock()
+        var facts: [ClashPeer.SocketFact] = []
+        let n = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+        guard n > 0 else { return false }
+        var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(n))
+        let m = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &fds, n)
+        guard m > 0 else { return false }
+        for i in 0..<Int(m) / MemoryLayout<proc_fdinfo>.stride {
+            guard fds[i].proc_fdtype == Int32(PROX_FDTYPE_SOCKET) else { continue }
+            var si = socket_fdinfo()
+            let r = proc_pidfdinfo(pid, fds[i].proc_fd, PROC_PIDFDSOCKETINFO,
+                                   &si, Int32(MemoryLayout<socket_fdinfo>.size))
+            guard r > 0, si.psi.soi_type == Int32(SOCK_STREAM) else { continue }
+            facts.append(.init(isTCP: true,
+                               isListening: si.psi.soi_proto.pri_tcp.tcpsi_state == Int32(TSI_S_LISTEN),
+                               localPortBigEndian: UInt16(truncatingIfNeeded: si.psi.soi_proto.pri_tcp.tcpsi_ini.insi_lport)))
+        }
+        let ok = ClashPeer.ownsListener(facts, port: port)
+        clashGateLock.lock()
+        clashGateCache = ok ? (Int(pid), port, now.addingTimeInterval(1)) : (0, 0, .distantPast)
+        clashGateLock.unlock()
+        return ok
+    }
+
     /// HTTP GET/PUT поверх TCP-петли clash_api (127.0.0.1:39080 + Bearer-секрет).
     /// PUT /proxies/<selector> {"name":"srv-1"} — горячее переключение (204).
     private func clashRequest(_ method: String, _ path: String, _ body: String?) -> String? {
@@ -1782,6 +1835,15 @@ final class Supervisor {
             }
         }
         guard connected == 0 else { return nil }
+        // LR-49: секрет — только убедившись, что LISTEN порта держит НАШ box
+        // (скан fd-ов ядра через libproc; LOCAL_PEERPID на TCP не работает —
+        // EPROTONOSUPPORT, замерено). ≤1 с кэш: connect уже установлен на
+        // конкретный pcb, окно пересечения пренебрежимо против цены скана
+        guard boxHoldsClashListener(port: port) else {
+            NSLog("awgapprouterd: !! на clash-порту нет нашего box (pid=%d) — секрет не отправляю",
+                  runningBoxPid())
+            return nil
+        }
         var tv = timeval(tv_sec: 1, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         let bodyData = body.map { Data($0.utf8) }
@@ -1847,14 +1909,20 @@ final class Supervisor {
                       + " >> " + Paths.boxLog + " 2>&1"]
         p.terminationHandler = { [weak self] proc in
             guard let self else { return }
+            // LR-41: плановое снятие предшественника — не падение; строка
+            // и lastError различаются (иначе лог-оракул врёт читателю)
+            let planned = self.consumePlannedKill(Int(proc.processIdentifier))
+            let note = BoxExit.describe(rc: proc.terminationStatus, planned: planned)
             self.lock.lock()
             if self.box === proc { self.box = nil }
-            self.lastError = "box exited rc=\(proc.terminationStatus)"
+            if note.isFailure {
+                self.lastError = "box exited rc=\(proc.terminationStatus)"
+            }
             self.lock.unlock()
             self.pidLock.lock()
             if self.trackedBoxPid == Int(proc.processIdentifier) { self.trackedBoxPid = 0 }
             self.pidLock.unlock()
-            NSLog("awgapprouterd: box завершился rc=%d", proc.terminationStatus)
+            NSLog("awgapprouterd: %@", note.log)
             // LR-27: смерть ядра — событие; тик не ждут секунду (реанимация
             // внутри тика тот же, дедуплицированный). force — снимок обязан
             // обновиться и в off (G-18: boxRunning не должна залипать)
@@ -1877,6 +1945,7 @@ final class Supervisor {
         box = nil
         lock.unlock()
         p?.terminationHandler = nil
+        if let p { markPlannedKill(Int(p.processIdentifier)) }   // LR-41
         p?.terminate() // SIGTERM — ядро корректно снимает маршруты
         // осиротевшие box от прежних запусков демона (launchd bootout не убивает
         // детей) — снимаем маршруты и tun у них тоже, иначе вечный mismatch
@@ -1889,22 +1958,37 @@ final class Supervisor {
     /// секунд, GUI в это время offline. Полный перенос в фон меняет порядок
     /// boot (сироты должны быть сняты ДО первого применения) — в 1.2.0 не трогаем
     private func killOrphans() {
-        for pid in Self.pgrepBox() { kill(pid, SIGTERM) }
+        for pid in Self.pgrepBox() { markPlannedKill(Int(pid)); kill(pid, SIGTERM) }
         for _ in 0..<10 {
             if Self.pgrepBox().isEmpty { break }
             usleep(200_000)
         }
-        for pid in Self.pgrepBox() { kill(pid, SIGKILL) }
+        for pid in Self.pgrepBox() { markPlannedKill(Int(pid)); kill(pid, SIGKILL) }
     }
 
     /// Убить box-и, порождённые не нами (после смены конфига).
+    /// LR-41: pkill → pgrep+kill — ровно тот же SIGTERM по имени, но каждый
+    /// pid помечен плановым: осиротевший Process с пристёгнутым хендлером
+    /// отчитается «снят при рестарте», а не «упал» (история rc=9 02.12).
     private func killStaleBoxes() {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
-        p.arguments = ["-x", "awgapprouter-box"]
-        try? p.run()
-        p.waitUntilExit()
+        for pid in Self.pgrepBox() { markPlannedKill(Int(pid)); kill(pid, SIGTERM) }
         usleep(500_000)
+    }
+
+    /// LR-41: отметка «этого box-а мы снимаем сами» (TTL-пруд, чтобы
+    /// изжившая себя отметка не окрасила будущий crash при reuse pid)
+    private func markPlannedKill(_ pid: Int, at now: Date = Date()) {
+        guard pid > 0 else { return }
+        pidLock.lock()
+        plannedKills = plannedKills.filter { now.timeIntervalSince($0.value) < Self.plannedKillTTL }
+        plannedKills[pid] = now
+        pidLock.unlock()
+    }
+
+    private func consumePlannedKill(_ pid: Int, at now: Date = Date()) -> Bool {
+        pidLock.lock(); defer { pidLock.unlock() }
+        guard let when = plannedKills.removeValue(forKey: pid) else { return false }
+        return now.timeIntervalSince(when) < Self.plannedKillTTL
     }
 
     private static func pgrepBox() -> [Int32] {
