@@ -14,6 +14,11 @@ import Foundation
 /// соединение метаданные (destinationIP/Port) и `chains` — фактическую
 /// цепочку outbounds. Цепочка содержит тег «direct» ⇒ трафик выведен
 /// наружу, иначе — через сервер.
+/// Контракт сверен по нашему ядру (не по чужим докам):
+/// vendor/amnezia-box experimental/clashapi/trafficontrol/tracker.go —
+/// MarshalJSON: metadata.destinationIP (netip.Addr), destinationPort
+/// (F.ToString — ВСЕГДА строка), chains (теги от matched-outbound вниз по
+/// группам, реверсом: для direct-приложения содержит «direct»).
 public enum ClashEgress {
     /// Минимальный срез lsof-строки, нужный подсчёту (парсинг lsof живёт
     /// в супервизоре; здесь — только классификация).
