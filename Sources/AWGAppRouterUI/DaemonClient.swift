@@ -226,9 +226,9 @@ public final class DaemonClient {
         let d = description.lowercased()
         if d.contains("4099") || d.contains("cannot find implementation")
             || d.contains("couldn't communicate") {
-            return "Демон несовместим с GUI или завис — «Обновить демон» (\(description))"
+            return String(format: NSLocalizedString("Демон несовместим с GUI или завис — «Обновить демон» (%1@)", comment: ""), description)
         }
-        return "Демон недоступен: \(description)"
+        return String(format: NSLocalizedString("Демон недоступен: %1@", comment: ""), description)
     }
 
     /// LR-24: доказательство успешной переустановки — снимок демона,
@@ -568,7 +568,7 @@ public final class DaemonClient {
                     self.onState?(s)
                 }
                 completion(alive, alive ? NSLocalizedString("демон установлен и запущен", comment: "")
-                    : (fresh.map { String(format: NSLocalizedString("демон не обновился: отвечает версия %@ (нужна ≥ %@) — права root не хватило?", comment: ""),
+                    : (fresh.map { String(format: NSLocalizedString("демон не обновился: отвечает версия %1@ (нужна ≥ %2@) — права root не хватило?", comment: ""),
                                      $0.daemonVersion, minDaemonVersion) }
                        ?? errMsg ?? NSLocalizedString("демон не отвечает после установки", comment: "")))
             }

@@ -76,7 +76,7 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
                           styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = initial == nil
             ? NSLocalizedString("Новый список", comment: "")
-            : "Список: \(initial!.name)"
+            : String(format: NSLocalizedString("Список: %1@", comment: ""), initial!.name)
         window.delegate = self
         window.isReleasedWhenClosed = false
 
@@ -89,9 +89,9 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         nameField.identifier = NSUserInterfaceItemIdentifier("le-name")
 
         let dScroll = textScroll(domainsView,
-                                 placeholder: "домены, по одному на строку:\n*.openai.com\nexample.com")
+                                 placeholder: NSLocalizedString("домены, по одному на строку:\n*.openai.com\nexample.com", comment: ""))
         let cScroll = textScroll(cidrsView,
-                                 placeholder: "IP или CIDR, по одному на строку:\n203.0.113.7\n203.0.113.0/24\n2001:db8::/64")
+                                 placeholder: NSLocalizedString("IP или CIDR, по одному на строку:\n203.0.113.7\n203.0.113.0/24\n2001:db8::/64", comment: ""))
         dScroll.identifier = NSUserInterfaceItemIdentifier("le-dscroll")
         cScroll.identifier = NSUserInterfaceItemIdentifier("le-cscroll")
 

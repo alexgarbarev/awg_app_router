@@ -4,7 +4,7 @@ import Foundation
 /// логика здесь, демон оркеструет только I/O. Архив предназначен для ПЕРЕ-
 /// СЫЛКИ человеку (мессенджер/почта), поэтому все правила «что входит, что
 /// никогда» живут тут и покрыты тестами. Эталон — spike/diag-dump.sh
-/// (работает на машинах коллег с 1.1.1): все IPv4 → [IP]; box-лог — только
+/// (работает на машинах коллег с 1.1.1): все IPv4 и IPv6-адреса → [IP]; box-лог — только
 /// сетевая механика, домены из него → [хост]; серверы — имена без ключей и
 /// адресов; списки — счётчики без доменов; api.secret/ключи/config.json
 /// в архив не едут никогда. Единый гейт записи — sanitized() (прогон №7).
@@ -117,12 +117,12 @@ public enum DiagnosticsBundle {
     // MARK: - LR-32 триаж (прогон №7): единые гейты обезвреживания
 
     /// Точка отказа №2 (после генераторов секций): в запись идут ТОЛЬКО
-    /// файлы из манифеста, и КАЖДЫЙ текст проходит maskIPv4 повторно
+    /// файлы из манифеста, и КАЖДЫЙ текст проходит маскирование заново
     /// (идемпотентно для уже маскированных). Тест на ней и доказывает,
-    /// что ни одна секция не уезжает в архив голой (G-3/G-17)
+    /// что ни одна секция не уезжает в архив голой (G-3/G-17/D-1)
     public static func sanitized(_ sections: [(file: String, text: String)]) -> [(file: String, text: String)] {
         sections.filter { includedFiles.contains($0.file) }
-                .map { ($0.file, maskIPv4($0.text)) }
+                .map { ($0.file, maskIPv4(maskIPv6($0.text))) }
     }
 
     /// G-4: домены вexcerpt box-лога (ERROR «no such host» и т.п.) — тот же
@@ -132,6 +132,35 @@ public enum DiagnosticsBundle {
     private static let hostre = try? NSRegularExpression(
         pattern: "\\b[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9-]*[A-Za-z][A-Za-z0-9-]*)+\\b")
 
+    /// D-1 (прогон №8): IPv6-эндпоинты проходят maskIPv4/maskHosts насквозь
+    /// (нет точек) — а sing-box печатает peer v6 в endpoint/awg и lsof-снимке.
+    /// Консервативно: токен из 3+ hex-групп (сжатые «::» — тоже); маскируем
+    /// только тот, что содержит буквы ИЛИ «::» — время «18:26:13» и порты
+    /// проходят. Одна альтернатива на весь адрес: раздельные ветки масили
+    /// «2001:db8:85a3::x» с середины, оставляя префикс наружу
+    private static let v6re = try? NSRegularExpression(
+        pattern: "\\b[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{0,4}){2,7}\\b")
+
+    public static func maskIPv6(_ text: String) -> String {
+        guard let re = v6re else { return text }
+        let ns = text as NSString
+        var out = ""
+        var last = 0
+        re.enumerateMatches(in: text, options: [], range: NSRange(location: 0, length: ns.length)) { m, _, _ in
+            guard let m else { return }
+            let token = ns.substring(with: m.range)
+            // без букв И без «::» — это не адрес (gg:gg:gg — время/порт)
+            let hasLetter = token.rangeOfCharacter(from: .letters) != nil
+            let compressed = token.contains("::")
+            if !hasLetter && !compressed { return }
+            out += ns.substring(with: NSRange(location: last, length: m.range.location - last))
+            out += ipPlaceholder
+            last = m.range.location + m.range.length
+        }
+        out += ns.substring(from: last)
+        return out
+    }
+
     public static func maskHosts(_ text: String) -> String {
         guard let re = hostre else { return text }
         return re.stringByReplacingMatches(in: text, options: [],
@@ -140,11 +169,17 @@ public enum DiagnosticsBundle {
     }
 
     /// G-1: фильтр pmset -g log — альтернатива, а не литерал (в скрипте
-    /// grep -Ei 'sleep|wake|darkwake'; darkwake покрается «wake»)
+    /// grep -Ei 'sleep|wake|darkwake'; darkwake покрается «wake»).
+    /// D-2 (прогон №8): процессные Assertion-строки («PID 512(SomeApp) …
+    /// PreventUserIdleDisplaySleep») несут ИМЕНА УСТАНОВЛЕННЫХ ПРИЛОЖЕНИЙ
+    /// и pid — для вердикта «спал ли вообще» они не нужны, режем;
+    /// Kernel Assertions (имена драйверов) остаются
     public static func pmsetSleepFilter(_ lines: [String]) -> [String] {
         lines.filter { line in
             let l = line.lowercased()
-            return l.contains("sleep") || l.contains("wake")
+            guard l.contains("sleep") || l.contains("wake") else { return false }
+            return !line.contains("Assertions PID")
+                && !(l.contains("pid ") && l.contains("assertion"))
         }
     }
 }

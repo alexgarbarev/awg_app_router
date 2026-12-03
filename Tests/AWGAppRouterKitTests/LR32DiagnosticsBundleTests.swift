@@ -213,6 +213,35 @@ final class LR32DiagnosticsBundleTests: XCTestCase {
         XCTAssertFalse(kept.contains { $0.contains("ClientDied") })
     }
 
+    func testPmsetFilterDropsProcessAssertionsKeepsKernel() {
+        // D-2: процессные assertion-строки выдают список установленных
+        // приложений; драйверные (Kernel Assertions) diagnostичны и безопасны
+        let lines = [
+            "2026-12-03 02:00:01 +0300 Assertions PID 512(com.vendor.VpnClient) "
+                + "PreventUserIdleDisplaySleep",
+            "2026-12-03 02:00:02 +0300 Assertions Kernel Assertions: 0x100 {Centauri-Camera} wake",
+            "2026-12-03 02:00:03 +0300 Sleep Entering Sleep State due to Idle",
+        ]
+        let kept = DiagnosticsBundle.pmsetSleepFilter(lines)
+        XCTAssertEqual(kept.count, 2, kept.joined(separator: " | "))
+        XCTAssertFalse(kept.contains { $0.contains("VpnClient") },
+                       "имя процесса уехало в архив")
+    }
+
+    func testMaskIPv6KillsAddressesKeepsTimes() {
+        // D-1: v6-эндпоинт проходил maskIPv4/maskHosts насквозь
+        let raw = "peer 2001:db8:85a3::8a2e:370:7334:51820 up 18:26:13; "
+            + "fe80::1 link; v4 203.0.113.9 stay for maskIPv4; ver 11:22"
+        let m = DiagnosticsBundle.maskIPv6(raw)
+        XCTAssertFalse(m.contains("2001:db8"), m)
+        XCTAssertFalse(m.contains("fe80::1"), m)
+        XCTAssertTrue(m.contains("18:26:13"), "время лога не адрес: \(m)")
+        XCTAssertTrue(m.contains("11:22"), "двухгруппник без букв — не адрес: \(m)")
+        // гейт sanitized обязан тянуть обе версии
+        let g = DiagnosticsBundle.sanitized([("summary.txt", "туннель dead:beef::1 упал")])
+        XCTAssertEqual(g.first?.text, "туннель [IP] упал")
+    }
+
     func testProbeRowSanitizesUserNames() {
         // G-11: имя сервера «А, Б\n1» ломало колонки CSV
         let row = DiagnosticsBundle.probeRow(Date(timeIntervalSince1970: 17),

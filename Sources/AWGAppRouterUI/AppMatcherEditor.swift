@@ -81,7 +81,7 @@ final class AppMatcherEditor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         original = initial
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: Self.dialogWidth, height: 230),
                           styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        window.title = "Совпадение процесса — \(initial.name)"
+        window.title = String(format: NSLocalizedString("Совпадение процесса — %1@", comment: ""), initial.name)
         window.delegate = self
         window.isReleasedWhenClosed = false
 
@@ -207,11 +207,11 @@ final class AppMatcherEditor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     }
 
     /// Статичная база подсказки (всегда серая).
-    static let baseHint = """
+    static let baseHint = NSLocalizedString("""
         Совпадение — по полному пути бинаря после разрешения симлинков.
         «*» — любая последовательность символов (включая «/»), «?» — любой один символ.
         Пустая маска или «Как раньше» — автоматическое условие записи.
-        """
+        """, comment: "")
 
     /// LR-46: живой ворнинг — NIL, когда текущий ввод маски ловит реальный
     /// путь бинаря (совпадение считается тем же компилированным regex, что
@@ -228,11 +228,11 @@ final class AppMatcherEditor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         let shown = mask ?? rule.autoMask
         let suggested = (resolved as NSString).deletingLastPathComponent + "/*"
         if isAuto {
-            return "⚠ Автоматическое условие «\(shown)» не ловит бинарь по пути "
-                + "«\(resolved)» — трафик уйдёт «в остальной». Подходит, например: \(suggested)"
+            return String(format: NSLocalizedString("⚠ Автоматическое условие «%1@» не ловит бинарь по пути «%2@» — трафик уйдёт «в остальной». Подходит, например: %3@", comment: ""),
+                          shown, resolved, suggested)
         }
-        return "⚠ Маска «\(shown)» не ловит бинарь по пути «\(resolved)» — "
-            + "после сохранения трафик уйдёт «в остальной». Возьмите, например: \(suggested)"
+        return String(format: NSLocalizedString("⚠ Маска «%1@» не ловит бинарь по пути «%2@» — после сохранения трафик уйдёт «в остальной». Возьмите, например: %3@", comment: ""),
+                      shown, resolved, suggested)
     }
 
     /// Пересборка подсказки: жёлтая строка-предупреждение (пока нужна) +

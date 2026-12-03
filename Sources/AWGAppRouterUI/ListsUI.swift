@@ -19,7 +19,7 @@ enum ListsUI {
     static func popupItems(servers: [ServerSpec], orphan: String = "") -> [PopupItem] {
         var items = [PopupItem(title: NSLocalizedString("Авто (первый включённый)", comment: ""), id: autoID)]
         if !orphan.isEmpty, orphan != directID, !servers.contains(where: { $0.id == orphan }) {
-            items.append(PopupItem(title: "⚠ \(orphan) (сервер удалён)", id: orphan))
+            items.append(PopupItem(title: String(format: NSLocalizedString("⚠ %1@ (сервер удалён)", comment: ""), orphan), id: orphan))
         }
         // LR-20 (живое замечание): в русском UI — «Напрямую» (так же в
         // «Остальном трафике»), id остаётся технический "direct"
@@ -82,14 +82,16 @@ enum ListsUI {
         case "":     base = (NSLocalizedString("ждём туннель…", comment: ""), .orange)
         case "block": base = (NSLocalizedString("молчит (сервер недоступен)", comment: ""), .red)
         case directID: base = (NSLocalizedString("Напрямую", comment: ""), .green)
-        default:     base = (st.carrying ? "туннель · \(title(st.actual))"
-                                         : "туннель · \(title(st.actual)) (не жив)",
+        default:     base = (st.carrying
+                             ? String(format: NSLocalizedString("туннель · %1@", comment: ""), title(st.actual))
+                             : String(format: NSLocalizedString("туннель · %1@ (не жив)", comment: ""), title(st.actual)),
                              st.carrying ? .green : .orange)
         }
         // применяю = факт расходится с желанием (пока PUT не доехал)
         let apply = st.desired != st.actual
         return (base.0, base.1, apply,
-                "маршрут: \(title(st.desired)) · в ядре сейчас: \(st.actual.isEmpty ? "—" : title(st.actual))")
+                String(format: NSLocalizedString("маршрут: %1@ · в ядре сейчас: %2@", comment: ""),
+                       title(st.desired), st.actual.isEmpty ? "—" : title(st.actual)))
     }
 
     private static func plural(_ n: Int, _ one: String, _ few: String, _ many: String) -> String {

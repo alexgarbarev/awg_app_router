@@ -36,7 +36,12 @@ public final class DiagnosticsWindow: NSObject {
     private var statusTimer: Timer?
     private let q = DispatchQueue(label: "awgapprouter.diag", qos: .utility)
     private static let spans: [TimeInterval] = [300, 1800, 7200, 86_400]
-    private static let spanNames = ["5 мин", "30 мин", "2 часа", "24 часа"].map { NSLocalizedString($0, comment: "") }
+    private static let spanNames = [
+        NSLocalizedString("5 мин", comment: ""),
+        NSLocalizedString("30 мин", comment: ""),
+        NSLocalizedString("2 часа", comment: ""),
+        NSLocalizedString("24 часа", comment: ""),
+    ]
     private static let daemonLog = "/var/log/awgapprouter-daemon.log"
     /// gui-секция читает ровно тот файл, который пишет GuiLog (LR-14:
     /// unified log на macOS 26 для наших NSLog — фиктивный канал)

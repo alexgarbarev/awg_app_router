@@ -56,8 +56,10 @@ extension Supervisor {
             ("box-log.tail", Self.maskedTail(path: Paths.boxLog, maxBytes: 4_000_000,
                                              boxFilter: true)),
         ]
+        // D-5 (прогон №8): поиск по имени, а не позиции в литерал-массиве
+        let probesCSV = contents.first { $0.file == "probes.csv" }?.text ?? ""
         let summary = "сводка зондов:\n"
-            + DiagnosticsBundle.probesSummary(csv: contents[2].text)
+            + DiagnosticsBundle.probesSummary(csv: probesCSV)
             + "трактовка: tun:* падают при живом direct-gstatic = мёртвый туннель\n"
             + "(если всё живо — симптома сейчас нет; укажи, когда он был)\n"
         contents.append(("summary.txt", summary))
@@ -142,7 +144,14 @@ extension Supervisor {
         proc.standardError = FileHandle.nullDevice
         do { try proc.run() } catch { return false }
         DispatchQueue.global().asyncAfter(deadline: .now() + 15) {
-            if proc.isRunning { proc.terminate() }
+            guard proc.isRunning else { return }
+            proc.terminate()   // SIGTERM
+            // D-3 (прогон №8): неубиваемый/D-state tar ровно тот случай,
+            // ради которого ветка («диск?») — через 3 с SIGKILL, иначе
+            // waitUntilExit вешает поток экспорта навсегда
+            DispatchQueue.global().asyncAfter(deadline: .now() + 3) {
+                if proc.isRunning { kill(proc.processIdentifier, SIGKILL) }
+            }
         }
         proc.waitUntilExit()
         return proc.terminationStatus == 0

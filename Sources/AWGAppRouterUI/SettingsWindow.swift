@@ -220,7 +220,7 @@ public final class SettingsWindow: NSObject {
                     Store.shared.setAutostartConnect(wantOn)
                     self.autoConnectCheck.state = wantOn ? .on : .off
                     self.autoConnectHint.stringValue = String(format:
-                        NSLocalizedString("Демон пока не принял (%@). Намерение сохранено — применится при установке/перезагрузке.", comment: ""), msg)
+                        NSLocalizedString("Демон пока не принял (%1@). Намерение сохранено — применится при установке/перезагрузке.", comment: ""), msg)
                 }
             }
         }

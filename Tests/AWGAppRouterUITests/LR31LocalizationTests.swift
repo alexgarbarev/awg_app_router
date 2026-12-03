@@ -46,10 +46,10 @@ final class LR31LocalizationTests: XCTestCase {
     func testFormatKeysStayRussianAfterConversion() {
         // интерполированные статусы переведены в String(format:) — на русской
         // базе результат обязан совпасть с прежней дословной склейкой
-        let key = "🟢 %d/%d серверов live · %d/%d приложений в туннеле · tun %@"
+        let key = "🟢 %1$d/%2$d серверов live · %3$d/%4$d приложений в туннеле · tun %5$@"
         XCTAssertEqual(String(format: NSLocalizedString(key, comment: ""), 2, 3, 1, 4, "✓"),
                        "🟢 2/3 серверов live · 1/4 приложений в туннеле · tun ✓")
-        let tree = "Для CLI совпадение по имени бинаря: любой предок или сам процесс с basename «%@»."
+        let tree = "Для CLI совпадение по имени бинаря: любой предок или сам процесс с basename «%1@»."
         XCTAssertEqual(String(format: NSLocalizedString(tree, comment: ""), "curl"),
                        "Для CLI совпадение по имени бинаря: любой предок или сам процесс с basename «curl».")
     }

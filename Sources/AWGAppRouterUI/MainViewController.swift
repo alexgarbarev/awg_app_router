@@ -543,8 +543,8 @@ public final class MainViewController: NSViewController {
                 self.stopPoll()
                 // демон молчит ≠ эндпоинт битый: не врать пользователю
                 self.flashStatus(self.status == nil
-                    ? "демон не отвечает за \(Int(self.pendingTimeout)) с — «⟳ Обновить демон»"
-                    : "не поднялось за \(Int(self.pendingTimeout)) с — проверь эндпоинт/ключ")
+                    ? String(format: NSLocalizedString("демон не отвечает за %1$d с — «⟳ Обновить демон»", comment: ""), Int(self.pendingTimeout))
+                    : String(format: NSLocalizedString("не поднялось за %1$d с — проверь эндпоинт/ключ", comment: ""), Int(self.pendingTimeout)))
             }
         }
     }
@@ -827,7 +827,7 @@ public final class MainViewController: NSViewController {
         guard DaemonClient.shared.daemonInstalled() || status != nil else {
             primaryButton.title = NSLocalizedString("Установить демон…", comment: "")
             statusLabel.stringValue = NSLocalizedString("демон не установлен (нужен пароль один раз)", comment: "")
-            versionLabel.stringValue = "app \(DaemonClient.shared.appVersion) · демон —"
+            versionLabel.stringValue = String(format: NSLocalizedString("app %1$@ · демон —", comment: ""), DaemonClient.shared.appVersion)
             powerButton.isHidden = true
             showUpdateNotice(stale: false, offline: false)
             return
@@ -836,8 +836,9 @@ public final class MainViewController: NSViewController {
         let stale = DaemonClient.shared.daemonNeedsUpdate(reportedVersion: status?.daemonVersion,
                                                           reportedProto: status?.proto)
         let demoV = status?.daemonVersion.isEmpty == false ? status!.daemonVersion : "?"
-        versionLabel.stringValue = "app \(DaemonClient.shared.appVersion) · демон \(demoV)"
-            + (stale ? " (нужен ≥ \(minDaemonVersion))" : "")
+        versionLabel.stringValue = String(format: NSLocalizedString("app %1$@ · демон %2$@", comment: ""),
+                                          DaemonClient.shared.appVersion, demoV)
+            + (stale ? String(format: NSLocalizedString(" (нужен ≥ %1$@)", comment: ""), minDaemonVersion) : "")
         // демон молчит (завис): кнопка обязательна — installDaemon(force) делает
         // bootout+bootstrap, это единственная починка висящего сервиса;
         // скрыть её «потому что бинарь свежий» = оставить пользователя один на один
@@ -862,10 +863,10 @@ public final class MainViewController: NSViewController {
                     let verb = pendingServerIDs.isEmpty
                         ? NSLocalizedString("переключаю", comment: "")
                         : NSLocalizedString("поднимаю", comment: "")
-                    statusLabel.stringValue = String(format: NSLocalizedString("⏳ %@: %d/%d live · tun %@", comment: ""), verb, aliveCount, enabledCount, status?.tunUp == true ? "✓" : "…")
+                    statusLabel.stringValue = String(format: NSLocalizedString("⏳ %1$@: %2$d/%3$d live · tun %4$@", comment: ""), verb, aliveCount, enabledCount, status?.tunUp == true ? "✓" : "…")
                 } else {
                     let carrying = (status?.appRoutes.isEmpty == false) ? (status?.carryingCount ?? 0) : aliveCount
-                    statusLabel.stringValue = String(format: NSLocalizedString("🟢 %d/%d серверов live · %d/%d приложений в туннеле · tun %@", comment: ""), aliveCount, enabledCount, carrying, appsCount, status?.tunUp == true ? "✓" : "✗") + (status?.sealed == true ? NSLocalizedString(" · ЗАПЕЧАТАНО", comment: "") : "")
+                    statusLabel.stringValue = String(format: NSLocalizedString("🟢 %1$d/%2$d серверов live · %3$d/%4$d приложений в туннеле · tun %5$@", comment: ""), aliveCount, enabledCount, carrying, appsCount, status?.tunUp == true ? "✓" : "✗") + (status?.sealed == true ? NSLocalizedString(" · ЗАПЕЧАТАНО", comment: "") : "")
                 }
             } else {
                 primaryButton.title = store.servers.isEmpty
@@ -874,7 +875,7 @@ public final class MainViewController: NSViewController {
                 let globalWord = (status?.globalChoice ?? "direct") != "direct"
                     ? NSLocalizedString("остальное молчит", comment: "")
                     : NSLocalizedString("остальное напрямую", comment: "")
-                statusLabel.stringValue = String(format: NSLocalizedString("🔒 защита · %d приложений block · %@ · tun %@", comment: ""), appsCount, globalWord, status?.tunUp == true ? "✓" : "…")
+                statusLabel.stringValue = String(format: NSLocalizedString("🔒 защита · %1$d приложений block · %2$@ · tun %3$@", comment: ""), appsCount, globalWord, status?.tunUp == true ? "✓" : "…")
             }
         case .off:
             primaryButton.title = NSLocalizedString("Включить защиту (запустить ядро)", comment: "")
@@ -1307,7 +1308,7 @@ public final class MainViewController: NSViewController {
             let tag = ConfigBuilder.listSelectorTag(listIndex: row)
             let st = status?.listRoutes.first { $0.selector == tag }
             let r = ListsUI.routeText(list: list, state: st, items: items)
-            popup.toolTip = r.toolTip + " · в ядре: \(r.text)" + (r.apply ? NSLocalizedString(" (применяю…)", comment: "") : "")
+            popup.toolTip = r.toolTip + String(format: NSLocalizedString(" · в ядре: %1@", comment: ""), r.text) + (r.apply ? NSLocalizedString(" (применяю…)", comment: "") : "")
             popup.contentTintColor = Self.routeColor(r.color)
             popup.isEnabled = list.enabled   // LR-25: выключенный список не кликабелен
             return cell(popup, inset: 2)
@@ -1376,7 +1377,7 @@ public final class MainViewController: NSViewController {
             globalPopup.menu?.addItem(it)
         }
         addGlobalItem(NSLocalizedString("Напрямую (через роутер)", comment: ""), "direct")
-        for srv in store.servers { addGlobalItem("Через «\(srv.name)»", srv.id) }
+        for srv in store.servers { addGlobalItem(String(format: NSLocalizedString("Через «%1@»", comment: ""), srv.name), srv.id) }
         if choice != "direct", !store.servers.contains(where: { $0.id == choice }) {
             addGlobalItem(NSLocalizedString("⚠ удалённый сервер — выберите другой", comment: ""), choice)
         }
@@ -1480,7 +1481,7 @@ public final class MainViewController: NSViewController {
                 _ = try store.importServer(from: url)
                 added = true
             }
-            catch { warn(String(format: NSLocalizedString("Не удалось прочитать %@", comment: ""), url.lastPathComponent), "\(error)") }
+            catch { warn(String(format: NSLocalizedString("Не удалось прочитать %1@", comment: ""), url.lastPathComponent), "\(error)") }
         }
         if added {
             serversTable.reloadData()
@@ -1495,10 +1496,9 @@ public final class MainViewController: NSViewController {
         let spec = store.servers[row]
         let bound = store.apps.filter { $0.serverID == spec.id }.count
         let a = NSAlert()
-        a.messageText = "Удалить сервер «\(spec.name)»?"
+        a.messageText = String(format: NSLocalizedString("Удалить сервер «%1@»?", comment: ""), spec.name)
         a.informativeText = bound > 0
-            ? "\(bound) прил. привязаны к нему: они уйдут на первый включённый сервер, "
-                + "а если включённых не останется — на защиту (без сети)."
+            ? String(format: NSLocalizedString("%1$d прил. привязаны к нему: они уйдут на первый включённый сервер, а если включённых не останется — на защиту (без сети).", comment: ""), bound)
             : NSLocalizedString("Ключи сервера будут стёрты.", comment: "")
         a.addButton(withTitle: NSLocalizedString("Удалить", comment: ""))
         a.addButton(withTitle: NSLocalizedString("Отмена", comment: ""))
@@ -1801,11 +1801,11 @@ public final class MainViewController: NSViewController {
             return nil
         case .custom(let mask):
             return ("✎", .systemBlue,
-                    String(format: NSLocalizedString("Ручное правило совпадения (маска):\n%@\nДвойной клик по строке — изменить.", comment: ""), mask))
+                    String(format: NSLocalizedString("Ручное правило совпадения (маска):\n%1@\nДвойной клик по строке — изменить.", comment: ""), mask))
         case .autoSlips(let r):
             let suggested = (r as NSString).deletingLastPathComponent + "/*"
             return ("⚠", .systemOrange,
-                    String(format: NSLocalizedString("Бинар за симлинком — ядро видит его как «%@» и автоматическое условие мимо него промахнётся: трафик уйдёт «в остальной».\nДвойной клик по строке — задайте маску реальному каталогу, например: %@", comment: ""), r, suggested))
+                    String(format: NSLocalizedString("Бинар за симлинком — ядро видит его как «%1@» и автоматическое условие мимо него промахнётся: трафик уйдёт «в остальной».\nДвойной клик по строке — задайте маску реальному каталогу, например: %2@", comment: ""), r, suggested))
         }
     }
 
@@ -1917,24 +1917,24 @@ public final class MainViewController: NSViewController {
                 // туннельных приложений и для случайно уехавших в туннель
                 if protect, (st?.desired == "direct" || st?.actual == "direct"), d + t > 0 {
                     let s = NSMutableAttributedString()
-                    if d > 0 { s.append(NSAttributedString(string: "● \(d) напрямую", attributes: attrs(.systemGreen, false))) }
+                    if d > 0 { s.append(NSAttributedString(string: String(format: NSLocalizedString("● %1$d напрямую", comment: ""), d), attributes: attrs(.systemGreen, false))) }
                     if t > 0 {
                         if d > 0 { s.append(NSAttributedString(string: " · ", attributes: attrs(.secondaryLabelColor, false))) }
-                        s.append(NSAttributedString(string: "⚠ \(t) в туннеле", attributes: attrs(.systemOrange, true)))
+                        s.append(NSAttributedString(string: String(format: NSLocalizedString("⚠ %1$d в туннеле", comment: ""), t), attributes: attrs(.systemOrange, true)))
                     }
                     let tf = NSTextField(labelWithAttributedString: s)
                     tf.toolTip = NSLocalizedString("напрямую — по вашему выбору", comment: "")
-                        + (t > 0 ? "\n⚠ \(t) идут через туннель (открыты до переключения на «Напрямую») — перезапустите приложение" : "")
+                        + (t > 0 ? "\n" + String(format: NSLocalizedString("⚠ %1$d идут через туннель (открыты до переключения на «Напрямую») — перезапустите приложение", comment: ""), t) : "")
                     return cell(tf, inset: 2)
                 }
                 if protect, t + d > 0 {
                     let s = NSMutableAttributedString()
                     if t > 0 { s.append(NSAttributedString(string: "● \(t)", attributes: attrs(.systemGreen, false))) }
                     if t > 0 && d > 0 { s.append(NSAttributedString(string: " · ", attributes: attrs(.secondaryLabelColor, false))) }
-                    if d > 0 { s.append(NSAttributedString(string: "⚠ \(d) напрямую", attributes: attrs(.systemOrange, true))) }
+                    if d > 0 { s.append(NSAttributedString(string: String(format: NSLocalizedString("⚠ %1$d напрямую", comment: ""), d), attributes: attrs(.systemOrange, true))) }
                     let tf = NSTextField(labelWithAttributedString: s)
-                    tf.toolTip = "через туннель: \(t)" + (d > 0
-                        ? "\n⚠ \(d) идут мимо туннеля (открыты до его подъёма, ядро держит их на физическом интерфейсе) — перезапустите приложение"
+                    tf.toolTip = String(format: NSLocalizedString("через туннель: %1$d", comment: ""), t) + (d > 0
+                        ? "\n" + String(format: NSLocalizedString("⚠ %1$d идут мимо туннеля (открыты до его подъёма, ядро держит их на физическом интерфейсе) — перезапустите приложение", comment: ""), d)
                         : "")
                     return cell(tf, inset: 2)
                 }
@@ -1955,7 +1955,7 @@ public final class MainViewController: NSViewController {
                 cb.tag = row
                 cb.state = app.processTree ? .on : .off
                 cb.toolTip = NSLocalizedString("Правило «дерево процессов»: трафик и DNS процессов, порождённых этим приложением, идут его маршрутом.", comment: "")
-                    + (app.isCLI ? "\n" + String(format: NSLocalizedString("Для CLI совпадение по имени бинаря: любой предок или сам процесс с basename «%@».", comment: ""), app.name) : "")
+                    + (app.isCLI ? "\n" + String(format: NSLocalizedString("Для CLI совпадение по имени бинаря: любой предок или сам процесс с basename «%1@».", comment: ""), app.name) : "")
                     + "\n" + NSLocalizedString("Смена требует рестарта ядра (правила движка).", comment: "")
                 cb.isEnabled = app.enabled   // LR-25
                 return cell(cb, inset: 2)
