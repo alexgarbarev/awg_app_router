@@ -29,7 +29,14 @@ This project bundles third-party components under their own licenses:
   https://github.com/amnezia-vpn/amnezia-box
   https://github.com/SagerNet/sing-box
   The compiled core binary (awgapprouter-box) is a derivative work and is
-  distributed under the terms of GPL-3.0.
+  distributed under the terms of GPL-3.0. The full GPL-3.0 text ships with
+  the app bundle as Contents/Resources/GPL-3.0.txt (repo copy:
+  Resources/GPL-3.0.txt).
+  The local core patches in patches/ modify GPL-3.0 code; they are
+  derivative works of it and are covered by GPL-3.0-only, NOT by the MIT
+  grant above. Complete corresponding source of the modified core
+  (patched amnezia-box + amneziawg-go at pinned commits + build inputs) is
+  attached to every GitHub release as amnezia-box-patched-*.tar.gz.
 
 - amneziawg-go — MIT
   https://github.com/amnezia-vpn/amneziawg-go

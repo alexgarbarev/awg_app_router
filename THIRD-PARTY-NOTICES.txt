@@ -16,7 +16,11 @@ the core binary `awgapprouter-box`.
    commands): clone this repository and run
    `scripts/fetch-vendor.sh && scripts/build-core.sh`; the pinned upstream
    commit is recorded in fetch-vendor.sh and README ("Pinned"). The rebuild
-   is byte-for-byte reproducible for the core binary.
+   is byte-for-byte reproducible for the core binary. Additionally, every
+   GitHub release attaches the patched source tree directly
+   (`amnezia-box-patched-<version>.tar.gz` — amnezia-box with our patches
+   applied, amneziawg-go, patch files and build provenance), so the source
+   is offered from the same place as the binary.
 
 2. sing-box — GPL-3.0
    https://github.com/SagerNet/sing-box
@@ -36,4 +40,6 @@ the core binary `awgapprouter-box`.
    (compiled in via sing-box/amnezia-box `with_gvisor` build tag).
 
 All trademarks and copyrights belong to their respective owners.
-The full GPL-3.0 license text: https://www.gnu.org/licenses/gpl-3.0.txt
+The full GPL-3.0 license text is included in this bundle
+(Contents/Resources/GPL-3.0.txt) and in the repository (Resources/GPL-3.0.txt);
+upstream copy: https://www.gnu.org/licenses/gpl-3.0.txt

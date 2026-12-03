@@ -24,6 +24,9 @@ cp Resources/com.awgapprouter.daemon.plist "$APP/Contents/Resources/com.awgappro
 cp Resources/install-privileged.sh Resources/uninstall-privileged.sh "$APP/Contents/Resources/"
 # лицензии внутри бандла (GPL-требование для ядра + наш MIT)
 cp LICENSE THIRD-PARTY-NOTICES.txt "$APP/Contents/Resources/"
+# полный текст GPL-3.0: ядро распространяется под ним, текст обязан ехать
+# с бинарём (LR-47, лицензионная приёмка)
+cp Resources/GPL-3.0.txt "$APP/Contents/Resources/"
 chmod +x "$APP/Contents/Resources"/*.sh "$APP/Contents/Resources/awgapprouterd"
 
 # ad-hoc подпись: сначала вложенные исполняемые, потом бандл

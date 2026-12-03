@@ -185,7 +185,7 @@ with_clash_api,with_dhcp,with_wireguard`.
 
 | Компонент | Пин | Наш патч |
 |---|---|---|
-| [amnezia-box](https://github.com/amnezia-vpn/amnezia-box) | `16724484cfa00d9b2c14d8280dc055564e2e12ba` | `patches/amnezia-box-tun-dns.patch` — опция `dns` в awg-outbound (апстрим игнорит поле; без патча TUN от gVisor остаётся без DNS-серверов); `patches/awg-dns-swap.patch` — `PUT /dns/swap` в Clash API (горячая замена DNS-транспорта по тегу, контракт проверяет `scripts/verify-dns-swap.sh`). `build-core.sh` применяет их идемпотентно и падает, если они не ложатся |
+| [amnezia-box](https://github.com/amnezia-vpn/amnezia-box) | `16724484cfa00d9b2c14d8280dc055564e2e12ba` | `patches/amnezia-box-tun-dns.patch` — опция `dns` в awg-outbound (апстрим игнорит поле; без патча TUN от gVisor остаётся без DNS-серверов); `patches/awg-dns-swap.patch` — `PUT /dns/swap` в Clash API (горячая замена DNS-транспорта по тегу, контракт проверяет `scripts/verify-dns-swap.sh`). `patches/awg-process-chain.patch` — матчинг `process_chain_regex` на macOS per-element по разрешённым путям цепочки (LR-6: дерево процессов CLI). `build-core.sh` применяет их идемпотентно и падает, если они не ложатся |
 | [amneziawg-go](https://github.com/amnezia-vpn/amneziawg-go) | `08fe3d33bbb116be09a6183d02609311b8b0c9e8` | — |
 
 `fetch-vendor.sh && build-core.sh` на чистой машине собирает бинарь, байт-в-байт
@@ -219,10 +219,21 @@ vendor/                    не в git; восстановление: scripts/fe
 
 ## Лицензия
 
-- Наш код (Swift, скрипты, ресурсы этого репозитория) — **MIT** (см. [LICENSE](LICENSE)).
+- Наш код приложения (Swift, скрипты, ресурсы) — **MIT** (см. [LICENSE](LICENSE)).
+  Приложение НЕ линкует GPL-код: ядро — отдельный исполняемый файл, общение с
+  ним через config-файл и локальный Clash API (отдельные программы, не
+  производная работа —copyleft на приложение не распространяется).
 - `awgapprouter-box` собирается из:
   - [amnezia-box](https://github.com/amnezia-vpn/amnezia-box) (форк
     [sing-box](https://github.com/SagerNet/sing-box)) — **GPL-3.0**, поэтому
     собранный бинарь ядра распространяется под GPL-3.0;
   - [amneziawg-go](https://github.com/amnezia-vpn/amneziawg-go) — **MIT**;
   - [gVisor netstack](https://gvisor.dev) (компилируется в ядро) — **Apache-2.0**.
+- `patches/*.patch` — изменения GPL-кода, т.е. производные работы: при
+  распространении на них действует **GPL-3.0**, а не MIT выше.
+- Полный текст GPL-3.0 ездит в бандле (`Contents/Resources/GPL-3.0.txt`,
+  в репо — `Resources/GPL-3.0.txt`). «Complete corresponding source» ядра —
+  в ассетах каждого релиза (`amnezia-box-patched-*.tar.gz`: запиненные деревья
+  с применёнными патчами + provenance), исходники приложения — там же
+  (`*-source.tar.gz`). Это закрывает §6 GPL (источник предлагается с того же
+  места, где бинарь), отдельно от клонирования репозитория.

@@ -105,7 +105,10 @@ sudo "/Applications/AWG App Router.app/Contents/Resources/uninstall-privileged.s
 ```
 
 Лицензии: наш код — MIT, бинарь ядра — GPL-3.0 (amnezia-box/sing-box),
-подробности в THIRD-PARTY-NOTICES.txt внутри бандла.
+полный текст GPL — в бандле (Contents/Resources/GPL-3.0.txt), подробности —
+THIRD-PARTY-NOTICES.txt внутри бандла. Патченые исходники ядра лежат рядом
+с бинарём в этом же релизе: `amnezia-box-patched-*.tar.gz`, полные исходники
+приложения — `*-source.tar.gz`.
 EOF
 
 # changelog: секция текущей версии из CHANGELOG.md — в notes релиза
@@ -121,18 +124,57 @@ git push origin main
 git tag -a "v$VERSION" -m "AWG App Router v$VERSION"
 git push origin "v$VERSION"
 
+# ── GPL-3.0 «complete corresponding source» (LR-47): рядом с бинарем в ТОМ
+# же месте (релизе) лежат патченые исходники ядра и полные исходники приложения.
+# Релизный поток выше уже гонял build-core.sh — значит vendor/ в состоянии
+# «пин + применённые патчи», т.е. это источник ровно собранного бинаря.
+APP_SRC="dist/AWG-App-Router-v$VERSION-source.tar.gz"
+CORE_SRC="dist/amnezia-box-patched-v$VERSION.tar.gz"
+rm -f "$APP_SRC" "$CORE_SRC"
+git archive --format=tar.gz -o "$APP_SRC" "v$VERSION"
+[ -d vendor/amnezia-box ] || { echo "ОШИБКА: нет vendor/amnezia-box (scripts/fetch-vendor.sh)" >&2; exit 1; }
+git -C vendor/amnezia-box diff --quiet && {
+    echo "ОШИБКА: vendor/amnezia-box чист — патчи не применены, corresponding source будет лживым" >&2
+    exit 1; }
+STAGE=$(mktemp -d "${TMPDIR:-/tmp}/awg-csrc.XXXXXX")
+trap 'rm -rf "$STAGE"' EXIT
+cp -R vendor/amnezia-box "$STAGE/amnezia-box"
+cp -R vendor/amneziawg-go "$STAGE/amneziawg-go"
+rm -rf "$STAGE/amnezia-box/.git" "$STAGE/amneziawg-go/.git"
+mkdir -p "$STAGE/patches" && cp patches/*.patch "$STAGE/patches/"
+cp Resources/GPL-3.0.txt "$STAGE/"
+BOX_PIN=$(grep -m1 '^AMNEZIA_BOX_PIN=' scripts/fetch-vendor.sh | cut -d= -f2 | awk '{print $1}')
+WG_PIN=$(grep -m1 '^AMNEZIAWG_GO_PIN=' scripts/fetch-vendor.sh | cut -d= -f2 | awk '{print $1}')
+cat > "$STAGE/CORRESPONDING-SOURCE.txt" <<EOF
+Complete corresponding source for awgapprouter-box (AWG App Router v$VERSION).
+
+amnezia-box (GPL-3.0): https://github.com/amnezia-vpn/amnezia-box @ $BOX_PIN,
+with our patches from patches/ ALREADY APPLIED to the tree shipped here
+(diff against the pinned clean upstream reproduces exactly those patches).
+amneziawg-go (MIT): https://github.com/amnezia-vpn/amneziawg-go @ $WG_PIN.
+
+Rebuild: take AWG-App-Router-v$VERSION-source.tar.gz (app repo at the release
+tag), place these trees under vendor/ and run scripts/build-core.sh — it
+reapplies patches idempotently and pins the Go toolchain; the resulting
+binary is byte-for-byte reproducible (documented in README "Pinned").
+
+GPL-3.0 license text: ./GPL-3.0.txt.
+EOF
+tar -czf "$CORE_SRC" -C "$STAGE" amnezia-box amneziawg-go patches GPL-3.0.txt CORRESPONDING-SOURCE.txt
+rm -rf "$STAGE"
+
 # gh release create: при обрыве загрузки на полпути остаётся релиз с битым/
 # отсутствующим ассетом — повтор тогда чинит ассет, а не создаёт дубль
-if ! gh release create "v$VERSION" "$ZIP" \
+if ! gh release create "v$VERSION" "$ZIP" "$APP_SRC" "$CORE_SRC" \
         --title "AWG App Router v$VERSION" \
         --notes-file "$NOTES"; then
     sleep 3
     if gh release view "v$VERSION" >/dev/null 2>&1; then
-        echo "релиз уже есть — докачиваю ассет"
-        gh release upload "v$VERSION" "$ZIP" --clobber
+        echo "релиз уже есть — докачиваю ассеты"
+        gh release upload "v$VERSION" "$ZIP" "$APP_SRC" "$CORE_SRC" --clobber
     else
         echo "релиза нет — повторяю создание"
-        gh release create "v$VERSION" "$ZIP" \
+        gh release create "v$VERSION" "$ZIP" "$APP_SRC" "$CORE_SRC" \
             --title "AWG App Router v$VERSION" \
             --notes-file "$NOTES" --verify-tag
     fi
