@@ -35,7 +35,12 @@ public enum ClashHTTP {
                   let line = String(bytes: b[i..<j], encoding: .ascii),
                   let sizeHex = line.split(separator: ";").first?.trimmingCharacters(
                     in: .whitespaces),
-                  let size = Int(sizeHex, radix: 16) else { return nil }
+                  // G-1 (ревью 1.3.0): Int(_, radix:16) принимает знак — «-2» давал
+                  // невалидный диапазон b[(j+2)..<j] (fatalError в root-демоне),
+                  // «7fffffffffffffff» — overflow на сложении. Враждебный локальный
+                  // сокет не должен уметь вешать демона: только nil (тихий fallback).
+                  let size = Int(sizeHex, radix: 16), size >= 0,
+                  size <= b.count - (j + 2) else { return nil }
             if size == 0 { break }                 // трейлеры после 0-чанка не нужны
             let dataStart = j + 2
             let dataEnd = dataStart + size

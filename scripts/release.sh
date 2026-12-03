@@ -133,6 +133,9 @@ CORE_SRC="dist/amnezia-box-patched-v$VERSION.tar.gz"
 rm -f "$APP_SRC" "$CORE_SRC"
 git archive --format=tar.gz -o "$APP_SRC" "v$VERSION"
 [ -d vendor/amnezia-box ] || { echo "ОШИБКА: нет vendor/amnezia-box (scripts/fetch-vendor.sh)" >&2; exit 1; }
+# G-5 (ревью 1.3.0): без .git команда diff упала бы с 128 и `&&`-гейт молча
+# пропустил бы НЕпатченое дерево в «ALREADY APPLIED»-архив
+[ -d vendor/amnezia-box/.git ] || { echo "ОШИБКА: vendor/amnezia-box не git-клон — нечем проверить применение патчей" >&2; exit 1; }
 git -C vendor/amnezia-box diff --quiet && {
     echo "ОШИБКА: vendor/amnezia-box чист — патчи не применены, corresponding source будет лживым" >&2
     exit 1; }
@@ -145,6 +148,12 @@ mkdir -p "$STAGE/patches" && cp patches/*.patch "$STAGE/patches/"
 cp Resources/GPL-3.0.txt "$STAGE/"
 BOX_PIN=$(grep -m1 '^AMNEZIA_BOX_PIN=' scripts/fetch-vendor.sh | cut -d= -f2 | awk '{print $1}')
 WG_PIN=$(grep -m1 '^AMNEZIAWG_GO_PIN=' scripts/fetch-vendor.sh | cut -d= -f2 | awk '{print $1}')
+# G-5: переименование переменной в fetch-vendor.sh не должно тихо писать «@ ,»
+# в CORRESPONDING-SOURCE — пины обязаны быть hex sha
+case "$BOX_PIN" in [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*) ;; *)
+    echo "ОШИБКА: AMNEZIA_BOX_PIN не извлечён ($BOX_PIN)" >&2; exit 1 ;; esac
+case "$WG_PIN" in [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*) ;; *)
+    echo "ОШИБКА: AMNEZIAWG_GO_PIN не извлечён ($WG_PIN)" >&2; exit 1 ;; esac
 cat > "$STAGE/CORRESPONDING-SOURCE.txt" <<EOF
 Complete corresponding source for awgapprouter-box (AWG App Router v$VERSION).
 

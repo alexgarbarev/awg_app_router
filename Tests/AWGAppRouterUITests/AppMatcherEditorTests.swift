@@ -13,7 +13,7 @@ final class AppMatcherEditorTests: XCTestCase {
     private let eps: CGFloat = 1.5
 
     private func cliRule() -> AppRule {
-        AppRule(name: "claude", path: "/Users/alex/.local/bin/claude",
+        AppRule(name: "claude", path: "/Users/u/.local/bin/claude",
                 includeChildren: false, isCLI: true)
     }
 
@@ -38,24 +38,24 @@ final class AppMatcherEditorTests: XCTestCase {
     }
 
     func testManualEntryPrefillsItsOwnMask() throws {
-        let manual = AppRule(name: "claude", path: "/Users/alex/.local/bin/claude",
+        let manual = AppRule(name: "claude", path: "/Users/u/.local/bin/claude",
                              includeChildren: false, isCLI: true,
-                             pattern: "/Users/alex/.local/share/claude/versions/*")
+                             pattern: "/Users/u/.local/share/claude/versions/*")
         let e = try buildEditor(manual)
         // человек видит СВОЮ маску, а не авто и не скомпилированный regex
         XCTAssertEqual(try field(e, "ame-mask").stringValue,
-                       "/Users/alex/.local/share/claude/versions/*")
+                       "/Users/u/.local/share/claude/versions/*")
     }
 
     // MARK: - editedRule: поля → запись
 
     func testEditingAutoToDirectoryMakesPatternManual() throws {
         let e = try buildEditor(cliRule())
-        try field(e, "ame-mask").stringValue = "/Users/alex/.local/share/claude/versions/*"
+        try field(e, "ame-mask").stringValue = "/Users/u/.local/share/claude/versions/*"
         let r = e.editedRule(maskOverride: nil)
-        XCTAssertEqual(r.pattern, "/Users/alex/.local/share/claude/versions/*")
+        XCTAssertEqual(r.pattern, "/Users/u/.local/share/claude/versions/*")
         // путь (id строки) диалог не трогает
-        XCTAssertEqual(r.path, "/Users/alex/.local/bin/claude")
+        XCTAssertEqual(r.path, "/Users/u/.local/bin/claude")
     }
 
     func testSavingUneditedAutoMaskStaysAutoNotFakeManual() throws {
@@ -73,7 +73,7 @@ final class AppMatcherEditorTests: XCTestCase {
     }
 
     func testAutoButtonOverrideClearsManualPattern() throws {
-        let manual = AppRule(name: "claude", path: "/Users/alex/.local/bin/claude",
+        let manual = AppRule(name: "claude", path: "/Users/u/.local/bin/claude",
                              includeChildren: false, isCLI: true, pattern: "*/claude.legacy")
         let e = try buildEditor(manual)
         let r = e.editedRule(maskOverride: "")   // «Как раньше (авто)»
@@ -91,10 +91,44 @@ final class AppMatcherEditorTests: XCTestCase {
     func testRenamedLabelPersistsAndPatternIndependent() throws {
         let e = try buildEditor(cliRule())
         try field(e, "ame-name").stringValue = "Клау"
-        try field(e, "ame-mask").stringValue = "/Users/alex/.local/share/claude/*"
+        try field(e, "ame-mask").stringValue = "/Users/u/.local/share/claude/*"
         let r = e.editedRule(maskOverride: nil)
         XCTAssertEqual(r.name, "Клау")
-        XCTAssertEqual(r.pattern, "/Users/alex/.local/share/claude/*")
+        XCTAssertEqual(r.pattern, "/Users/u/.local/share/claude/*")
+    }
+
+    // MARK: - G-3 (ревью 1.3.0): переименование метки не ломает матчинг
+
+    func testCLIRenameMaterializesOldAutoMask() throws {
+        // CLI ядро матчит ИМЕНЕМ процесса; если переименовать «claude»→«Клау»
+        // и молча остаться на «авто», ядро перестроится на несуществующий
+        // процесс. Диалог обещает «имя — только отображение» — обещание
+        // исполняется материализацией старой авто-маски в ручную
+        let e = try buildEditor(cliRule())
+        try field(e, "ame-name").stringValue = "Клау"
+        let r = e.editedRule(maskOverride: nil)   // поле маски не тронуто: «*/claude»
+        XCTAssertEqual(r.name, "Клау")
+        XCTAssertEqual(r.pattern, "*/claude",
+                       "rename CLI: матчинг держится прежней маской")
+    }
+
+    func testCLIRenameThenExplicitAutoReallySwitches() throws {
+        // но явный «Как раньше (авто)» после rename — честное авто:
+        // пользователь сам решил матчить новое имя
+        let e = try buildEditor(cliRule())
+        try field(e, "ame-name").stringValue = "Клау"
+        let r = e.editedRule(maskOverride: "")
+        XCTAssertNil(r.pattern)
+        XCTAssertEqual(r.name, "Клау")
+    }
+
+    func testCLIRenameWithSyncedMaskStaysAuto() throws {
+        // пользователь сам синхронизировал маску с новым именем → авто,
+        // фиктивная ручная запись не плодится
+        let e = try buildEditor(cliRule())
+        try field(e, "ame-name").stringValue = "Клау"
+        try field(e, "ame-mask").stringValue = "*/Клау"
+        XCTAssertNil(e.editedRule(maskOverride: nil).pattern)
     }
 
     // MARK: - геометрия (LR-4 класс)

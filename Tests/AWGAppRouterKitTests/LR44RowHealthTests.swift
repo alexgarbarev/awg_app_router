@@ -59,4 +59,30 @@ final class LR44RowHealthTests: XCTestCase {
                        .autoSlips(resolved: "/opt/tool/tool.bin"))
         XCTAssertEqual(e.matchHealth(resolvedPath: "/usr/local/bin/tool"), .autoOk)
     }
+
+    // MARK: - G-8 (ревью 1.3.0): литеральные `*`/`?` в путях — не wildcard'ы
+
+    func testLiteralStarInBundleIsNotWildcard() {
+        // APFS легально допускает «*» в имени. autoMask разворачивается в
+        // wildcard-regex ШИРЕ истинного условия ядра (regexEscaped), поэтому
+        // здоровье авто-строки считается autoMatches, а не round-trip'ом маски
+        let b = AppRule(name: "MyApp",
+                        path: "/Applications/My*App.app/Contents/MacOS/MyApp",
+                        bundlePath: "/Applications/My*App.app")
+        XCTAssertEqual(b.matchHealth(resolvedPath:
+                        "/Applications/My*App.app/Contents/MacOS/child"), .autoOk)
+        XCTAssertEqual(b.matchHealth(resolvedPath:
+                        "/Applications/MyZApp.app/Contents/MacOS/child"),
+                       .autoSlips(resolved: "/Applications/MyZApp.app/Contents/MacOS/child"),
+                       "звёздочка в имени бандла не обязана матчить произвольный символ")
+    }
+
+    func testLiteralStarInCLINameIsNotWildcard() {
+        let c = AppRule(name: "to*ol", path: "/usr/bin/to*ol",
+                        includeChildren: false, isCLI: true)
+        XCTAssertEqual(c.matchHealth(resolvedPath: "/opt/to*ol"), .autoOk)
+        XCTAssertEqual(c.matchHealth(resolvedPath: "/opt/toZol"),
+                       .autoSlips(resolved: "/opt/toZol"),
+                       "процесс toZol — не to*ol")
+    }
 }

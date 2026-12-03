@@ -140,6 +140,16 @@ if swift test --filter 'AWGAppRouterKitTests' > "$OUT/swift-kit.log" 2>&1; then
 else
   echo "FAIL  прогон: swift Kit-набор — см. $OUT/swift-kit.log" >> "$C"
 fi
+# G-2 (финальное ревью 1.3.0): swift test --filter до UI-таргета не доводит
+# («Executed 0 tests» выглядел зелёным) — UI обязателен отдельным прогоном
+swift build --build-tests > "$OUT/swift-build.log" 2>&1
+if xcrun xctest "$(swift build --show-bin-path 2>/dev/null)/AWGAppRouterUITests.xctest" \
+     > "$OUT/swift-ui.log" 2>&1 \
+   && grep -qE 'Executed [1-9][0-9]* tests, with 0 failures' "$OUT/swift-ui.log"; then
+  echo "PASS  прогон: swift UI-набор непустой и зелёный (swift-ui.log)" >> "$C"
+else
+  echo "FAIL  прогон: swift UI-набор — см. $OUT/swift-ui.log" >> "$C"
+fi
 
 # REVIEW-PROMPT: то, что основной агент передаёт субагенту одним куском
 cat > "$OUT/REVIEW-PROMPT.txt" <<EOF

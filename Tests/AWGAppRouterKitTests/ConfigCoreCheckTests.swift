@@ -127,9 +127,9 @@ final class ConfigCoreCheckTests: XCTestCase {
                                                  host: "203.0.113.1", dns: true), name: "s1")
         let apps = [
             // LR-43: CLI за симлинком, матчим каталог версий wildcard'ом
-            AppRule(name: "claude", path: "/Users/alex/.local/bin/claude",
+            AppRule(name: "claude", path: "/Users/u/.local/bin/claude",
                     includeChildren: false, isCLI: true, processTree: true,
-                    pattern: "/Users/alex/.local/share/claude/versions/*"),
+                    pattern: "/Users/u/.local/share/claude/versions/*"),
             // рядом авто-запись — маска её не касается
             AppRule(name: "Safari", path: "/Applications/Safari.app/Contents/MacOS/Safari",
                     bundlePath: "/Applications/Safari.app"),

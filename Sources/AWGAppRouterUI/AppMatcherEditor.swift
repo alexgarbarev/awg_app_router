@@ -50,14 +50,26 @@ final class AppMatcherEditor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
 
     /// Поля → запись. Имя пустое — прежнее (симметрия renameServer). Маска:
     /// пустая (override "") = «вернуть авто»; совпадает с autoMask — тоже
-    /// авто (не заводим фиктивную ручную запись, идентичную авто); иначе —
-    /// ручная.
+    /// авто, НО если авто-условие от правки имени ИЗМЕНИЛОСЬ (CLI: процесс
+    /// матчится ИМЕНЕМ), маска материализуется — иначе переименование метки
+    /// молча перестраивает ядро на несуществующий процесс (G-3 ревью 1.3.0:
+    /// обещание «имя — только отображение» обязано исполняться).
     func editedRule(maskOverride: String?) -> AppRule {
         var r = original!
         let name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if !name.isEmpty { r.name = name }
         let mask = AppRule.normalizedPattern(maskOverride ?? maskField.stringValue)
-        r.pattern = mask == AppRule.normalizedPattern(original!.autoMask) ? nil : mask
+        let oldAuto = AppRule.normalizedPattern(original!.autoMask)
+        let newAuto = AppRule.normalizedPattern(r.autoMask)
+        if mask == nil {
+            r.pattern = nil                                  // явное «вернуть авто»
+        } else if mask == newAuto {
+            r.pattern = nil                                  // ввод == новое авто (имя уже учтено)
+        } else if mask == oldAuto, newAuto != oldAuto {
+            r.pattern = mask                                 // rename CLI: матчинг держим старой маской
+        } else {
+            r.pattern = mask
+        }
         return r
     }
 
@@ -208,14 +220,19 @@ final class AppMatcherEditor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     /// Появляется под промах авто-условия И под опечатанной ручной маской;
     /// исчезает в тот же миг, как ввод начал матчить.
     static func maskWarning(for rule: AppRule, maskInput: String, resolved: String) -> String? {
-        let mask = AppRule.normalizedPattern(maskInput) ?? rule.autoMask
-        guard !AWGProfileTools.matches(mask, path: resolved) else { return nil }
+        let mask = AppRule.normalizedPattern(maskInput)
+        let isAuto = mask == nil || mask == AppRule.normalizedPattern(rule.autoMask)
+        // авто-состояние проверяем ИСТИННЫМ условием ядра (autoMatches):
+        // для путей с литеральными `*` wildcard-раундтрип авто-маски шире (G-8)
+        if isAuto ? rule.autoMatches(resolvedPath: resolved)
+                  : AWGProfileTools.matches(mask ?? rule.autoMask, path: resolved) { return nil }
+        let shown = mask ?? rule.autoMask
         let suggested = (resolved as NSString).deletingLastPathComponent + "/*"
-        if AppRule.normalizedPattern(maskInput) == nil || mask == rule.autoMask {
-            return "⚠ Автоматическое условие «\(mask)» не ловит бинарь по пути "
+        if isAuto {
+            return "⚠ Автоматическое условие «\(shown)» не ловит бинарь по пути "
                 + "«\(resolved)» — трафик уйдёт «в остальной». Подходит, например: \(suggested)"
         }
-        return "⚠ Маска «\(mask)» не ловит бинарь по пути «\(resolved)» — "
+        return "⚠ Маска «\(shown)» не ловит бинарь по пути «\(resolved)» — "
             + "после сохранения трафик уйдёт «в остальной». Возьмите, например: \(suggested)"
     }
 

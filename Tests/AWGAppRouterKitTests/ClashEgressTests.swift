@@ -165,6 +165,53 @@ final class ClashEgressTests: XCTestCase {
         XCTAssertEqual(c["app-2"]?.tun, 0)
     }
 
+    // MARK: - IPv4-in-IPv6 (G-7 ревью 1.3.0): netip печатает 4-in-6 как
+    // "::ffff:a.b.c.d" (spike на Go 1.х 03.12: Is4In6 → String/MarshalText
+    // НЕ сокрощаются), lsof — обычный v4. Без нормализации join молча
+    // рассыпается в обе стороны и возвращает ложные ⠂ по эвристике.
+
+    func testMappedTrackerJoinsPlainLsof() {
+        let body = """
+        {"connections":[{"metadata":{"sourceIP":"::ffff:10.8.1.4","sourcePort":"54321",
+                       "destinationIP":"1.2.3.4","destinationPort":"443"},
+                         "chains":["direct"]}]}
+        """
+        let m = ClashEgress.egressMap(body)
+        let lines: [ClashEgress.SockLine] = [
+            .init(tag: "app-0", lh: "10.8.1.4", lp: "54321", rh: "1.2.3.4", rp: "443"),
+        ]
+        let c = ClashEgress.tally(lines, egress: m, tunIP: "10.8.1.4")
+        XCTAssertEqual(c["app-0"]?.direct, 1, "карта обязана сойтись, а не отдавать эвристике")
+        XCTAssertEqual(c["app-0"]?.tun, 0)
+    }
+
+    func testPlainTrackerJoinsMappedLsof() {
+        // симметрия: macOS lsof на v6-ноде печатает v4-сокет как [::ffff:…]
+        let body = """
+        {"connections":[{"metadata":{"sourceIP":"10.8.1.4","sourcePort":"54321",
+                       "destinationIP":"1.2.3.4","destinationPort":"443"},
+                         "chains":["MY-SERVER"]}]}
+        """
+        let m = ClashEgress.egressMap(body)
+        let lines: [ClashEgress.SockLine] = [
+            .init(tag: "app-1", lh: "::ffff:10.8.1.4", lp: "54321", rh: "1.2.3.4", rp: "443"),
+        ]
+        let c = ClashEgress.tally(lines, egress: m, tunIP: "10.8.1.4")
+        XCTAssertEqual(c["app-1"]?.tun, 1, "цепочка без direct — туннель, по карте")
+        XCTAssertEqual(c["app-1"]?.direct, 0)
+    }
+
+    func testHeuristicFallbackNormalizesMappedLsof() {
+        // залипший сокет вне карты: эвристика lh==tunIP обязана сработать и
+        // когда lsof принёс "::ffff:" форму
+        let lines: [ClashEgress.SockLine] = [
+            .init(tag: "app-4", lh: "::FFFF:10.8.1.4", lp: "9", rh: "9.9.9.9", rp: "443"),
+        ]
+        let c = ClashEgress.tally(lines, egress: [:], tunIP: "10.8.1.4")
+        XCTAssertEqual(c["app-4"]?.tun, 1)
+        XCTAssertEqual(c["app-4"]?.direct, 0)
+    }
+
     func testEmptyTunIPIslandsEverythingToDirect() {
         // туннель не поднят (tunIP пустой): неизвестные — direct, как раньше;
         // известные по карте — по карте

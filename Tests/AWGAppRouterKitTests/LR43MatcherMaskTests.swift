@@ -40,8 +40,8 @@ final class LR43MatcherMaskTests: XCTestCase {
     func testStarSpansSlashes() throws {
         // отличие от shell-glob: `*` ест и `/` — «всё дерево под каталогом»
         let re = try NSRegularExpression(
-            pattern: AWGProfileTools.wildcardToRegex("/Users/alex/.local/share/claude/*"))
-        let s = "/Users/alex/.local/share/claude/versions/2.1.335"
+            pattern: AWGProfileTools.wildcardToRegex("/Users/u/.local/share/claude/*"))
+        let s = "/Users/u/.local/share/claude/versions/2.1.335"
         XCTAssertNotNil(re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)))
     }
 
@@ -52,13 +52,13 @@ final class LR43MatcherMaskTests: XCTestCase {
     // MARK: AppRule.pattern — генерация правил
 
     func testManualMaskOverridesAnyEntryType() {
-        let r = AppRule(name: "claude", path: "/Users/alex/.local/bin/claude",
+        let r = AppRule(name: "claude", path: "/Users/u/.local/bin/claude",
                         includeChildren: false, isCLI: true,
-                        pattern: "/Users/alex/.local/share/claude/versions/*")
+                        pattern: "/Users/u/.local/share/claude/versions/*")
         let rules = r.routeRules(outbound: "app-0")
         XCTAssertEqual(rules.count, 1)
         XCTAssertEqual(rules[0]["process_path_regex"] as? String,
-                       #"^/Users/alex/\.local/share/claude/versions/.*$"#)
+                       #"^/Users/u/\.local/share/claude/versions/.*$"#)
         XCTAssertNil(rules[0]["process_name"], "ручной паттерн выключает авто-условия")
         XCTAssertNil(rules[0]["process_path"])
         XCTAssertEqual(rules[0]["action"] as? String, "route")
@@ -66,9 +66,9 @@ final class LR43MatcherMaskTests: XCTestCase {
     }
 
     func testManualMaskWithProcessTreeEmitsSameRegexIntoChain() {
-        let r = AppRule(name: "claude", path: "/Users/alex/.local/bin/claude",
+        let r = AppRule(name: "claude", path: "/Users/u/.local/bin/claude",
                         includeChildren: false, isCLI: true, processTree: true,
-                        pattern: "/Users/alex/.local/share/claude/versions/*")
+                        pattern: "/Users/u/.local/share/claude/versions/*")
         let rules = r.routeRules(outbound: "app-3")
         XCTAssertEqual(rules.count, 2)
         // дрейф базового и chain-паттерна исключён: одна и та же строка
@@ -77,7 +77,7 @@ final class LR43MatcherMaskTests: XCTestCase {
     }
 
     func testManualMaskDnsRulesMirrorRouteConditions() {
-        let r = AppRule(name: "claude", path: "/Users/alex/.local/bin/claude",
+        let r = AppRule(name: "claude", path: "/Users/u/.local/bin/claude",
                         includeChildren: false, isCLI: true, processTree: true,
                         pattern: "*/claude")
         let route = r.routeRules(outbound: "app-1")
@@ -88,10 +88,15 @@ final class LR43MatcherMaskTests: XCTestCase {
                 d.filter { !["action", "outbound", "server"].contains($0.key) }
             }
             XCTAssertEqual(Set(strip(rr).keys), Set(strip(dr).keys))
-            XCTAssertEqual(strip(rr)["process_path_regex"] as? String
-                             ?? strip(rr)["process_chain_regex"] as? String ?? "",
-                           strip(dr)["process_path_regex"] as? String
-                             ?? strip(dr)["process_chain_regex"] as? String ?? "")
+            // G-9 (ревью 1.3.0): chain — массив; каст `as? String` давал nil с
+            // обеих сторон, и сравнение превращалось в пустое утверждение
+            let value: ([String: Any], String) -> String = { d, k in
+                (d[k] as? String) ?? (d[k] as? [String])?.description ?? "\u{0}"
+            }
+            for k in ["process_path_regex", "process_chain_regex",
+                      "process_name", "process_path"] where strip(rr)[k] != nil {
+                XCTAssertEqual(value(strip(rr), k), value(strip(dr), k), "зеркало: \(k)")
+            }
         }
     }
 
@@ -120,9 +125,9 @@ final class LR43MatcherMaskTests: XCTestCase {
     }
 
     func testPatternSurvivesCodableRoundTrip() throws {
-        let r = AppRule(name: "claude", path: "/Users/alex/.local/bin/claude",
+        let r = AppRule(name: "claude", path: "/Users/u/.local/bin/claude",
                         includeChildren: false, isCLI: true,
-                        pattern: "/Users/alex/.local/share/claude/*")
+                        pattern: "/Users/u/.local/share/claude/*")
         let back = try JSONDecoder().decode(AppRule.self, from: JSONEncoder().encode(r))
         XCTAssertEqual(back, r)
     }
@@ -130,7 +135,7 @@ final class LR43MatcherMaskTests: XCTestCase {
     // MARK: autoMask — честный префилл диалога
 
     func testAutoMaskPrefillsPerEntryType() {
-        let cli = AppRule(name: "claude", path: "/Users/alex/.local/bin/claude",
+        let cli = AppRule(name: "claude", path: "/Users/u/.local/bin/claude",
                           includeChildren: false, isCLI: true)
         XCTAssertEqual(cli.autoMask, "*/claude")
         let bundle = AppRule(name: "Safari",
@@ -144,22 +149,22 @@ final class LR43MatcherMaskTests: XCTestCase {
     // MARK: PidMatcher — взгляд ядра на ручной паттерн
 
     private func manualApp(_ mask: String) -> AppMatch {
-        AppMatch(path: "/Users/alex/.local/bin/claude", bundlePath: nil,
+        AppMatch(path: "/Users/u/.local/bin/claude", bundlePath: nil,
                  includeChildren: false, pattern: mask)
     }
 
     func testManualMaskMatchesResolvedVersionedBinary() {
         let m = PidMatcher.match(
-            [(pid: 1, path: "/Users/alex/.local/share/claude/versions/2.1.335")],
-            apps: [manualApp("/Users/alex/.local/share/claude/versions/*")])
+            [(pid: 1, path: "/Users/u/.local/share/claude/versions/2.1.335")],
+            apps: [manualApp("/Users/u/.local/share/claude/versions/*")])
         XCTAssertEqual(m, [1: 0])
     }
 
     func testManualMaskCoversFutureVersionWithoutUpdateWindow() {
         // ради этого вся механика: апдейт бинаря уже под правилом
         let m = PidMatcher.match(
-            [(pid: 7, path: "/Users/alex/.local/share/claude/versions/9.9.999")],
-            apps: [manualApp("/Users/alex/.local/share/claude/versions/*")])
+            [(pid: 7, path: "/Users/u/.local/share/claude/versions/9.9.999")],
+            apps: [manualApp("/Users/u/.local/share/claude/versions/*")])
         XCTAssertEqual(m, [7: 0])
     }
 
@@ -167,8 +172,8 @@ final class LR43MatcherMaskTests: XCTestCase {
         // маска про versions не должна ловить сам симлинк (ядро его не видит,
         // а UI не должен рисовать совпадение там, где ядро его не поставит)
         let m = PidMatcher.match(
-            [(pid: 2, path: "/Users/alex/.local/bin/claude")],
-            apps: [manualApp("/Users/alex/.local/share/claude/versions/*")])
+            [(pid: 2, path: "/Users/u/.local/bin/claude")],
+            apps: [manualApp("/Users/u/.local/share/claude/versions/*")])
         XCTAssertEqual(m, [:])
     }
 

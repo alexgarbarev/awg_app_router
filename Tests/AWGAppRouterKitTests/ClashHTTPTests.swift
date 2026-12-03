@@ -60,6 +60,25 @@ final class ClashHTTPTests: XCTestCase {
         XCTAssertNil(ClashHTTP.decodeBody(head: chunkedHead, raw))
     }
 
+    // MARK: - враждебные размеры чанков (G-1 ревью 1.3.0): мусор обязан быть
+    // nil, но НЕ trap root-демона. До гейта: «-2…» → b[(j+2)..<j] — invalid
+    // range fatalError; «7fffffffffffffff…» → overflow на dataStart + size.
+
+    func testОтрицательныйРазмерНеКрашит() {
+        XCTAssertNil(ClashHTTP.decodeBody(head: chunkedHead, Data("-2\r\n\r\n".utf8)))
+    }
+
+    func testГигантскийРазмерНеКрашит() {
+        let raw = Data("7fffffffffffffff\r\n".utf8) + Data("x".utf8)
+        XCTAssertNil(ClashHTTP.decodeBody(head: chunkedHead, raw))
+    }
+
+    func testПлюсПрефиксРазмераЭтоЛегитимныйПоложительный() {
+        // Int(_, radix:16) принимает «+»: валидное не выбрасывать
+        let raw = Data("+4\r\nabcd\r\n0\r\n\r\n".utf8)
+        XCTAssertEqual(ClashHTTP.decodeBody(head: chunkedHead, raw), "abcd")
+    }
+
     func testНетФинальногоCRLFПослеЧанкаNil() {
         let raw = Data("2\r\nok\r\n".utf8)                      // чанк есть, нет CRLF/0-чанка
         XCTAssertNil(ClashHTTP.decodeBody(head: chunkedHead, raw))

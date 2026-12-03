@@ -73,14 +73,27 @@ public struct AppRule: Codable, Equatable, Identifiable {
         return path
     }
 
+    /// LR-48 (G-8 ревью 1.3.0): совпадение АВТО-условия по истинной семантике
+    /// ядра, без round-trip через строку маски. Путь с литеральными `*`/`?`
+    /// (легальны в APFS) в autoMask развернулся бы wildcard'ом шире, чем
+    /// экранированный regex ядра, — здесь литералы и есть литералы:
+    /// CLI → basename совпадает; бандл → префикс «бандл/»; голый → точный путь.
+    public func autoMatches(resolvedPath p: String) -> Bool {
+        if isCLI { return (p as NSString).lastPathComponent == name }
+        if matchesChildren, let b = bundlePath ?? Self.bundleFromPath(path) {
+            return p.hasPrefix(b + "/")
+        }
+        return p == path
+    }
+
     /// LR-44: здоровье строки для индикатора таблицы. Ручная маска — всегда
     /// «custom» (это настройка, не поломка: процесс может жить где угодно,
-    /// сверять её с path записи смысла нет). Авто — ловит/промах по тому же
-    /// regex, что уйдёт в ядро; путь не существует — resolvingSymlinks вернул
-    /// строку, совпадение есть, ложной паники нет.
+    /// сверять её с path записи смысла нет). Авто — ловит/промах по ИСТИННОЙ
+    /// семантике условия (autoMatches); путь не существует — resolvingSymlinks
+    /// вернул строку, совпадение есть, ложной паники нет.
     public func matchHealth(resolvedPath: String) -> AppMatchHealth {
         if let m = pattern { return .custom(mask: m) }
-        return AWGProfileTools.matches(autoMask, path: resolvedPath)
+        return autoMatches(resolvedPath: resolvedPath)
             ? .autoOk : .autoSlips(resolved: resolvedPath)
     }
 

@@ -32,6 +32,16 @@ import Foundation
 /// «direct»); Source — адрес приложения на tun-инбанде, т.е. ровно
 /// локальный конец сокета из lsof (NewTCPTracker 121–168).
 public enum ClashEgress {
+    /// G-7 (ревью 1.3.0): IPv4-in-IPv6. netip в ядре печатает 4-in-6 как
+    /// «::ffff:a.b.c.d» (spike 03.12: String/MarshalText не сокрощают), lsof
+    /// на macOS иногда наоборот — v4-сокет на v6-ноде в этой же форме.
+    /// Приводим адресную часть к канону и до join, и до эвристики.
+    private static func normIP(_ ip: String) -> String {
+        var s = ip.lowercased()
+        if s.hasPrefix("::ffff:") { s = String(s.dropFirst(7)) }
+        return s
+    }
+
     /// Минимальный срез lsof-строки, нужный подсчёту (парсинг lsof живёт
     /// в супервизоре; здесь — только классификация). Join — по lh:lp.
     public struct SockLine {
@@ -67,7 +77,7 @@ public enum ClashEgress {
             if let p = meta["sourcePort"] as? String { port = p }
             else if let p = meta["sourcePort"] as? NSNumber { port = p.stringValue }
             else { continue }
-            res["\(ip):\(port)".lowercased()] = chains.contains("direct")
+            res["\(normIP(ip)):\(port)"] = chains.contains("direct")
         }
         return res
     }
@@ -80,9 +90,9 @@ public enum ClashEgress {
         var res: [String: (direct: Int, tun: Int)] = [:]
         for s in lines {
             var v = res[s.tag] ?? (0, 0)
-            if let direct = egress["\(s.lh):\(s.lp)".lowercased()] {
+            if let direct = egress["\(normIP(s.lh)):\(s.lp)"] {
                 if direct { v.direct += 1 } else { v.tun += 1 }
-            } else if !tunIP.isEmpty && s.lh == tunIP {
+            } else if !tunIP.isEmpty && normIP(s.lh) == normIP(tunIP) {
                 v.tun += 1
             } else {
                 v.direct += 1
