@@ -91,29 +91,47 @@ final class LR49ClashPeerTests: XCTestCase {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(lfd, $0, &blen) }
         }
         let port = UInt16(bigEndian: bound.sin_port)
+        // G-5 (ревью партии 1): UDP-сокет на ТОМ ЖЕ номере порта — грубая
+        // память union pri_udp под видом tcpssi полей; прод-фильтр по
+        // soi_type обязан его отсечь (иначе ownsListener на UDP-мусоре)
+        let ufd = socket(AF_INET, SOCK_DGRAM, 0)
+        defer { close(ufd) }
+        var ua = sockaddr_in()
+        ua.sin_family = sa_family_t(AF_INET)
+        ua.sin_port = bound.sin_port
+        inet_pton(AF_INET, "127.0.0.1", &ua.sin_addr)
+        _ = withUnsafePointer(to: &ua) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(ufd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
         let facts = Self.scanOwnSocketFacts()
         XCTAssertFalse(facts.isEmpty, "proc_pidinfo не отдал ни одного сокета своего процесса")
+        XCTAssertTrue(facts.allSatisfy { $0.isTCP }, "зеркало прод-скана: не-TCP в факты не входит")
         XCTAssertTrue(ClashPeer.ownsListener(facts, port: port),
                       "ядро показало наши fd, но не узнало наш LISTEN :\(port)")
         XCTAssertFalse(ClashPeer.ownsListener(facts, port: port == 55_555 ? 1 : 55_555),
                        "проверка обязана различать порты")
     }
 
-    /// точная копия того, что делает обвязка супервизора (свой процесс)
+    /// точная копия обвязки супервизора (свой процесс): фильтр soi_type ДО
+    /// чтения union pri_tcp (G-5) — как в boxHoldsClashListener
     private static func scanOwnSocketFacts() -> [ClashPeer.SocketFact] {
         var res: [ClashPeer.SocketFact] = []
         let n = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, nil, 0)
         guard n > 0 else { return res }
-        var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(n))
+        let stride = MemoryLayout<proc_fdinfo>.stride
+        var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: max(1, Int(n) / stride))
         let m = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, &fds, n)
         guard m > 0 else { return res }
-        for i in 0..<Int(m) / MemoryLayout<proc_fdinfo>.stride {
+        for i in 0..<max(1, Int(m) / stride) {
             guard fds[i].proc_fdtype == Int32(PROX_FDTYPE_SOCKET) else { continue }
             var si = socket_fdinfo()
             let r = proc_pidfdinfo(getpid(), fds[i].proc_fd, PROC_PIDFDSOCKETINFO,
                                    &si, Int32(MemoryLayout<socket_fdinfo>.size))
-            guard r > 0 else { continue }
-            res.append(.init(isTCP: si.psi.soi_type == Int32(SOCK_STREAM),
+            // ДО union — только SOCK_STREAM (прод так же; у UDP свои поля)
+            guard r > 0, si.psi.soi_type == Int32(SOCK_STREAM) else { continue }
+            res.append(.init(isTCP: true,
                              isListening: si.psi.soi_proto.pri_tcp.tcpsi_state == Int32(TSI_S_LISTEN),
                              localPortBigEndian: UInt16(truncatingIfNeeded: si.psi.soi_proto.pri_tcp.tcpsi_ini.insi_lport)))
         }

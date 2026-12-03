@@ -37,14 +37,16 @@ final class Supervisor {
     /// встал 28.11 в 00:29 (waitUntilExit без дедлайна) и демон «залип».
     /// Живость проверяем дешёвым kill(pid, 0).
     private var trackedBoxPid: Int = 0
-    /// LR-41: pid-ы box-ов, которые супервизор снимает САМ (terminate,
-    /// эскалация killOrphans, снятие stale). terminationHandler потребляет
-    /// отметку и пишет «снят при рестарте» вместо криминального «завершился»;
-    /// TTL нужен, чтобы изжившая себя отметка не окрасила будущий реальный
-    /// crash при переиспользовании pid (плановое снятие всегда завершается
-    /// за секунды — killOrphans сам ждёт 2 с + SIGKILL).
+    /// LR-41: отметка планового снятия box супервизором (terminate,
+    /// эскалация killOrphans, снятие stale): pid → когда решили снять.
+    /// terminationHandler потребляет отметку и пишет «снят при рестарте»
+    /// вместо криминального «завершился» (см. BoxExit в Kit). На каждом
+    /// НОВОМ запуске box отметка этого pid вычищается (launchBoxLocked) —
+    /// это защита от pid-reuse важнее TTL (G-4/G-11 ревью партии 1:
+    /// хендлеры застрявших box приезжают минутами — боевой лог 18:26;
+    /// короткий TTL красил бы плановое снятие авалией).
     private var plannedKills = [Int: Date]()
-    private static let plannedKillTTL: TimeInterval = 30
+    private static let plannedKillTTL: TimeInterval = 300
     /// leaf-lock: внутри него основной `lock` брать нельзя
     private let pidLock = NSLock()
     private(set) var mode: TunnelMode = .running
@@ -134,7 +136,10 @@ final class Supervisor {
     private let clashLock = NSLock()
     /// LR-49: кэш проверки «LISTEN порта держит наш box» (≤1 с). Скан fd-ов
     /// через libproc дорог при сотнях соединений — а connect уже установлен
-    /// на конкретный pcb, так что 1-секундной давности достаточно для гейта
+    /// на конкретный pcb, так что 1-секундной давности достаточно для гейта.
+    /// G-1 (ревью партии 1): любое снятие box обнуляет кэш через
+    /// markPlannedKill — иначе ≤1 с после смерти вешал бы зелёный true на
+    /// мёртвый pid, а connect тем временем уже сидел на чужом pcb.
     private let clashGateLock = NSLock()
     private var clashGateCache = (pid: 0, port: UInt16(0), until: Date.distantPast)
     private var clashNowStorage: [String: String] = [:]  // tag -> now ("" = ещё не live)
@@ -1794,13 +1799,22 @@ final class Supervisor {
             return true
         }
         clashGateLock.unlock()
+        // G-7 (ревью партии 1): якорь доверия — путь бинаря, а не только
+        // «отслеживаемый» pid: декой, подобранный на boot по pgrep -x, стал
+        // бы «нашим» для гейта; совпадение пути с Paths.boxBinary отсекает
+        // самозванцев (демон root, box наш — proc_pidpath доступен всегда)
+        var pathBuf = [CChar](repeating: 0, count: 1024)
+        guard proc_pidpath(pid, &pathBuf, UInt32(pathBuf.count)) > 0,
+              String(cString: pathBuf) == Paths.boxBinary else { return false }
         var facts: [ClashPeer.SocketFact] = []
         let n = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
         guard n > 0 else { return false }
-        var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(n))
+        let stride = MemoryLayout<proc_fdinfo>.stride
+        var fds = [proc_fdinfo](repeating: proc_fdinfo(),
+                                count: max(1, Int(n) / stride))   // G-10: байты → элементы
         let m = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &fds, n)
         guard m > 0 else { return false }
-        for i in 0..<Int(m) / MemoryLayout<proc_fdinfo>.stride {
+        for i in 0..<max(1, Int(m) / stride) {
             guard fds[i].proc_fdtype == Int32(PROX_FDTYPE_SOCKET) else { continue }
             var si = socket_fdinfo()
             let r = proc_pidfdinfo(pid, fds[i].proc_fd, PROC_PIDFDSOCKETINFO,
@@ -1840,8 +1854,9 @@ final class Supervisor {
         // EPROTONOSUPPORT, замерено). ≤1 с кэш: connect уже установлен на
         // конкретный pcb, окно пересечения пренебрежимо против цены скана
         guard boxHoldsClashListener(port: port) else {
-            NSLog("awgapprouterd: !! на clash-порту нет нашего box (pid=%d) — секрет не отправляю",
-                  runningBoxPid())
+            // G-8 (ревью): без varargs-%d для Int — строка целиком (pid и так
+            // виден в соседних строках лога, а TOCTOU-перевызов только врал бы)
+            NSLog("awgapprouterd: !! на clash-порту нет нашего box — секрет не отправляю")
             return nil
         }
         var tv = timeval(tv_sec: 1, tv_usec: 0)
@@ -1931,7 +1946,17 @@ final class Supervisor {
         do {
             try p.run()
             box = p
-            pidLock.lock(); trackedBoxPid = Int(p.processIdentifier); pidLock.unlock()
+            pidLock.lock()
+            trackedBoxPid = Int(p.processIdentifier)
+            // G-4 (ревью партии 1): новый box не наследует чужие отметки —
+            // pid-reuse за TTL не может окрасить реальный crash плановым
+            plannedKills.removeValue(forKey: Int(p.processIdentifier))
+            pidLock.unlock()
+            clashGateLock.lock()
+            if clashGateCache.pid == Int(p.processIdentifier) {
+                clashGateCache = (0, 0, .distantPast)   // свежий box: гейт считает заново
+            }
+            clashGateLock.unlock()
             NSLog("awgapprouterd: box запущен pid=%d", p.processIdentifier)
         } catch {
             lastError = "spawn box: \(error)"
@@ -1969,20 +1994,36 @@ final class Supervisor {
     /// Убить box-и, порождённые не нами (после смены конфига).
     /// LR-41: pkill → pgrep+kill — ровно тот же SIGTERM по имени, но каждый
     /// pid помечен плановым: осиротевший Process с пристёгнутым хендлером
-    /// отчитается «снят при рестарте», а не «упал» (история rc=9 02.12).
+    /// отчитается «снят при рестарте», а не «упал» (история rc=9 02.12;
+    /// боевой лог 18:26 подтвердил: такие хендлеры приезжают с задержкой).
+    /// G-3 (ревью партии 1, принято): при зависании pgrep ([] по 3-с дедлайну)
+    /// повторного SIGTERM нет — честная деградация: прежний pkill ждал
+    /// waitUntilExit БЕЗ дедлайна (класс hang'а 28.11), а живой stale-box
+    /// всё равно утопит новый box на bind (EADDRINUSE) и governor закрутит
+    /// backoff — тот же killOrphans ниже на том же pgrep.
     private func killStaleBoxes() {
         for pid in Self.pgrepBox() { markPlannedKill(Int(pid)); kill(pid, SIGTERM) }
         usleep(500_000)
     }
 
-    /// LR-41: отметка «этого box-а мы снимаем сами» (TTL-пруд, чтобы
-    /// изжившая себя отметка не окрасила будущий crash при reuse pid)
+    /// LR-41: отметка «этого box-а мы снимаем сами». TTL 5 мин (не 30 с):
+    /// хендлер застрявшего в pf box приезжает ЗАДЕРЖКАМИ (боевой лог 03.12
+    /// 18:26: abandoned-Process с пристёгнутым хендлером отозвался через
+    /// ~21 мс после нового запуска; D-state — минутами). От pid-reuse
+    /// защищает не TTL, а чистка отметки на КАЖДОМ новом запуске (см.
+    /// launchBoxLocked): новый box с унаследованным pid стартует без
+    /// чужой отметки.
+    /// G-1 (ревью партии 1): снимок box = смерть его гейта — инвалидируем
+    /// кэш LR-49 здесь же, в одном месте всех плановых снятий.
     private func markPlannedKill(_ pid: Int, at now: Date = Date()) {
         guard pid > 0 else { return }
         pidLock.lock()
         plannedKills = plannedKills.filter { now.timeIntervalSince($0.value) < Self.plannedKillTTL }
         plannedKills[pid] = now
         pidLock.unlock()
+        clashGateLock.lock()
+        if clashGateCache.pid == pid { clashGateCache = (0, 0, .distantPast) }
+        clashGateLock.unlock()
     }
 
     private func consumePlannedKill(_ pid: Int, at now: Date = Date()) -> Bool {
