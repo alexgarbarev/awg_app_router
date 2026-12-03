@@ -127,6 +127,14 @@ final class Store {
         save()
     }
 
+    /// LR-43: редактирование строки приложения из диалога «что матчит ядро».
+    /// path — id строки, диалог его не меняет (снимок берём по path).
+    func replaceApp(at index: Int, _ rule: AppRule) {
+        guard apps.indices.contains(index) else { return }
+        apps[index] = rule
+        save()
+    }
+
     func setIncludeChildren(_ value: Bool, at index: Int) {
         guard apps.indices.contains(index) else { return }
         apps[index].includeChildren = value

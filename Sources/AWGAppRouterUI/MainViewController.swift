@@ -163,12 +163,17 @@ public final class MainViewController: NSViewController {
         appsTable.dataSource = self
         appsTable.delegate = self
         appsTable.rowSizeStyle = .small
+        // LR-43: двойной клик по строке приложения — диалог «что матчит ядро»
+        // (тот же жест, что у servers/lists; раньше строку нельзя было править)
+        appsTable.doubleAction = #selector(editAppMatcher)
         // LR-26: перетаскивание строк (порядок = приоритет) + drop файлов из
         // Finder сосуществуют: два pasteboard-типа на одной таблице
         appsTable.registerForDraggedTypes([.fileURL, Self.rowDragType])
         appsTable.draggingDestinationFeedbackStyle = .regular
         // удаление — контекстным меню (кнопка «−» остаётся как быстрый путь)
         let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "Изменить совпадение…",
+                        action: #selector(editAppMatcher), keyEquivalent: "")
         appMenu.addItem(withTitle: "Удалить",
                         action: #selector(removeAppMenuAction), keyEquivalent: "")
         appMenu.items.forEach { $0.target = self }
@@ -1126,10 +1131,30 @@ public final class MainViewController: NSViewController {
         syncNow()
     }
 
+    /// LR-43: двойной клик / пункт меню — открыть диалог «что матчит ядро».
+    /// Строка могла уехать при открытом диалоге (он non-modal) — вставляем по
+    /// path, не найдя — молча бросаем (как редактор списков по имени).
+    @objc private func editAppMatcher() {
+        let row = appsTable.clickedRow >= 0 ? appsTable.clickedRow : appsTable.selectedRow
+        guard store.apps.indices.contains(row) else { return }
+        let editing = store.apps[row]
+        AppMatcherEditor.present(initial: editing) { [weak self] rule in
+            guard let self, let rule else { return }
+            if let i = self.store.apps.firstIndex(where: { $0.path == editing.path }) {
+                self.store.replaceApp(at: i, rule)
+                self.appsTable.reloadData()
+                self.syncNow()
+            }
+        }
+    }
+
     public func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(removeAppMenuAction):
             return appsTable.clickedRow >= 0 || appsTable.selectedRow >= 0
+        case #selector(editAppMatcher):
+            let r = appsTable.clickedRow >= 0 ? appsTable.clickedRow : appsTable.selectedRow
+            return store.apps.indices.contains(r)
         case #selector(editSelectedList), #selector(removeSelectedList):
             let r = listsTable.clickedRow >= 0 ? listsTable.clickedRow : listsTable.selectedRow
             return store.lists.indices.contains(r)
