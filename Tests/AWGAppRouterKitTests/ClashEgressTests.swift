@@ -1,0 +1,125 @@
+import XCTest
+@testable import AWGAppRouterKit
+
+/// LR-42 (03.12): при живой защите сокет ЛЮБОГО приложения в lsof сидит с
+/// локальным адресом tun-интерфакса (bind до решения ядра), эвристика
+/// `lh == tunIP ⇒ туннель` для direct-приложений систематически врёт.
+/// Настоящий выход берём из clash API GET /connections: chains соединения.
+final class ClashEgressTests: XCTestCase {
+
+    // MARK: - разбор тела /connections
+
+    func testChainsMapToEgress() {
+        let body = """
+        {"connections":[
+          {"metadata":{"network":"tcp","sourceIP":"10.8.1.4","sourcePort":"63324",
+                       "destinationIP":"77.88.21.119","destinationPort":"443"},
+           "chains":["direct"]},
+          {"metadata":{"network":"tcp","sourceIP":"10.8.1.4","sourcePort":"63310",
+                       "destinationIP":"85.175.166.246","destinationPort":"443"},
+           "chains":["app-4","srv-1"]},
+          {"metadata":{"network":"udp","sourceIP":"10.8.1.4","sourcePort":"5353",
+                       "destinationIP":"178.34.88.197","destinationPort":"443"},
+           "chains":["direct"]}
+        ],"uploadTotal":1,"downloadTotal":2}
+        """
+        let m = ClashEgress.egressMap(body)
+        XCTAssertEqual(m["77.88.21.119:443"], true)     // chains содержат direct ⇒ прямой выход
+        XCTAssertEqual(m["85.175.166.246:443"], false)  // цепочка через сервер
+        XCTAssertEqual(m["178.34.88.197:443"], true)    // udp считается наравне
+    }
+
+    func testNumericPortAccepted() {
+        // clash-meta отдаёт destinationPort числом — ключ обязан совпасть с
+        // форматом lsof «ip:порт»
+        let body = """
+        {"connections":[{"metadata":{"destinationIP":"1.2.3.4","destinationPort":8443},
+                         "chains":["srv-1"]}]}
+        """
+        XCTAssertEqual(ClashEgress.egressMap(body), ["1.2.3.4:8443": false])
+    }
+
+    func testEmptyOrMissingChainsIsNotEgress() {
+        // соединение без цепочки — не знаем выход, в карту НЕ идёт
+        // (пусть решает fallback-эвристика, а не наша догадка)
+        let body = """
+        {"connections":[{"metadata":{"destinationIP":"1.2.3.4","destinationPort":"443"},"chains":[]},
+                        {"metadata":{"destinationIP":"5.6.7.8","destinationPort":"443"}}]}
+        """
+        XCTAssertEqual(ClashEgress.egressMap(body), [:])
+    }
+
+    func testGarbageBodyIsEmptyMap() {
+        XCTAssertEqual(ClashEgress.egressMap(""), [:])
+        XCTAssertEqual(ClashEgress.egressMap("<html>500</html>"), [:])
+        XCTAssertEqual(ClashEgress.egressMap("{}"), [:])
+        XCTAssertEqual(ClashEgress.egressMap(#"{"connections":"нет"}"#), [:])
+    }
+
+    func testNoConnectionsKeyMeansSilentAPI() {
+        // API не ответил вообще (clashRequest вернул nil) — вызывающий
+        // обязан увидеть пустую карту и лечь на прежнюю эвристику
+        XCTAssertEqual(ClashEgress.egressMap(.none), [:])
+    }
+
+    // MARK: - tally: подсчёт по истиному выходу
+
+    func testDirectAppThroughTunCountsDirect() {
+        // Живой свидетель LR-42: сокет с локальным адресом tun IP, но ядро
+        // вывело его напрямую (chains=["direct"]) ⇒ считаем ПРЯМЫМ
+        let lines: [ClashEgress.SockLine] = [
+            .init(tag: "app-4", lh: "10.8.1.4", lp: "63324", rh: "77.88.21.119", rp: "443"),
+        ]
+        let c = ClashEgress.tally(lines, egress: ["77.88.21.119:443": true], tunIP: "10.8.1.4")
+        XCTAssertEqual(c["app-4"]?.direct, 1)
+        XCTAssertEqual(c["app-4"]?.tun, 0)
+    }
+
+    func testServerChainCountsTun() {
+        let lines: [ClashEgress.SockLine] = [
+            .init(tag: "app-0", lh: "10.8.1.4", lp: "61000", rh: "85.175.166.246", rp: "443"),
+        ]
+        let c = ClashEgress.tally(lines, egress: ["85.175.166.246:443": false], tunIP: "10.8.1.4")
+        XCTAssertEqual(c["app-0"]?.tun, 1)
+        XCTAssertEqual(c["app-0"]?.direct, 0)
+    }
+
+    func testUnknownDestinationFallsBackToHeuristic() {
+        // соединения нет в карте (закрылось между опросами / API молчит):
+        // behave как до LR-42 — tun по локальному адресу, физический — direct
+        let lines: [ClashEgress.SockLine] = [
+            .init(tag: "app-1", lh: "10.8.1.4", lp: "1", rh: "9.9.9.9", rp: "443"),
+            .init(tag: "app-1", lh: "192.168.1.10", lp: "2", rh: "9.9.9.9", rp: "443"),
+        ]
+        let c = ClashEgress.tally(lines, egress: [:], tunIP: "10.8.1.4")
+        XCTAssertEqual(c["app-1"]?.tun, 1)
+        XCTAssertEqual(c["app-1"]?.direct, 1)
+    }
+
+    func testStickySocketOutsideTunCountsDirectEvenIfCoreSaysDirect() {
+        // залипший direct-сокет вне tun (kernel route cache): он может и не
+        // быть в /connections, а если и есть (core держит сессию) с direct —
+        // честный ответ тот же: прямой
+        let lines: [ClashEgress.SockLine] = [
+            .init(tag: "app-2", lh: "192.168.1.10", lp: "5", rh: "8.8.8.8", rp: "443"),
+        ]
+        let c = ClashEgress.tally(lines, egress: ["8.8.8.8:443": true], tunIP: "10.8.1.4")
+        XCTAssertEqual(c["app-2"]?.direct, 1)
+    }
+
+    func testEmptyTunIPIslandsEverythingToDirect() {
+        // туннель не поднят (tunIP пустой): неизвестные — direct, как раньше;
+        // известные по карте — по карте
+        let lines: [ClashEgress.SockLine] = [
+            .init(tag: "app-3", lh: "10.8.1.4", lp: "9", rh: "1.1.1.1", rp: "443"),
+            .init(tag: "app-3", lh: "10.8.1.4", lp: "8", rh: "2.2.2.2", rp: "443"),
+        ]
+        let c = ClashEgress.tally(lines, egress: ["2.2.2.2:443": false], tunIP: "")
+        XCTAssertEqual(c["app-3"]?.direct, 1)  // 1.1.1.1 — неизвестен, tunIP пуст ⇒ direct
+        XCTAssertEqual(c["app-3"]?.tun, 1)     // 2.2.2.2 — карта сказала сервер
+    }
+
+    func testEmptyLinesEmptyResult() {
+        XCTAssertTrue(ClashEgress.tally([], egress: ["1.1.1.1:443": true], tunIP: "10.8.1.4").isEmpty)
+    }
+}

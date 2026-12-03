@@ -1468,7 +1468,8 @@ final class Supervisor {
     }
 
     /// сколько established-сокетов у каждого приложения через tun и мимо него.
-    /// direct-сокет с адресом физ. интерфейса = залипший (kernel route cache) —
+    /// Выход берём из ядра (ClashEgress, LR-42), lsof-адрес — лишь fallback.
+    /// Прямой сокет с адресом физ. интерфейса = залипший (kernel route cache) —
     /// починить нельзя, только показать и попросить рестарт приложения
     private func refreshConnCounts() {
         // Геннадий C-3: метка ставится В ТОМ ЖЕ захвате, что проверка (как было
@@ -1480,15 +1481,22 @@ final class Supervisor {
             return true
         }
         guard due else { return }
-        var apps = loadApps()
+        let apps = loadApps()
         let tunIP = (expectedAddr ?? "").split(separator: "/").first.map(String.init) ?? ""
-        var counts: [String: (direct: Int, tun: Int)] = [:]
+        // LR-42 (03.12): при живой защите bind ОДНОГО tun-интерфейса у всех
+        // сокетов — эвристика `lh == tunIP` для direct-приложений врёт
+        // систематически (curl выходил домашним IP, а сокет сидел на tun).
+        // Настоящий выход берем у ядра: GET /connections, chains содержат
+        // «direct» ⇒ вывод наружу. clashRequest ВНЕ connLock (RCVTIMEO 1 с
+        // на том же троттле 2 с); при молчаливом API карта пустая — tally
+        // ложится на прежнюю эвристику, поведение как до фикса.
+        let egress = ClashEgress.egressMap(clashRequest("GET", "/connections", nil))
+        var lines: [ClashEgress.SockLine] = []
         for s in appSocketLines(appPidMap(apps)) {   // lsof — ВНЕ connLock (до 8 с)
             if Self.isPrivateDest(s.rh) { continue }
-            var v = counts[s.tag] ?? (0, 0)
-            if !tunIP.isEmpty && s.lh == tunIP { v.tun += 1 } else { v.direct += 1 }
-            counts[s.tag] = v
+            lines.append(.init(tag: s.tag, lh: s.lh, lp: s.lp, rh: s.rh, rp: s.rp))
         }
+        let counts = ClashEgress.tally(lines, egress: egress, tunIP: tunIP)
         connLock.lock(); connCounts = counts; connLock.unlock()
     }
 
