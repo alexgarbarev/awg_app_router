@@ -152,7 +152,8 @@ public final class MainViewController: NSViewController {
                                     ("name", "Приложение", CGFloat(124)),
                                     ("server", "Сервер", CGFloat(96)),
                                     ("conns", "Соединения", CGFloat(78)),
-                                    ("kids", "Хелперы", CGFloat(50)),
+                                    // LR-45: колонка «Хелперы» убрана — бандл
+                                    // матчится целиком всегда (matchesChildren)
                                     ("tree", "Дерево", CGFloat(50)),
                                     ("path", "Путь", CGFloat(130))] {
             let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
@@ -706,7 +707,7 @@ public final class MainViewController: NSViewController {
         if view.window?.firstResponder is NSText { return }   // не мешать вводу
         let sig = store.apps.enumerated().map { (i, a) in
             let r = status?.appRoutes.first { $0.selector == ConfigBuilder.selectorTag(appIndex: i) }
-            return "\(a.name)|\(a.serverID)|\(a.includeChildren)|\(a.processTree)|"
+            return "\(a.name)|\(a.serverID)|\(a.processTree)|"
                 + store.servers.filter(\.enabled).map(\.id).joined(separator: ",")
                 + "|\(r?.actual ?? "")·\(r?.carrying == true ? 1 : 0)"
                 + "·\(r?.directConns ?? -1)/\(r?.tunConns ?? -1)"
@@ -1180,11 +1181,6 @@ public final class MainViewController: NSViewController {
             return
         }
         appsTable.reloadData()
-        syncNow()
-    }
-
-    @objc private func toggleChildren(_ sender: NSButton) {
-        store.setIncludeChildren(sender.state == .on, at: sender.tag)
         syncNow()
     }
 
@@ -1937,14 +1933,6 @@ public final class MainViewController: NSViewController {
                 tf.toolTip = protect ? "нет активных соединений"
                     : "защита выключена — весь трафик идёт напрямую, это штатно"
                 return cell(tf, inset: 2)
-            case "kids":
-                if app.isCLI { return cell(NSTextField(labelWithString: "—")) }
-                let cb = NSButton(checkboxWithTitle: "", target: self,
-                                  action: #selector(toggleChildren(_:)))
-                cb.tag = row
-                cb.state = app.includeChildren ? .on : .off
-                cb.isEnabled = app.enabled   // LR-25
-                return cell(cb, inset: 2)
             case "tree":
                 // шаг ⑨: «включая дерево процессов» — порождённые приложением
                 // (bash→curl) едут его маршрутом. LR-6 (ветка D): CLI тоже

@@ -1404,7 +1404,7 @@ final class Supervisor {
     private func appPidMap(_ apps: [AppRule]) -> [String: String] {
         let matches = apps.map {
             AppMatch(path: $0.path, bundlePath: $0.bundlePath,
-                     includeChildren: $0.includeChildren, pattern: $0.pattern)
+                     includeChildren: $0.matchesChildren, pattern: $0.pattern)
         }
         guard !matches.isEmpty else { return [:] }
         var procs: [(pid: Int, path: String)] = []

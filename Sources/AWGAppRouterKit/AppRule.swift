@@ -6,7 +6,12 @@ public struct AppRule: Codable, Equatable, Identifiable {
     public var name: String            // "MyApp"
     public var path: String           // /Applications/MyApp.app/Contents/MacOS/MyApp
     public var bundlePath: String?    // /Applications/MyApp.app — regex по всему бандлу (хелперы в Frameworks/)
-    public var includeChildren: Bool  // хелперы Electron/Chromium матчатся regex по каталогу .app
+    /// Хелперы (Chromium/Electron: main, GPU, Renderer, network service) живут в
+    /// Contents/Frameworks/ — их ловит ТОЛЬКО regex по корню бандла, не по бинарю.
+    /// LR-45: с этого поля настройка «Хелперы» убрана из UI — бандл матчится
+    /// целиком всегда. Поле живёт в wire-формате (старые state.json читаются,
+    /// round-trip не теряет данные), но поведение задаёт matchesChildren.
+    public var includeChildren: Bool  // deprecated: сохраняется, не влияет
     public var isCLI: Bool            // матчится по process_name (basename), без пути
     public var serverID: String       // "srv-1"; "" = первый включённый сервер
     /// LR-25: строка «на тумблере» — выключенное правило не эмитит route/dns
@@ -51,11 +56,18 @@ public struct AppRule: Codable, Equatable, Identifiable {
         return t
     }
 
+    /// LR-45: единственный источник правды про «матчить детей бандла».
+    /// Бандл есть (явный или самолечён из пути) → всегда true; CLI и голый
+    /// бинарь — false. Сохранённый includeChildren не влияет.
+    public var matchesChildren: Bool {
+        !isCLI && (bundlePath ?? Self.bundleFromPath(path)) != nil
+    }
+
     /// Честный префилл диалога LR-43: маска, эквивалентная авто-условию
     /// данного типа записи (ядро матчит тем же взглядом — полный путь).
     public var autoMask: String {
         if isCLI { return "*/" + name }
-        if includeChildren, let bundle = bundlePath ?? Self.bundleFromPath(path) {
+        if matchesChildren, let bundle = bundlePath ?? Self.bundleFromPath(path) {
             return bundle + "/*"
         }
         return path
@@ -105,7 +117,7 @@ public struct AppRule: Codable, Equatable, Identifiable {
         if isCLI {
             return ["process_name": name]
         }
-        if includeChildren, let bundle = bundlePath ?? Self.bundleFromPath(path) {
+        if matchesChildren, let bundle = bundlePath ?? Self.bundleFromPath(path) {
             return ["process_path_regex": "^" + AWGProfileTools.regexEscaped(bundle) + "/.*"]
         }
         return ["process_path": path]
@@ -125,7 +137,7 @@ public struct AppRule: Codable, Equatable, Identifiable {
         if isCLI {
             return ["process_chain_regex": ["(^|/)" + AWGProfileTools.regexEscaped(name) + "$"]]
         }
-        if includeChildren, let bundle = bundlePath ?? Self.bundleFromPath(path) {
+        if matchesChildren, let bundle = bundlePath ?? Self.bundleFromPath(path) {
             return ["process_chain_regex": ["^" + AWGProfileTools.regexEscaped(bundle) + "/.*"]]
         }
         return ["process_chain_regex": ["^" + AWGProfileTools.regexEscaped(path) + "$"]]

@@ -128,6 +128,61 @@ final class AppMatcherEditorTests: XCTestCase {
         }
     }
 
+    // MARK: - readonly-поле реального пути (LR-45: что скопировать в маску)
+
+    private func pathField(_ e: AppMatcherEditor) throws -> NSTextField {
+        try XCTUnwrap(e.window.contentView?.descendantMarked("ame-path") as? NSTextField)
+    }
+
+    func testResolvedPathFieldShowsRealBinaryForSymlink() throws {
+        let dir = try sandboxDir("lr45-path")
+        try FileManager.default.createDirectory(atPath: dir + "/versions",
+                                                withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: dir + "/versions/2.1.335", contents: Data())
+        let link = dir + "/claude"
+        try? FileManager.default.removeItem(atPath: link)
+        try FileManager.default.createSymbolicLink(atPath: link,
+                                                   withDestinationPath: "versions/2.1.335")
+        let e = try buildEditor(AppRule(name: "claude", path: link,
+                                        includeChildren: false, isCLI: true))
+        let f = try pathField(e)
+        XCTAssertTrue(f.stringValue.hasSuffix("/versions/2.1.335"),
+                      "поле обязано показывать путь ядра, а не ссылку: \(f.stringValue)")
+        XCTAssertFalse(f.stringValue.hasSuffix("/claude"),
+                       "ссылочный путь в поле — вводит в заблуждение")
+    }
+
+    func testResolvedPathFieldReadOnlyButSelectable() throws {
+        let e = try buildEditor(cliRule())
+        let f = try pathField(e)
+        XCTAssertFalse(f.isEditable, "реальный путь — не поле ввода")
+        XCTAssertTrue(f.isSelectable, "без выделения его не скопировать")
+    }
+
+    func testResolvedPathPlainFileShowsItself() throws {
+        // не-симлинк: поле = путь записи без мистики (на машине разработчика
+        // ~/.local/bin/claude — ссылка, поэтому здесь только песочница)
+        let dir = try sandboxDir("lr45-plain2")
+        let plain = dir + "/tool"
+        FileManager.default.createFile(atPath: plain, contents: Data())
+        let e = try buildEditor(AppRule(name: "tool", path: plain,
+                                        includeChildren: false, isCLI: true))
+        // /var→/private — нормализация разрешающего слоя допустима, имя — наше
+        let shown = try pathField(e).stringValue
+        XCTAssertTrue(shown.hasSuffix("/tool"), shown)
+    }
+
+    func testResolvedPathUnderMaskFieldInChain() throws {
+        // геометрия LR-4: поле встроено в цепочку между маской и подсказкой
+        let e = try buildEditor(cliRule())
+        let content = try XCTUnwrap(e.window.contentView)
+        let mask = try XCTUnwrap(content.descendantMarked("ame-mask"))
+        let path = try XCTUnwrap(content.descendantMarked("ame-path"))
+        let hint = try XCTUnwrap(content.descendantMarked("ame-hint"))
+        XCTAssertLessThan(path.frame.minY, mask.frame.minY - 1, "поле не ПОД маской")
+        XCTAssertGreaterThan(path.frame.maxY, hint.frame.minY, "поле не НАД подсказкой")
+    }
+
     // MARK: - позиция окна (урок ревью Геннадия №2, повторил на новом диалоге)
 
     func testDialogOpensCenteredNotInBottomLeftCorner() throws {

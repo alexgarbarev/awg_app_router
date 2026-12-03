@@ -16,6 +16,10 @@ final class AppMatcherEditor: NSObject, NSWindowDelegate {
 
     private let nameField = FirstMouseTextField(string: "")
     private let maskField = FirstMouseTextField(string: "")
+    /// LR-45: реальный путь бинаря (взгляд ядра после разрешения симлинков) —
+    /// readonly и selectable: отсюда копируют в маску, не гадая, во что
+    /// разворачивается ссылка. Не поле ввода — менять ядру нечего.
+    private let pathField = NSTextField(string: "")
     private let hintLabel = NSTextField(wrappingLabelWithString: "")
     private let okButton = NSButton(title: "Сохранить", target: nil, action: nil)
     private let autoButton = NSButton(title: "Как раньше (авто)", target: nil, action: nil)
@@ -74,13 +78,29 @@ final class AppMatcherEditor: NSObject, NSWindowDelegate {
         maskField.stringValue = initial.pattern ?? initial.autoMask
         maskField.placeholderString = initial.autoMask
         maskField.identifier = NSUserInterfaceItemIdentifier("ame-mask")
-        for f in [nameField, maskField] {
+
+        pathField.stringValue = (initial.path as NSString).resolvingSymlinksInPath
+        pathField.isEditable = false
+        pathField.isSelectable = true            // копируют именно отсюда
+        pathField.isBezeled = true
+        pathField.bezelStyle = .squareBezel
+        pathField.drawsBackground = true
+        pathField.backgroundColor = .controlBackgroundColor
+        pathField.focusRingType = .none
+        pathField.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        pathField.lineBreakMode = .byTruncatingMiddle
+        pathField.toolTip = "Путь, каким его видит ядро (proc_pidpath). Скопируйте "
+            + "каталог отсюда в маску — для симлинков именно он, а не путь записи."
+        pathField.identifier = NSUserInterfaceItemIdentifier("ame-path")
+
+        for f in [nameField, maskField, pathField] {
             f.translatesAutoresizingMaskIntoConstraints = false
         }
 
         let nameTitle = NSTextField(labelWithString: "Имя приложения")
         let maskTitle = NSTextField(labelWithString: "Маска совпадения (что матчит ядро)")
-        for l in [nameTitle, maskTitle] {
+        let pathTitle = NSTextField(labelWithString: "Реальный путь бинаря (то, что видит ядро)")
+        for l in [nameTitle, maskTitle, pathTitle] {
             l.font = .systemFont(ofSize: 11, weight: .semibold)
             l.translatesAutoresizingMaskIntoConstraints = false
         }
@@ -115,7 +135,8 @@ final class AppMatcherEditor: NSObject, NSWindowDelegate {
         buttons.identifier = NSUserInterfaceItemIdentifier("ame-buttons")
 
         let content = NSView()
-        for v in [nameTitle, nameField, maskTitle, maskField, hintLabel, buttons] as [NSView] {
+        for v in [nameTitle, nameField, maskTitle, maskField, pathTitle, pathField,
+                  hintLabel, buttons] as [NSView] {
             content.addSubview(v)
         }
         NSLayoutConstraint.activate([
@@ -133,7 +154,14 @@ final class AppMatcherEditor: NSObject, NSWindowDelegate {
             maskField.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: Self.margin),
             maskField.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -Self.margin),
 
-            hintLabel.topAnchor.constraint(equalTo: maskField.bottomAnchor, constant: 12),
+            pathTitle.topAnchor.constraint(equalTo: maskField.bottomAnchor, constant: 12),
+            pathTitle.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: Self.margin),
+
+            pathField.topAnchor.constraint(equalTo: pathTitle.bottomAnchor, constant: 4),
+            pathField.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: Self.margin),
+            pathField.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -Self.margin),
+
+            hintLabel.topAnchor.constraint(equalTo: pathField.bottomAnchor, constant: 12),
             hintLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: Self.margin),
             hintLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -Self.margin),
 

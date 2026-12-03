@@ -135,12 +135,6 @@ final class Store {
         save()
     }
 
-    func setIncludeChildren(_ value: Bool, at index: Int) {
-        guard apps.indices.contains(index) else { return }
-        apps[index].includeChildren = value
-        save()
-    }
-
     func setProcessTree(_ value: Bool, at index: Int) {
         guard apps.indices.contains(index) else { return }
         apps[index].processTree = value

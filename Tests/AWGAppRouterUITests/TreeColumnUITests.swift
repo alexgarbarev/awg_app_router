@@ -64,22 +64,19 @@ final class TreeColumnUITests: XCTestCase {
         XCTAssertTrue(Store.shared.apps[0].processTree, "тумбл не долетел до Store")
     }
 
-    func testKidsColumnStillDashForCLI() throws {
-        func walk(_ v: NSView) -> NSTableView? {
-            if let t = v as? NSTableView,
-               t.tableColumns.contains(where: { $0.identifier.rawValue == "kids" }) { return t }
-            for s in v.subviews { if let f = walk(s) { return f } }
-            return nil
+    func testKidsColumnGoneHelpersAlwaysMatch() throws {
+        // LR-45: тумбл «Хелперы» убран из таблицы — бандл всегда матчится
+        // целиком (настройка молча не работала бы: поведение выведено из пути)
+        func walk(_ v: NSView, into acc: inout [NSTableView]) {
+            if let t = v as? NSTableView { acc.append(t) }
+            for s in v.subviews { walk(s, into: &acc) }
         }
-        let t = try XCTUnwrap(win.contentView.flatMap(walk))
-        let col = try XCTUnwrap(t.tableColumns.first { $0.identifier.rawValue == "kids" })
-        let cellView = try XCTUnwrap(vc.tableView(t, viewFor: col, row: 0))
-        func label(_ v: NSView) -> NSTextField? {
-            if let f = v as? NSTextField { return f }
-            for s in v.subviews { if let f = label(s) { return f } }
-            return nil
+        var tables: [NSTableView] = []
+        if let c = win.contentView { walk(c, into: &tables) }
+        XCTAssertFalse(tables.isEmpty)
+        for t in tables {
+            XCTAssertFalse(t.tableColumns.contains { $0.identifier.rawValue == "kids" },
+                           "колонка «Хелперы» должна быть удалена (LR-45)")
         }
-        XCTAssertEqual(label(cellView)?.stringValue, "—",
-            "атрибуция потомков — GUI-механика, у CLI колонка остаётся «—»")
     }
 }
