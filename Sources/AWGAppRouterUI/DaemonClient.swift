@@ -329,6 +329,15 @@ public final class DaemonClient {
         proto == appRouterProtocolVersion
     }
 
+    /// G-14: два отказа выглядят по-разному: «старый демон» (протоколKnown,
+    /// ниже v19) vs «протокол ещё неизвестен» (до первого снимка) — второе
+    /// самолечится, как только ответ придёт, и пугать «обновить демон» там стыдно
+    private static func v19Refusal(proto: String?) -> String {
+        (proto == nil || proto == "0")
+            ? NSLocalizedString("демон ещё не ответил ни разу — чуть позже повторите (или «⟳ Обновить демон»)", comment: "")
+            : NSLocalizedString("демон не знает эту команду — «⟳ Обновить демон»", comment: "")
+    }
+
     /// «Подробные логи» (Настройки): включить/выключить трассировку демона.
     func setVerboseLogging(_ on: Bool, completion: @escaping (Bool, String) -> Void) {
         traceSend("setVerboseLogging(\(on ? "on" : "off"))")
@@ -338,7 +347,8 @@ public final class DaemonClient {
             return
         }
         guard Self.supportsV19(proto: cachedDaemonProto) else {
-            let m = NSLocalizedString("демон не знает эту команду — «⟳ Обновить демон»", comment: "")
+            let m = Self.v19Refusal(proto: cachedDaemonProto)
+            if cachedDaemonProto == nil { status(from: "v19-gate") { _ in } }  // снимок подтянет proto
             traceNo("setVerboseLogging: \(m)")
             completion(false, m)
             return
@@ -367,7 +377,8 @@ public final class DaemonClient {
             return
         }
         guard Self.supportsV19(proto: cachedDaemonProto) else {
-            let m = "демон не знает эту команду — «⟳ Обновить демон»"
+            let m = Self.v19Refusal(proto: cachedDaemonProto)
+            if cachedDaemonProto == nil { status(from: "v19-gate") { _ in } }
             traceNo("exportDiagnostics: \(m)")
             completion(false, m)
             return

@@ -155,4 +155,70 @@ final class LR32DiagnosticsBundleTests: XCTestCase {
         XCTAssertNotEqual(DaemonState(verboseLogging: true).fingerprint,
                           DaemonState(verboseLogging: false).fingerprint)
     }
+
+    // MARK: - триаж прогона №7: единые гейты (G-1/G-3/G-4/G-11/G-17)
+
+    func testSanitizedMasksEverySection() {
+        // ни одна секция не уезжает голой: даже config-safe/probes/summary,
+        // где генератор маску НЕ применял (G-3), после гейта без IPv4
+        let sections: [(file: String, text: String)] = [
+            ("config-safe.txt", "mode = running\nname=Офис 10.20.30.40 enabled=true\n"),
+            ("probes.csv", "epoch,probe,curl_exit,lat_ms,http\n17,tun:A 192.0.2.7,0,12,OK\n"),
+            ("summary.txt", "трактовка 198.51.100.1\n"),
+            ("meta.txt", "уже маскировано: [IP]\n"),
+        ]
+        let out = DiagnosticsBundle.sanitized(sections)
+        XCTAssertEqual(out.map(\.file), sections.map(\.file))
+        for s in out {
+            XCTAssertNil(s.text.range(of: #"\b\d{1,3}(\.\d{1,3}){3}\b"#, options: .regularExpression),
+                         "секция \(s.file) уехала с незамаскированным IPv4")
+            XCTAssertTrue(s.text.contains("[IP]"), "\(s.file): маска не применена вовсе")
+        }
+    }
+
+    func testSanitizedDropsFilesOutsideManifest() {
+        let out = DiagnosticsBundle.sanitized([
+            ("config.json", "{\"api-secret\":...}"),
+            ("meta.txt", "ok"),
+        ])
+        XCTAssertEqual(out.map(\.file), ["meta.txt"],
+                       "файл вне манифеста обязан отсекаться на гейте")
+    }
+
+    func testMaskHostsKillsDomainsKeepsPorts() {
+        let raw = "ERROR dial api.example.com:443 failed: no such host; peer 10.66.0.2; v1.2.3.4:53"
+        let m = DiagnosticsBundle.maskIPv4(raw)
+        let h = DiagnosticsBundle.maskHosts(m)
+        XCTAssertFalse(h.contains("example.com"), "домен уехал в архив: \(h)")
+        XCTAssertTrue(h.contains("[хост]:443"), "порт обязан пережить маску: \(h)")
+        XCTAssertFalse(h.contains("10.66.0.2"),
+                       "IPv4 срезан ещё maskIPv4 — до maskHosts голым не доходит")
+        XCTAssertTrue(h.contains("[IP]"), h)
+        XCTAssertTrue(h.contains("v1.2.3.4:53"),
+                      "номер версии с буквенным префиксом не должен ни режется")
+        // версии без букв (1.2.3) и слова без точек не режутся
+        XCTAssertEqual(DiagnosticsBundle.maskHosts("amnezia-box 1.11.1 ok"),
+                       "amnezia-box 1.11.1 ok")
+    }
+
+    func testPmsetSleepFilterIsAlternativeNotLiteral() {
+        let lines = [
+            "2026-12-03 02:00:00 +0300 Sleep     Entering Sleep State",
+            "2026-12-03 02:05:00 +0300 DarkWake  DarkWake from Deep Idle",
+            "2026-12-03 02:06:00 +0300 Wake      Wake from SMC",
+            "2026-12-03 02:07:00 +0300 ClientDied networkd",
+        ]
+        let kept = DiagnosticsBundle.pmsetSleepFilter(lines)
+        XCTAssertEqual(kept.count, 3, "G-1: литерал «sleep |wake |darkwake» резал всё, секция была мёртвой")
+        XCTAssertFalse(kept.contains { $0.contains("ClientDied") })
+    }
+
+    func testProbeRowSanitizesUserNames() {
+        // G-11: имя сервера «А, Б\n1» ломало колонки CSV
+        let row = DiagnosticsBundle.probeRow(Date(timeIntervalSince1970: 17),
+                                            name: "tun:А, Б\n1", exit: 0, latMs: "5", http: "OK")
+        XCTAssertEqual(row.split(separator: ",").count, 5, "лишние запятые в CSV: \(row)")
+        XCTAssertFalse(row.contains("\n"))
+        XCTAssertTrue(row.contains("А; Б 1"), row)
+    }
 }

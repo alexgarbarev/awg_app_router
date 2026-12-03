@@ -114,13 +114,15 @@ public final class SettingsWindow: NSObject {
                 : NSLocalizedString("После перезагрузки будет тюрьма (серверы выключены) — подключение вручную.", comment: "")
             // LR-32: подробные логи — истина только у демона (зеркала нет:
             // без демона файл-гейт некому ни создать, ни прочитать)
+            let holdError = self.verboseErrorAt.map { Date().timeIntervalSince($0) < 20 } ?? false
             if let st {
                 self.verboseCheck.isEnabled = true
                 self.verboseCheck.state = st.verboseLogging ? .on : .off
+                guard !holdError else { return }   // hint остаётся: причина важнее generic-текста
                 self.verboseHint.stringValue = st.verboseLogging
                     ? NSLocalizedString("Демон пишет трассировку XPC/снимков в свой журнал; debug-уровень ядра включится с ближайшего перезапуска. Оставь включённым, пока разбираем проблему.", comment: "")
                     : NSLocalizedString("Обычный режим: в журнале демона — только события и ошибки. Включи на время разбора проблемы (архив — в «Диагностике»).", comment: "")
-            } else {
+            } else if !holdError {
                 self.verboseHint.stringValue = NSLocalizedString("Демон не отвечает — состояние подробных логов неизвестно.", comment: "")
             }
         }
@@ -226,6 +228,11 @@ public final class SettingsWindow: NSObject {
 
     // MARK: - подробные логи (LR-32)
 
+    /// G-14: причина отказа (демон стар/не отвечает) жила ровно до ближайшего
+    /// асинхронного refresh-колбэка — тот ставил generic-текст, и пользователь
+    /// терял «почему». Держим ошибку 20 с: за это время refresh hint не трогает
+    private var verboseErrorAt: Date?
+
     /// Флаг живёт у демона (файл-гейт). Галка ничего не рвёт и не рестартит —
     /// confirm не нужен; при отказе откатываемся по снимку (refresh).
     @objc private func verboseToggled() {
@@ -233,14 +240,17 @@ public final class SettingsWindow: NSObject {
         let wantOn = verboseCheck.state == .on
         setBusy(true)
         verboseHint.stringValue = NSLocalizedString("Сохраняем…", comment: "")
+        verboseErrorAt = nil   // свежее намерение — старая ошибка не держит hint
         DaemonClient.shared.setVerboseLogging(wantOn) { [weak self] ok, msg in
             guard let self else { return }
             self.setBusy(false)
-            self.refresh()
             if !ok {
                 self.verboseCheck.state = wantOn ? .off : .on   // до refresh с disks
                 self.verboseHint.stringValue = msg
+                self.verboseErrorAt = Date()                    // G-14: не дать refresh затереть причину
+                return
             }
+            self.refresh()
         }
     }
 

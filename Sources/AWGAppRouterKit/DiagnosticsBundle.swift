@@ -5,8 +5,9 @@ import Foundation
 /// СЫЛКИ человеку (мессенджер/почта), поэтому все правила «что входит, что
 /// никогда» живут тут и покрыты тестами. Эталон — spike/diag-dump.sh
 /// (работает на машинах коллег с 1.1.1): все IPv4 → [IP]; box-лог — только
-/// сетевая механика; серверы — имена без ключей и адресов; списки — счётчики
-/// без доменов; api.secret/ключи/config.json в архив не едут никогда.
+/// сетевая механика, домены из него → [хост]; серверы — имена без ключей и
+/// адресов; списки — счётчики без доменов; api.secret/ключи/config.json
+/// в архив не едут никогда. Единый гейт записи — sanitized() (прогон №7).
 public enum DiagnosticsBundle {
     public static let ipPlaceholder = "[IP]"
 
@@ -65,7 +66,12 @@ public enum DiagnosticsBundle {
 
     public static func probeRow(_ ts: Date, name: String, exit: Int,
                                 latMs: String, http: String) -> String {
-        "\(Int(ts.timeIntervalSince1970)),\(name),\(exit),\(latMs),\(http)"
+        // G-11: имя сервера/списка — пользовательское; запятая или перевод
+        // строки внутри разрушали бы CSV (его читают awk и руки)
+        let safe = name.replacingOccurrences(of: ",", with: ";")
+                       .replacingOccurrences(of: "\n", with: " ")
+                       .replacingOccurrences(of: "\r", with: " ")
+        return "\(Int(ts.timeIntervalSince1970)),\(safe),\(exit),\(latMs),\(http)"
     }
 
     /// {"delay":42} — вердикт туннельного зонда; timeout-ответ ядра
@@ -107,4 +113,38 @@ public enum DiagnosticsBundle {
     public static let includedFiles = ["meta.txt", "config-safe.txt", "probes.csv",
                                        "snapshots.txt", "daemon-log.tail",
                                        "box-log.tail", "summary.txt"]
+
+    // MARK: - LR-32 триаж (прогон №7): единые гейты обезвреживания
+
+    /// Точка отказа №2 (после генераторов секций): в запись идут ТОЛЬКО
+    /// файлы из манифеста, и КАЖДЫЙ текст проходит maskIPv4 повторно
+    /// (идемпотентно для уже маскированных). Тест на ней и доказывает,
+    /// что ни одна секция не уезжает в архив голой (G-3/G-17)
+    public static func sanitized(_ sections: [(file: String, text: String)]) -> [(file: String, text: String)] {
+        sections.filter { includedFiles.contains($0.file) }
+                .map { ($0.file, maskIPv4($0.text)) }
+    }
+
+    /// G-4: домены вexcerpt box-лога (ERROR «no such host» и т.п.) — тот же
+    /// закон приватности, что у IPv4: хост-подобные токены (≥1 буквенная
+    /// метка, ≥1 точка) режутся в [хост]. Голые IPv4 сюда не попадают —
+    /// их уже снял maskIPv4; версии/порты не трогает
+    private static let hostre = try? NSRegularExpression(
+        pattern: "\\b[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9-]*[A-Za-z][A-Za-z0-9-]*)+\\b")
+
+    public static func maskHosts(_ text: String) -> String {
+        guard let re = hostre else { return text }
+        return re.stringByReplacingMatches(in: text, options: [],
+                                           range: NSRange(location: 0, length: text.utf16.count),
+                                           withTemplate: "[хост]")
+    }
+
+    /// G-1: фильтр pmset -g log — альтернатива, а не литерал (в скрипте
+    /// grep -Ei 'sleep|wake|darkwake'; darkwake покрается «wake»)
+    public static func pmsetSleepFilter(_ lines: [String]) -> [String] {
+        lines.filter { line in
+            let l = line.lowercased()
+            return l.contains("sleep") || l.contains("wake")
+        }
+    }
 }

@@ -434,8 +434,6 @@ final class Supervisor {
         publishNow()
     }
 
-    /// Рубильник из «Настроек»: подключить нужные серверы при старте системы.
-    /// Применяется не сейчас, а на следующем boot демона — флаг только храним.
     /// LR-32: рубильник подробных логов (галочка «Подробные логи» в
     /// Настройках — тот же гейт-файл, что sudo touch делает руками).
     /// Демон-трасса и push-строки появляются СРАЗУ (stat на каждый вызов);
@@ -456,6 +454,8 @@ final class Supervisor {
                   : "выключено: в журнале демона только события и ошибки"
     }
 
+    /// Рубильник из «Настроек»: подключить нужные серверы при старте системы.
+    /// Применяется не сейчас, а на следующем boot демона — флаг только храним.
     func setAutoConnect(on: Bool) -> String {
         // F-3 (ревью 28.11): в тюрьме флаг не включаем — иначе порядок кликов
         // (тюрьма → Настройки → ребут) обходит MAJ-4: boot тихо поднимет серверы.
@@ -1045,9 +1045,12 @@ final class Supervisor {
             }
             // ядро требует IP в peer address (хост = FATAL на старте, check не ловит)
             guard let ip = EndpointResolver.address(for: p.endpointHost) else {
-                if spec.enabled { unresolved.append("\(spec.name) (\(p.endpointHost))") }
-                NSLog("awgapprouterd: сервер %@: %@ не разрешился в IP — пропускаю",
-                    spec.id, p.endpointHost)
+                // G-2 (прогон №7): hostname эндпоинта НЕЛЬЗЯ ни в lastError
+                // (он едет в daemon-log → архив LR-32, а маска режет только
+                // IPv4), ни в NSLog — домен сервера утекал в «пришли без страха»
+                if spec.enabled { unresolved.append("«\(spec.name)»") }
+                NSLog("awgapprouterd: сервер %@: endpoint не разрешился в IP — пропускаю",
+                    spec.id)
                 continue
             }
             usedLock.lock(); usedIPs[spec.id] = ip; usedLock.unlock()

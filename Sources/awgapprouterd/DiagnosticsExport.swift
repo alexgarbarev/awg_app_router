@@ -12,8 +12,9 @@ import Darwin
 /// capture() (pipe-чтение до wait, watchdog 8 с), I/O вне applyQ/eventQ —
 /// вызывается только с XPC-очереди (userInitiated). Временная папка —
 /// 0700 root в /private/tmp; на стол архив кладётся через O_EXCL|O_NOFOLLOW
-/// (same-user малварь не подложит симлинк «diag-<ts>.tar.gz», по которому
-/// root затёр бы чужой файл) и передаётся владельцу через fchown.
+/// (final-компонент защищён; подмена САМОГО каталога Desktop симлинком —
+/// осознанно принятый риск того же класса, что малварь от имени юзера — G-12)
+/// и передаётся владельцу через fchown с проверкой результата.
 extension Supervisor {
     struct DiagResult { let ok: Bool; let msg: String }
 
@@ -21,6 +22,7 @@ extension Supervisor {
         guard let user = Self.diagConsoleUser() else {
             return DiagResult(ok: false, msg: "не нашёл консольного пользователя (/dev/console)")
         }
+        let t0 = Date()   // G-8: внутренний бюджет — до GUI-таймаута (120 с)
         let fm = FileManager.default
         let now = Date()
         let name = DiagnosticsBundle.dirName(ts: now)
@@ -33,10 +35,21 @@ extension Supervisor {
         } catch {
             return DiagResult(ok: false, msg: "рабочая папка уже занята — подожди секунду и повтори")
         }
+        // G-15: архив пишется НЕ внутрь архивируемого дерева (поведение bsdtar
+        // при self-inclusion не верифицировано) — соседняя 0700 папка
+        let pack = dir + "-pack"
+        do {
+            try fm.createDirectory(atPath: pack, withIntermediateDirectories: false,
+                                   attributes: [.posixPermissions: 0o700])
+        } catch {
+            try? fm.removeItem(atPath: dir)
+            return DiagResult(ok: false, msg: "не удалось создать staging — повтори")
+        }
+        defer { try? fm.removeItem(atPath: dir); try? fm.removeItem(atPath: pack) }
         var contents: [(file: String, text: String)] = [
-            ("meta.txt", metaSection(now: now)),
+            ("meta.txt", metaSection(now: now, t0: t0)),
             ("config-safe.txt", configSafeSection(now: now)),
-            ("probes.csv", probeRound(now: now)),
+            ("probes.csv", probeRound(now: now, t0: t0)),
             ("snapshots.txt", snapshotsSection()),
             ("daemon-log.tail", Self.maskedTail(path: Paths.daemonLog, maxBytes: 2_000_000,
                                                 boxFilter: false)),
@@ -48,18 +61,31 @@ extension Supervisor {
             + "трактовка: tun:* падают при живом direct-gstatic = мёртвый туннель\n"
             + "(если всё живо — симптома сейчас нет; укажи, когда он был)\n"
         contents.append(("summary.txt", summary))
-        for item in contents where DiagnosticsBundle.includedFiles.contains(item.file) {
+        // G-3/G-17: единый гейт — в запись идут только файлы манифеста, и
+        // КАЖДЫЙ текст повторно проходит maskIPv4 (идемпотентно для уже
+        // маскированных секций; config-safe/probes/summary были голыми)
+        contents = DiagnosticsBundle.sanitized(contents)
+        for item in contents {
             let p = dir + "/" + item.file
-            try? Data(item.text.utf8).write(to: URL(fileURLWithPath: p), options: .atomic)
-            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: p)
+            do {   // G-5: тихая try? рождала «успешный» неполный архив
+                try Data(item.text.utf8).write(to: URL(fileURLWithPath: p), options: .atomic)
+                try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: p)
+            } catch {
+                return DiagResult(ok: false, msg: "не удалось записать секцию \(item.file) — повтори")
+            }
         }
 
         // tar пишёт в НАШУ 0700 папку (чужие пути не трогаем вовсе)
-        let archTmp = dir + "/.archive.tar.gz"
-        _ = capture("/usr/bin/tar", ["-C", "/private/tmp", "-czf", archTmp, name])
-        defer { try? fm.removeItem(atPath: dir) }   // staging root-ved, чужим не нужен
-        guard let src = FileHandle(forReadingAtPath: archTmp) else {
+        let archTmp = pack + "/out.tar.gz"
+        // G-5/G-15: exit-код tar обязан быть проверен (capture() его глотает);
+        // выходной файл — вне архивируемого дерева (pack, не dir)
+        guard Self.runChecked("/usr/bin/tar", ["-C", "/private/tmp", "-czf", archTmp, name]),
+              let sz = (try? fm.attributesOfItem(atPath: archTmp))?[.size] as? Int, sz > 0
+        else {
             return DiagResult(ok: false, msg: "tar не выдал архив (диск? перегрузка) — повтори")
+        }
+        guard let src = FileHandle(forReadingAtPath: archTmp) else {
+            return DiagResult(ok: false, msg: "архив пропал сразу после сборки — повтори")
         }
         defer { try? src.close() }
         let base = fm.fileExists(atPath: user.home + "/Desktop")
@@ -75,23 +101,57 @@ extension Supervisor {
                 return DiagResult(ok: false, msg: "не удалось создать файл на Рабочем столе (errno \(errno))")
             }
             var ok = true
-            while true {
-                guard let chunk = try? src.read(upToCount: 131_072), !chunk.isEmpty else { break }
-                let written = chunk.withUnsafeBytes { b in
+            var why = "запись архива оборвалась (диск?)"
+            while ok {
+                // G-5: раньше ошибка чтения = тихий EOF (try? → nil → break
+                // → ok=true → «сохранено» на обрезанный архив)
+                let chunk: Data?
+                do { chunk = try src.read(upToCount: 131_072) }
+                catch { ok = false; why = "чтение архива дало ошибку (errno \(errno))"; break }
+                guard let c = chunk, !c.isEmpty else { break }   // настоящий EOF
+                let written = c.withUnsafeBytes { b in
                     Darwin.write(fd, b.baseAddress, b.count)
                 }
-                if written != chunk.count { ok = false; break }
+                if written != c.count { ok = false; why = "диск на Рабочем столе не принял данные" }
             }
-            _ = fchown(fd, user.uid, user.gid)
+            // G-6: root-файл 0600 без смены владельца = «сохранено», которое
+            // нельзя открыть; честный отказ вместо тихого мусора на столе
+            if ok && fchown(fd, user.uid, user.gid) != 0 {
+                ok = false
+                why = "не удалось передать архив владельцу (errno \(errno))"
+            }
             Darwin.close(fd)
             guard ok else {
                 try? fm.removeItem(atPath: dest)
-                return DiagResult(ok: false, msg: "запись архива оборвалась (диск?) — повтори")
+                return DiagResult(ok: false, msg: why + " — повтори")
             }
-            NSLog("awgapprouterd: диагностика: архив сохранён (%@)", name + ".tar.gz")
+            NSLog("awgapprouterd: диагностика: архив сохранён (%@, %d с)", name + ".tar.gz",
+                  Int(Date().timeIntervalSince(t0)))
             return DiagResult(ok: true, msg: dest)
         }
         return DiagResult(ok: false, msg: "на Рабочем столе уже лежит 5 архивов этого имени — разберись и повтори")
+    }
+
+    /// subprocess с проверкой exit-кода (tar; stdout/stderr в nullDevice —
+    /// пайпов нет, дисциплина capture() про чтение до wait не применима)
+    private static func runChecked(_ exe: String, _ args: [String]) -> Bool {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: exe)
+        proc.arguments = args
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        do { try proc.run() } catch { return false }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 15) {
+            if proc.isRunning { proc.terminate() }
+        }
+        proc.waitUntilExit()
+        return proc.terminationStatus == 0
+    }
+
+    /// G-8: мягкий внутренний бюджет экспорта — GUI ждёт 120 с; дольше 100 с
+    /// тянуть смысла нет, остатки зондов помечаются, а не молчат
+    private static func overBudget(_ t0: Date) -> Bool {
+        Date().timeIntervalSince(t0) > 100
     }
 
     // MARK: - секции архива
@@ -107,21 +167,41 @@ extension Supervisor {
         return (st.st_uid, pw.pointee.pw_gid, String(cString: pw.pointee.pw_dir))
     }
 
-    /// хвост файла логов → (для box — фильтр сетевой механики) → маска IPv4.
-    /// Файл не читается (нет/прав нет) — честная заглушка, не пустая тишина
+    /// хвост файла логов → (для box — фильтр сетевой механики + маска
+    /// доменов) → маска IPv4. G-16: читаем по seek от конца, а не файл целиком
+    /// (недельный verbose-лог не должен ложиться в RAM root-демона);
+    /// G-7: декод lossy — битой байт не превращает секцию в ложь
+    /// «(не удалось прочитать)» (скрипт-эталон терпим к байтам: tail -c/grep -a)
     private static func maskedTail(path: String, maxBytes: Int, boxFilter: Bool) -> String {
-        guard let raw = try? String(contentsOfFile: path, encoding: .utf8) else {
+        guard let fh = FileHandle(forReadingAtPath: path) else {
             return "(не удалось прочитать \(path))\n"
         }
-        var text = DiagnosticsBundle.tail(raw, maxBytes: maxBytes)
+        defer { try? fh.close() }
+        var text: String
+        do {
+            let size = try fh.seekToEnd()
+            let start = size > UInt64(maxBytes) ? size - UInt64(maxBytes) : 0
+            try fh.seek(toOffset: start)
+            let data = fh.readDataToEndOfFile()
+            text = String(decoding: data, as: UTF8.self)          // lossy
+            if start > 0, let nl = text.firstIndex(of: "\n") {   // осколок строки на границе
+                text = String(text[text.index(after: nl)...])
+            }
+        } catch {
+            return "(не удалось прочитать \(path))\n"
+        }
         if boxFilter {
             text = DiagnosticsBundle.boxLogExcerpt(text)
             text = DiagnosticsBundle.tail(text, maxBytes: 500_000)
+            // G-4: ERROR/WARN-строки ядра содержат FQDN («no such host» и
+            // пр.) — обещание «посещённые домены не едут» держится только
+            // с этой маской; голые IPv4 уже сняты ниже
+            text = DiagnosticsBundle.maskHosts(text)
         }
         return DiagnosticsBundle.maskIPv4(text) + "\n"
     }
 
-    private func metaSection(now: Date) -> String {
+    private func metaSection(now: Date, t0: Date) -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd HH:mm:ss Z"
@@ -133,14 +213,15 @@ extension Supervisor {
         s += capture("/usr/bin/uptime", [])
         let pkgs = capture("/usr/sbin/pkgutil", ["--pkgs"])
             .split(separator: "\n").filter { $0.lowercased().contains("awg") }
-        for p in pkgs {
+        for p in pkgs where !Self.overBudget(t0) {   // G-8: pkgutil по 8 с на пакет
             s += capture("/usr/sbin/pkgutil", ["--pkg-info", String(p)])
         }
         s += "--- pmset custom ---\n" + capture("/usr/bin/pmset", ["-g", "custom"])
-        let sleepLog = capture("/usr/bin/pmset", ["-g", "log"])
-            .split(separator: "\n")
-            .filter { $0.range(of: "sleep |wake |darkwake", options: [.caseInsensitive]) != nil }
-            .suffix(100)
+        // G-1: раньше фильтр был ЛИТЕРАЛОМ «sleep |wake |darkwake» (в скрипте
+        // grep -Ei, а не подстрочник) — секция сна всегда выходила пустой
+        let sleepLog = DiagnosticsBundle.pmsetSleepFilter(
+                capture("/usr/bin/pmset", ["-g", "log"]).split(separator: "\n").map(String.init)
+            ).suffix(100)
         s += "--- сон/пробуждение (последние) ---\n" + sleepLog.joined(separator: "\n") + "\n"
         if let v = clashAPIGet("/version") { s += "clash_api=\(v.prefix(300))\n" }
         return DiagnosticsBundle.maskIPv4(s)
@@ -154,8 +235,10 @@ extension Supervisor {
         s += "global_choice = \(globalChoice)\n"
         s += "enabled = \(fm.fileExists(atPath: Paths.enabledFlag) ? "есть" : "нет")\n"
         s += "autoconnect = \(fm.fileExists(atPath: Paths.autoConnect) ? "есть" : "нет")\n"
-        // off-ack — только факт и возраст: это ОДНОРАЗОВЫЙ токен выключения,
-        // его содержимое/свежесть в архиве = подсказка атакующему
+        // off-ack — только факт и возраст (НЕ содержимое: токен одноразовый,
+        // в архив он не едет ни в каком виде). Возраст — намеренно: для
+        // поддержки «когда именно защита падала» ценнее риска подсказки;
+        // кто захочет скрыть — просто не жмёт «Сохранить диагностику» (G-13)
         if let attrs = try? fm.attributesOfItem(atPath: Paths.offToken),
            let mtime = attrs[.modificationDate] as? Date {
             s += "off-ack = есть (\(Int(now.timeIntervalSince(mtime))) с назад)\n"
@@ -174,11 +257,16 @@ extension Supervisor {
     /// симптоме). Порядок: direct → списки → туннели (ядро). Результат
     /// списочных зондов записывается ПО ИМЕНИ СПИСКА: домены из архива
     /// не светим (тот же закон, что у box-лога)
-    private func probeRound(now: Date) -> String {
+    private func probeRound(now: Date, t0: Date) -> String {
         var rows = [DiagnosticsBundle.probeCSVHeader]
         rows.append(Self.probeURL("direct-gstatic",
                                   "https://www.gstatic.com/generate_204", now: now))
         for l in loadLists().filter({ $0.enabled && !$0.domains.isEmpty }).prefix(3) {
+            if Self.overBudget(t0) {   // G-8: не превращать GUI в «демон молчит 2 мин»
+                rows.append(DiagnosticsBundle.probeRow(now, name: "note", exit: 0,
+                                                       latMs: "-", http: "BUDGET-LISTS"))
+                break
+            }
             let host = l.domains[0].replacingOccurrences(of: "*.", with: "")
                           .trimmingCharacters(in: CharacterSet(charactersIn: "."))
             guard !host.isEmpty else { continue }
@@ -193,7 +281,16 @@ extension Supervisor {
                 return t == "awg" || t == "wireguard"
             }.sorted { $0.key < $1.key }
             for (tname, _) in tun {
-                let enc = tname.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? tname
+                if Self.overBudget(t0) {
+                    rows.append(DiagnosticsBundle.probeRow(now, name: "note", exit: 0,
+                                                           latMs: "-", http: "BUDGET-TUN"))
+                    break
+                }
+                // G-10: .urlPathAllowed оставляет «?/» — имя туннеля с ними
+                // ломало query зонда; паритет со скриптом: safe = unreserved
+                let enc = tname.addingPercentEncoding(
+                    withAllowedCharacters: CharacterSet(charactersIn:
+                        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")) ?? tname
                 let t0 = Date()
                 // ядро само гонит generate_204 ЧЕРЕЗ сервер — зонд не зависит
                 // от списков и приложений (главный вопрос «туннель мёртв?»)
