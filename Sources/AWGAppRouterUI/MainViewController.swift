@@ -1776,6 +1776,31 @@ public final class MainViewController: NSViewController {
         return copy
     }
 
+    /// LR-44: индикатор здоровья в колонке имени. ⚠ оранжевый — авто-условие
+    /// промахивается по симлинку (LR-43: ядро видит versions/<n>, трафик
+    /// уходит «в остальной» незамеченным); ✎ синий — ручная маска работает
+    /// (это настройка, не поломка). Выключенная строка молчит: её правила
+    /// в конфиге нет — указывать не на что.
+    static func appMatchBadge(for app: AppRule, resolved: String)
+        -> (glyph: String, color: NSColor, tip: String)? {
+        guard app.enabled else { return nil }
+        switch app.matchHealth(resolvedPath: resolved) {
+        case .autoOk:
+            return nil
+        case .custom(let mask):
+            return ("✎", .systemBlue,
+                    "Ручное правило совпадения (маска):\n\(mask)\n"
+                    + "Двойной клик по строке — изменить.")
+        case .autoSlips(let r):
+            let suggested = (r as NSString).deletingLastPathComponent + "/*"
+            return ("⚠", .systemOrange,
+                    "Бинар за симлинком — ядро видит его как «\(r)» и автоматическое "
+                    + "условие мимо него промахнётся: трафик уйдёт «в остальной».\n"
+                    + "Двойной клик по строке — задайте маску реальному каталогу, "
+                    + "например: \(suggested)")
+        }
+    }
+
     /// контейнер ячейки: заполняет строку на всю высоту и центрирует контент
     /// по вертикали — обычные вью, возвращённые из viewFor, NSTableView
     /// прижимает к верху строки (текст «прилипает» к верхней границе)
@@ -1822,7 +1847,24 @@ public final class MainViewController: NSViewController {
                     iv.widthAnchor.constraint(equalToConstant: 16),
                     iv.heightAnchor.constraint(equalToConstant: 16),
                 ])
-                let tf = NSTextField(labelWithString: app.name)
+                // LR-44: после имени — индикатор здоровья (⚠ авто промахивается
+                // по симлинку / ✎ ручная маска), тултип объясняет и подсказывает
+                let tf: NSTextField
+                if let b = Self.appMatchBadge(for: app,
+                        resolved: (app.path as NSString).resolvingSymlinksInPath) {
+                    let s = NSMutableAttributedString(
+                        string: app.name,
+                        attributes: [.font: NSFont.systemFont(ofSize: NSFont.systemFontSize),
+                                     .foregroundColor: NSColor.labelColor])
+                    s.append(NSAttributedString(string: " " + b.glyph, attributes: [
+                        .foregroundColor: b.color,
+                        .font: NSFont.systemFont(ofSize: 10, weight: .bold),
+                    ]))
+                    tf = NSTextField(labelWithAttributedString: s)
+                    tf.toolTip = b.tip
+                } else {
+                    tf = NSTextField(labelWithString: app.name)
+                }
                 tf.lineBreakMode = .byTruncatingTail
                 let stack = NSStackView(views: [iv, tf])
                 stack.orientation = .horizontal

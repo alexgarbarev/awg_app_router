@@ -61,6 +61,17 @@ public struct AppRule: Codable, Equatable, Identifiable {
         return path
     }
 
+    /// LR-44: здоровье строки для индикатора таблицы. Ручная маска — всегда
+    /// «custom» (это настройка, не поломка: процесс может жить где угодно,
+    /// сверять её с path записи смысла нет). Авто — ловит/промах по тому же
+    /// regex, что уйдёт в ядро; путь не существует — resolvingSymlinks вернул
+    /// строку, совпадение есть, ложной паники нет.
+    public func matchHealth(resolvedPath: String) -> AppMatchHealth {
+        if let m = pattern { return .custom(mask: m) }
+        return AWGProfileTools.matches(autoMask, path: resolvedPath)
+            ? .autoOk : .autoSlips(resolved: resolvedPath)
+    }
+
     /// Скомпилированный ручной паттерн (см. processConditions).
     private var manualRegex: String? {
         pattern.map { AWGProfileTools.wildcardToRegex($0) }
@@ -200,4 +211,15 @@ public enum AWGProfileTools {
         else { return false }
         return re.firstMatch(in: path, range: NSRange(path.startIndex..., in: path)) != nil
     }
+}
+
+/// LR-44: здоровье строки в таблице. Разрешённый путь (взгляд ядра,
+/// proc_pidpath) передаёт вызывающий — Kit без файловых систем, чисто.
+public enum AppMatchHealth: Equatable {
+    case autoOk
+    /// авто-условие промахивается: бинар за симлинком, basename которого
+    /// не имя записи (LR-43) — трафик уходит «в остальной» незамеченным
+    case autoSlips(resolved: String)
+    /// работает ручная маска (диалог LR-43) — это настройка, не авария
+    case custom(mask: String)
 }
