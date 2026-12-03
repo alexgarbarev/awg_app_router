@@ -1805,7 +1805,10 @@ final class Supervisor {
         let head = String(data: resp[..<range.lowerBound], encoding: .utf8) ?? ""
         // PUT отвечает 204 без тела — это успех
         guard head.contains(" 200 ") || head.contains(" 204 ") else { return nil }
-        return String(data: resp[range.upperBound...], encoding: .utf8)
+        // LR-42 (03.12): Go отдаёт большие streaming-ответы chunked без
+        // Content-Length (GET /connections на 30+ соединениях) — сырое тело
+        // не JSON, нужен декдер, иначе egressMap молча пустеет
+        return ClashHTTP.decodeBody(head: head, resp[range.upperBound...])
     }
 
     // MARK: - box-процесс
