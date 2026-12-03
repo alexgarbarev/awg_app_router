@@ -127,4 +127,70 @@ final class AppMatcherEditorTests: XCTestCase {
             prevLimit = v.frame.minY
         }
     }
+
+    // MARK: - позиция окна (урок ревью Геннадия №2, повторил на новом диалоге)
+
+    func testDialogOpensCenteredNotInBottomLeftCorner() throws {
+        let e = try buildEditor(cliRule())
+        let screen = e.window.screen ?? NSScreen.main!
+        XCTAssertGreaterThan(e.window.frame.origin.y, screen.frame.minY + 100,
+            "диалог лёг в левый нижний угол — забыт center() (урок ListEditor)")
+        XCTAssertLessThan(abs(e.window.frame.midX - screen.frame.midX), 2,
+            "диалог не отцентрован по горизонтали")
+    }
+
+    // MARK: - честность про симлинк: диалог обязан ПОКАЗАТЬ, что матчит ядро
+
+    private func sandboxDir(_ name: String) throws -> String {
+        let dir = NSTemporaryDirectory() + "awg-\(name)-\(getuid())"
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    func testSymlinkEntryHintShowsResolvedTarget() throws {
+        let dir = try sandboxDir("lr43-sym")
+        try FileManager.default.createDirectory(atPath: dir + "/versions",
+                                                withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: dir + "/versions/2.1.335", contents: Data())
+        let link = dir + "/claude"
+        try? FileManager.default.removeItem(atPath: link)
+        try FileManager.default.createSymbolicLink(atPath: link,
+                                                   withDestinationPath: "versions/2.1.335")
+        let e = try buildEditor(AppRule(name: "claude", path: link,
+                                        includeChildren: false, isCLI: true))
+        let hint = try XCTUnwrap(e.window.contentView?.descendantMarked("ame-hint") as? NSTextField).stringValue
+        XCTAssertTrue(hint.contains("Этот бинарь — симлинк"), "на симлинк-записи подсказка обязана это говорить:\n\(hint)")
+        XCTAssertTrue(hint.contains("2.1.335"), "и показывать реальный путь ядра:\n\(hint)")
+    }
+
+    func testSameBasenameSymlinkHintSaysAutoWorks() throws {
+        // симлинк, за которым то же имя: авто-маска */tool ловит разрешённый
+        // путь — подсказка обязана это сказать, а не пугать «не ловит»
+        let dir = try sandboxDir("lr43-same")
+        try FileManager.default.createDirectory(atPath: dir + "/opt",
+                                                withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: dir + "/opt/tool", contents: Data())
+        let link = dir + "/tool"
+        try? FileManager.default.removeItem(atPath: link)
+        try FileManager.default.createSymbolicLink(atPath: link,
+                                                   withDestinationPath: "opt/tool")
+        let e = try buildEditor(AppRule(name: "tool", path: link,
+                                        includeChildren: false, isCLI: true))
+        let hint = try XCTUnwrap(e.window.contentView?.descendantMarked("ame-hint") as? NSTextField).stringValue
+        XCTAssertTrue(hint.contains("ловит."), "должно сказать, что авто работает:\n\(hint)")
+        XCTAssertFalse(hint.contains("не ловит"), "без ложной паники:\n\(hint)")
+    }
+
+    func testPlainBinaryHintDoesNotLieAboutSymlink() throws {
+        let dir = try sandboxDir("lr43-plain")
+        let plain = dir + "/tool"
+        FileManager.default.createFile(atPath: plain, contents: Data())
+        let e = try buildEditor(AppRule(name: "tool", path: plain,
+                                        includeChildren: false, isCLI: true))
+        let hint = try XCTUnwrap(e.window.contentView?.descendantMarked("ame-hint") as? NSTextField).stringValue
+        // общий текст про «разрешение симлинков» упоминать обязан — врать
+        // нельзя про ЭТУ запись: специфической строки быть не должно
+        XCTAssertFalse(hint.contains("Этот бинарь — симлинк"),
+                       "обычный бинарь — ни слова про симлинк про него:\n\(hint)")
+    }
 }

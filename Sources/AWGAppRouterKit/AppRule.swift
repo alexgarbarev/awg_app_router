@@ -191,4 +191,13 @@ public enum AWGProfileTools {
         }
         return out + "$"
     }
+
+    /// Совпадение маски с полным путём — та же семантика, что у ядра
+    /// (анкоренный regex по разрешённому пути). Один источник правды для UI
+    /// и PidMatcher, чтобы подсказка диалога не расходилась с конфигом.
+    public static func matches(_ mask: String, path: String) -> Bool {
+        guard let re = try? NSRegularExpression(pattern: wildcardToRegex(mask))
+        else { return false }
+        return re.firstMatch(in: path, range: NSRange(path.startIndex..., in: path)) != nil
+    }
 }

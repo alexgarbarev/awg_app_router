@@ -85,11 +85,7 @@ final class AppMatcherEditor: NSObject, NSWindowDelegate {
             l.translatesAutoresizingMaskIntoConstraints = false
         }
 
-        hintLabel.stringValue = "Совпадение — по полному пути бинаря после разрешения "
-            + "симлинков.\n«*» — любая последовательность символов (включая «/»), «?» — "
-            + "любой один символ.\nНапример, /Users/me/.local/share/claude/* ловит все "
-            + "версии CLI за симлинком.\nПустая маска или «Как раньше» — автоматическое "
-            + "условие записи."
+        hintLabel.stringValue = Self.hint(for: initial)
         hintLabel.font = .systemFont(ofSize: 11)
         hintLabel.textColor = .secondaryLabelColor
         hintLabel.preferredMaxLayoutWidth = Self.dialogWidth - 2 * Self.margin
@@ -147,6 +143,44 @@ final class AppMatcherEditor: NSObject, NSWindowDelegate {
             buttons.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -16),
         ])
         window.contentView = content
+        // высота — по цепочке констрейнтов, а не на глаз: подсказка с
+        // симлинк-строкой длиннее базовой (фикс. 230 резал бы кнопки)
+        content.layoutSubtreeIfNeeded()
+        let fit = content.fittingSize.height
+        if fit > 0 { window.setContentSize(NSSize(width: Self.dialogWidth, height: fit)) }
+        // ревью Геннадия №2 (урок ListEditor): без center() AppKit роняет
+        // окно в левый нижний угол экрана
+        window.center()
+    }
+
+    /// Подсказка диалога. Для симлинк-записей — честно называет реальный
+    /// путь: именно его видит ядро (proc_pidpath), поэтому, например,
+    /// `*/claude` такую запись не ловит — компонент имени стал номером
+    /// версии. Для обычных бинарей ни слова про симлинк (не врать).
+    static func hint(for rule: AppRule) -> String {
+        var lines = [
+            "Совпадение — по полному пути бинаря после разрешения симлинков.",
+            "«*» — любая последовательность символов (включая «/»), «?» — любой один символ.",
+            "Например, /Users/me/.local/share/claude/* ловит все версии CLI за симлинком.",
+            "Пустая маска или «Как раньше» — автоматическое условие записи.",
+        ]
+        if let dest = try? FileManager.default.destinationOfSymbolicLink(atPath: rule.path) {
+            let joined = dest.hasPrefix("/") ? dest
+                : (rule.path as NSString).deletingLastPathComponent + "/" + dest
+            let resolved = (joined as NSString).resolvingSymlinksInPath
+            // ловит ли авто-маска разрешённый путь — проверяем тем же
+            // компилированным regex, что уйдёт в ядро (не на глаз)
+            let catches = AWGProfileTools.matches(rule.autoMask, path: resolved)
+            if catches {
+                lines.insert("Этот бинарь — симлинк на «\(resolved)»; автоматическое "
+                    + "условие его ловит.", at: 0)
+            } else {
+                lines.insert("Этот бинарь — симлинк на «\(resolved)»: ядро матчит "
+                    + "именно этот путь, поэтому «\(rule.autoMask)» его не ловит. "
+                    + "Подходит, например: \((resolved as NSString).deletingLastPathComponent)/*", at: 0)
+            }
+        }
+        return lines.joined(separator: "\n")
     }
 
     // MARK: - действия
