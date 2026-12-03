@@ -194,7 +194,8 @@ final class AppMatcherEditorTests: XCTestCase {
             "диалог не отцентрован по горизонтали")
     }
 
-    // MARK: - честность про симлинк: диалог обязан ПОКАЗАТЬ, что матчит ядро
+    // MARK: - живое предупреждение: показывается только когда маска НЕ ловит
+    // реальный путь бинаря, и исчезает в момент, когда начинает ловить
 
     private func sandboxDir(_ name: String) throws -> String {
         let dir = NSTemporaryDirectory() + "awg-\(name)-\(getuid())"
@@ -202,8 +203,13 @@ final class AppMatcherEditorTests: XCTestCase {
         return dir
     }
 
-    func testSymlinkEntryHintShowsResolvedTarget() throws {
-        let dir = try sandboxDir("lr43-sym")
+    private func hint(_ e: AppMatcherEditor) throws -> String {
+        try XCTUnwrap(e.window.contentView?.descendantMarked("ame-hint") as? NSTextField).stringValue
+    }
+
+    /// симлинк → versions/2.1.335 (кейс LR-43): префилл «*/claude» мимо — ворнинг
+    func testWarningAppearsWhenAutoMaskSlipsSymlink() throws {
+        let dir = try sandboxDir("lr46-sym")
         try FileManager.default.createDirectory(atPath: dir + "/versions",
                                                 withIntermediateDirectories: true)
         FileManager.default.createFile(atPath: dir + "/versions/2.1.335", contents: Data())
@@ -213,39 +219,93 @@ final class AppMatcherEditorTests: XCTestCase {
                                                    withDestinationPath: "versions/2.1.335")
         let e = try buildEditor(AppRule(name: "claude", path: link,
                                         includeChildren: false, isCLI: true))
-        let hint = try XCTUnwrap(e.window.contentView?.descendantMarked("ame-hint") as? NSTextField).stringValue
-        XCTAssertTrue(hint.contains("Этот бинарь — симлинк"), "на симлинк-записи подсказка обязана это говорить:\n\(hint)")
-        XCTAssertTrue(hint.contains("2.1.335"), "и показывать реальный путь ядра:\n\(hint)")
+        let h = try hint(e)
+        XCTAssertTrue(h.contains("⚠"), "промах авто-условия — предупреждение:\n\(h)")
+        XCTAssertTrue(h.contains("2.1.335"), "называет реальный путь ядра:\n\(h)")
+        XCTAssertTrue(h.contains("/*"), "предлагает готовую маску каталога:\n\(h)")
     }
 
-    func testSameBasenameSymlinkHintSaysAutoWorks() throws {
-        // симлинк, за которым то же имя: авто-маска */tool ловит разрешённый
-        // путь — подсказка обязана это сказать, а не пугать «не ловит»
-        let dir = try sandboxDir("lr43-same")
+    func testWarningVanishesWhenTypedMaskCatchesBinary() throws {
+        let dir = try sandboxDir("lr46-vanish")
+        try FileManager.default.createDirectory(atPath: dir + "/versions",
+                                                withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: dir + "/versions/2.1.335", contents: Data())
+        let link = dir + "/claude"
+        try? FileManager.default.removeItem(atPath: link)
+        try FileManager.default.createSymbolicLink(atPath: link,
+                                                   withDestinationPath: "versions/2.1.335")
+        let e = try buildEditor(AppRule(name: "claude", path: link,
+                                        includeChildren: false, isCLI: true))
+        XCTAssertTrue(try hint(e).contains("⚠"))
+        try field(e, "ame-mask").stringValue = "\(dir)/versions/*"
+        e.refreshHint()
+        let after = try hint(e)
+        XCTAssertFalse(after.contains("⚠"), "ловит — предупреждения нет:\n\(after)")
+    }
+
+    func testWarningOnManualMaskThatMisses() throws {
+        // отредактированная, но опечатанная маска — тоже ворнинг: после
+        // сохранения трафик уйдёт «в остальной»
+        let dir = try sandboxDir("lr46-manual")
+        try FileManager.default.createDirectory(atPath: dir + "/bin",
+                                                withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: dir + "/bin/app", contents: Data())
+        let link = dir + "/app-link"
+        try? FileManager.default.removeItem(atPath: link)
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: "bin/app")
+        let e = try buildEditor(AppRule(name: "app", path: link,
+                                        includeChildren: false, isCLI: true,
+                                        pattern: dir + "/nope/*"))
+        let h0 = try hint(e)
+        XCTAssertTrue(h0.contains("⚠"), "ручная маска мимо бинаря:\n\(h0)")
+        try field(e, "ame-mask").stringValue = "\(dir)/bin/*"
+        e.refreshHint()
+        let after = try hint(e)
+        XCTAssertFalse(after.contains("⚠"))
+    }
+
+    func testSilentWhenMaskCatches() throws {
+        // симлинк с тем же basename: «*/tool» ловит разрешённый путь — молчим
+        // (предупреждение только под реальным промахом, без «работает!»)
+        let dir = try sandboxDir("lr46-same")
         try FileManager.default.createDirectory(atPath: dir + "/opt",
                                                 withIntermediateDirectories: true)
         FileManager.default.createFile(atPath: dir + "/opt/tool", contents: Data())
         let link = dir + "/tool"
         try? FileManager.default.removeItem(atPath: link)
-        try FileManager.default.createSymbolicLink(atPath: link,
-                                                   withDestinationPath: "opt/tool")
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: "opt/tool")
         let e = try buildEditor(AppRule(name: "tool", path: link,
                                         includeChildren: false, isCLI: true))
-        let hint = try XCTUnwrap(e.window.contentView?.descendantMarked("ame-hint") as? NSTextField).stringValue
-        XCTAssertTrue(hint.contains("ловит."), "должно сказать, что авто работает:\n\(hint)")
-        XCTAssertFalse(hint.contains("не ловит"), "без ложной паники:\n\(hint)")
+        let h = try hint(e)
+        XCTAssertFalse(h.contains("⚠"), "зря паниковать нельзя:\n\(h)")
     }
 
-    func testPlainBinaryHintDoesNotLieAboutSymlink() throws {
-        let dir = try sandboxDir("lr43-plain")
+    func testPlainBinarySilentToo() throws {
+        let dir = try sandboxDir("lr46-plain")
         let plain = dir + "/tool"
         FileManager.default.createFile(atPath: plain, contents: Data())
         let e = try buildEditor(AppRule(name: "tool", path: plain,
                                         includeChildren: false, isCLI: true))
-        let hint = try XCTUnwrap(e.window.contentView?.descendantMarked("ame-hint") as? NSTextField).stringValue
-        // общий текст про «разрешение симлинков» упоминать обязан — врать
-        // нельзя про ЭТУ запись: специфической строки быть не должно
-        XCTAssertFalse(hint.contains("Этот бинарь — симлинк"),
-                       "обычный бинарь — ни слова про симлинк про него:\n\(hint)")
+        let h = try hint(e)
+        XCTAssertFalse(h.contains("⚠"), h)
+    }
+
+    func testWarningLineIsYellowAttributed() throws {
+        // «жёлтым, как ворнинг»: строка красится systemYellow, база серая
+        let dir = try sandboxDir("lr46-color")
+        try FileManager.default.createDirectory(atPath: dir + "/v", withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: dir + "/v/1.0", contents: Data())
+        let link = dir + "/tool"
+        try? FileManager.default.removeItem(atPath: link)
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: "v/1.0")
+        let e = try buildEditor(AppRule(name: "tool", path: link,
+                                        includeChildren: false, isCLI: true))
+        let label = try XCTUnwrap(e.window.contentView?.descendantMarked("ame-hint") as? NSTextField)
+        let asv = label.attributedStringValue
+        var yellow = false
+        asv.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: asv.length)) { c, _, _ in
+            if c as? NSColor == .systemYellow { yellow = true }
+        }
+        XCTAssertTrue(yellow, "строка предупреждения обязана быть жёлтой")
     }
 }

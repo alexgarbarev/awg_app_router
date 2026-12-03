@@ -10,7 +10,7 @@ import AWGAppRouterKit
 /// Честность — цель диалога: авто-запись на симлинке (claude →
 /// versions/<версия>) ядром не матчится вообще, и без этого рычага
 /// пользователь не мог ни починить, ни даже увидеть, что именно матчит ядро.
-final class AppMatcherEditor: NSObject, NSWindowDelegate {
+final class AppMatcherEditor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     private static let dialogWidth: CGFloat = 470
     private static let margin: CGFloat = 16
 
@@ -26,6 +26,9 @@ final class AppMatcherEditor: NSObject, NSWindowDelegate {
     private let cancelButton = NSButton(title: "Отмена", target: nil, action: nil)
 
     private var original: AppRule!
+    /// LR-46: путь бинаря глазами ядра (симлинки разрешены) — вокруг него
+    /// строится живой ворнинг и readonly-поле.
+    private var resolvedPath = ""
     private(set) var window: NSWindow!
     private var completion: ((AppRule?) -> Void)?
     /// window.delegate — слабая: держим ровно один открытый экземпляр
@@ -77,9 +80,11 @@ final class AppMatcherEditor: NSObject, NSWindowDelegate {
         // редактирует то, что писал, а не то, что увидел бы Go
         maskField.stringValue = initial.pattern ?? initial.autoMask
         maskField.placeholderString = initial.autoMask
+        maskField.delegate = self          // живой ворнинг по вводу (LR-46)
         maskField.identifier = NSUserInterfaceItemIdentifier("ame-mask")
 
-        pathField.stringValue = (initial.path as NSString).resolvingSymlinksInPath
+        resolvedPath = (initial.path as NSString).resolvingSymlinksInPath
+        pathField.stringValue = resolvedPath
         pathField.isEditable = false
         pathField.isSelectable = true            // копируют именно отсюда
         pathField.isBezeled = true
@@ -105,7 +110,6 @@ final class AppMatcherEditor: NSObject, NSWindowDelegate {
             l.translatesAutoresizingMaskIntoConstraints = false
         }
 
-        hintLabel.stringValue = Self.hint(for: initial)
         hintLabel.font = .systemFont(ofSize: 11)
         hintLabel.textColor = .secondaryLabelColor
         hintLabel.preferredMaxLayoutWidth = Self.dialogWidth - 2 * Self.margin
@@ -171,44 +175,72 @@ final class AppMatcherEditor: NSObject, NSWindowDelegate {
             buttons.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -16),
         ])
         window.contentView = content
-        // высота — по цепочке констрейнтов, а не на глаз: подсказка с
-        // симлинк-строкой длиннее базовой (фикс. 230 резал бы кнопки)
-        content.layoutSubtreeIfNeeded()
-        let fit = content.fittingSize.height
-        if fit > 0 { window.setContentSize(NSSize(width: Self.dialogWidth, height: fit)) }
+        refreshHint()
         // ревью Геннадия №2 (урок ListEditor): без center() AppKit роняет
         // окно в левый нижний угол экрана
         window.center()
     }
 
-    /// Подсказка диалога. Для симлинк-записей — честно называет реальный
-    /// путь: именно его видит ядро (proc_pidpath), поэтому, например,
-    /// `*/claude` такую запись не ловит — компонент имени стал номером
-    /// версии. Для обычных бинарей ни слова про симлинк (не врать).
-    static func hint(for rule: AppRule) -> String {
-        var lines = [
-            "Совпадение — по полному пути бинаря после разрешения симлинков.",
-            "«*» — любая последовательность символов (включая «/»), «?» — любой один символ.",
-            "Например, /Users/me/.local/share/claude/* ловит все версии CLI за симлинком.",
-            "Пустая маска или «Как раньше» — автоматическое условие записи.",
-        ]
-        if let dest = try? FileManager.default.destinationOfSymbolicLink(atPath: rule.path) {
-            let joined = dest.hasPrefix("/") ? dest
-                : (rule.path as NSString).deletingLastPathComponent + "/" + dest
-            let resolved = (joined as NSString).resolvingSymlinksInPath
-            // ловит ли авто-маска разрешённый путь — проверяем тем же
-            // компилированным regex, что уйдёт в ядро (не на глаз)
-            let catches = AWGProfileTools.matches(rule.autoMask, path: resolved)
-            if catches {
-                lines.insert("Этот бинарь — симлинк на «\(resolved)»; автоматическое "
-                    + "условие его ловит.", at: 0)
-            } else {
-                lines.insert("Этот бинарь — симлинк на «\(resolved)»: ядро матчит "
-                    + "именно этот путь, поэтому «\(rule.autoMask)» его не ловит. "
-                    + "Подходит, например: \((resolved as NSString).deletingLastPathComponent)/*", at: 0)
-            }
+    /// Высота — по цепочке констрейнтов, а не на глаз (фикс. 230 резал бы
+    /// кнопки); пересчитывается и при живом появлении/исчезновении ворнинга,
+    /// но ВЕРХ окна держим: цепочка висит на верхней границе content.
+    private func resizeWindow() {
+        guard let content = window.contentView else { return }
+        content.layoutSubtreeIfNeeded()
+        let fit = content.fittingSize.height
+        if fit > 0 {
+            let top = window.frame.maxY
+            window.setContentSize(NSSize(width: Self.dialogWidth, height: fit))
+            window.setFrameTopLeftPoint(NSPoint(x: window.frame.minX, y: top))
         }
-        return lines.joined(separator: "\n")
+    }
+
+    /// Статичная база подсказки (всегда серая).
+    static let baseHint = """
+        Совпадение — по полному пути бинаря после разрешения симлинков.
+        «*» — любая последовательность символов (включая «/»), «?» — любой один символ.
+        Пустая маска или «Как раньше» — автоматическое условие записи.
+        """
+
+    /// LR-46: живой ворнинг — NIL, когда текущий ввод маски ловит реальный
+    /// путь бинаря (совпадение считается тем же компилированным regex, что
+    /// уходит в ядро — слова диалога не могут разойтись с поведением).
+    /// Появляется под промах авто-условия И под опечатанной ручной маской;
+    /// исчезает в тот же миг, как ввод начал матчить.
+    static func maskWarning(for rule: AppRule, maskInput: String, resolved: String) -> String? {
+        let mask = AppRule.normalizedPattern(maskInput) ?? rule.autoMask
+        guard !AWGProfileTools.matches(mask, path: resolved) else { return nil }
+        let suggested = (resolved as NSString).deletingLastPathComponent + "/*"
+        if AppRule.normalizedPattern(maskInput) == nil || mask == rule.autoMask {
+            return "⚠ Автоматическое условие «\(mask)» не ловит бинарь по пути "
+                + "«\(resolved)» — трафик уйдёт «в остальной». Подходит, например: \(suggested)"
+        }
+        return "⚠ Маска «\(mask)» не ловит бинарь по пути «\(resolved)» — "
+            + "после сохранения трафик уйдёт «в остальной». Возьмите, например: \(suggested)"
+    }
+
+    /// Пересборка подсказки: жёлтая строка-предупреждение (пока нужна) +
+    /// серая база. Публично — для теста живого пересчёта; в UI дёргается из
+    /// controlTextDidChange на каждое изменение поля маски.
+    func refreshHint() {
+        let s = NSMutableAttributedString()
+        if let w = Self.maskWarning(for: original, maskInput: maskField.stringValue,
+                                    resolved: resolvedPath) {
+            s.append(NSAttributedString(string: w + "\n", attributes: [
+                .foregroundColor: NSColor.systemYellow,
+                .font: NSFont.systemFont(ofSize: 11, weight: .medium),
+            ]))
+        }
+        s.append(NSAttributedString(string: Self.baseHint, attributes: [
+            .foregroundColor: NSColor.secondaryLabelColor,
+            .font: NSFont.systemFont(ofSize: 11),
+        ]))
+        hintLabel.attributedStringValue = s
+        if window != nil, window.contentView != nil { resizeWindow() }
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        if (obj.object as? NSTextField) === maskField { refreshHint() }
     }
 
     // MARK: - действия
