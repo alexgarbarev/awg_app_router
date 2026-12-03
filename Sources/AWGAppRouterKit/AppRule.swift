@@ -20,10 +20,19 @@ public struct AppRule: Codable, Equatable, Identifiable {
     /// CLI-строки не цепляются намеренно; старые state.json = false (поведение
     /// до шага ⑨ байт-в-байт), GUI по умолчанию включает.
     public var processTree: Bool
+    /// LR-43 «редактируем, что матчит»: wildcard-маска (`*` — любая
+    /// последовательность, включая `/`; `?` — любой символ) вместо авто-
+    /// условий. Матчит ПОЛНЫЙ ПУТЬ бинаря после разрешения симлинков — взгляд
+    /// ядра (proc_pidpath): симлинк в PATH (claude → versions/<версия>)
+    /// авто-условиями не ловится вообще, маска на каталог-родитель ловит и
+    /// текущую, и будущие версии — окна протечки при апдейте нет.
+    /// nil/пустая = авто (process_name / бандл / точный путь — прежнее
+    /// побайтово, голдены конфига не сдвигаются).
+    public var pattern: String?
 
     public init(name: String, path: String, bundlePath: String? = nil,
                 includeChildren: Bool = true, isCLI: Bool = false, serverID: String = "",
-                processTree: Bool = false, enabled: Bool = true) {
+                processTree: Bool = false, enabled: Bool = true, pattern: String? = nil) {
         self.name = name
         self.path = path
         self.bundlePath = bundlePath
@@ -32,11 +41,34 @@ public struct AppRule: Codable, Equatable, Identifiable {
         self.serverID = serverID
         self.processTree = processTree
         self.enabled = enabled
+        self.pattern = Self.normalizedPattern(pattern)
     }
 
-    // старые state.json без serverID/processTree/enabled — decodeIfPresent
+    /// Пустая/пробельная маска = авто (диалог мог принять пустое поле).
+    public static func normalizedPattern(_ raw: String?) -> String? {
+        guard let t = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty
+        else { return nil }
+        return t
+    }
+
+    /// Честный префилл диалога LR-43: маска, эквивалентная авто-условию
+    /// данного типа записи (ядро матчит тем же взглядом — полный путь).
+    public var autoMask: String {
+        if isCLI { return "*/" + name }
+        if includeChildren, let bundle = bundlePath ?? Self.bundleFromPath(path) {
+            return bundle + "/*"
+        }
+        return path
+    }
+
+    /// Скомпилированный ручной паттерн (см. processConditions).
+    private var manualRegex: String? {
+        pattern.map { AWGProfileTools.wildcardToRegex($0) }
+    }
+
+    // старые state.json без serverID/processTree/enabled/pattern — decodeIfPresent
     private enum CodingKeys: String, CodingKey {
-        case name, path, bundlePath, includeChildren, isCLI, serverID, processTree, enabled
+        case name, path, bundlePath, includeChildren, isCLI, serverID, processTree, enabled, pattern
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -48,6 +80,7 @@ public struct AppRule: Codable, Equatable, Identifiable {
         serverID = try c.decodeIfPresent(String.self, forKey: .serverID) ?? ""
         processTree = try c.decodeIfPresent(Bool.self, forKey: .processTree) ?? false
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        pattern = Self.normalizedPattern(try c.decodeIfPresent(String.self, forKey: .pattern))
     }
 
     /// Ядро процессных условий сущности (общее для route- и DNS-правил — дрейф
@@ -55,6 +88,9 @@ public struct AppRule: Codable, Equatable, Identifiable {
     /// Хелперы (Chromium/Electron: main, GPU, Renderer, network service) живут в
     /// Contents/Frameworks/ — их ловит ТОЛЬКО regex по корню бандла, не по бинарю.
     private func processConditions() -> [String: Any] {
+        if let re = manualRegex {
+            return ["process_path_regex": re]
+        }
         if isCLI {
             return ["process_name": name]
         }
@@ -72,6 +108,9 @@ public struct AppRule: Codable, Equatable, Identifiable {
     /// /usr/bin/mycurl — нет. Патча ядра не требует (regex по элементу уже есть).
     private func chainConditions() -> [String: Any]? {
         guard processTree else { return nil }
+        if let re = manualRegex {
+            return ["process_chain_regex": [re]]
+        }
         if isCLI {
             return ["process_chain_regex": ["(^|/)" + AWGProfileTools.regexEscaped(name) + "$"]]
         }
@@ -132,5 +171,24 @@ public enum AWGProfileTools {
             out.unicodeScalars.append(ch)
         }
         return out
+    }
+
+    /// LR-43: wildcard-маска → анкоренный regex (полное совпадение строки).
+    /// Метасимволы экранируются, `*` → `.*`, `?` → `.`, якоря `^…$`
+    /// дописываются — на выходе ВСЕГДА компилируемый regex (только литералы,
+    /// `.` и `*`), поэтому диалог не может породить «битый regex → box не
+    /// стартует» (спайк: это FATAL с exit=1). Отличие от shell-glob: `*`
+    /// матчит и `/` — «всё дерево под каталогом», что и нужно для версионных
+    /// бинарей (`…/claude/*` ловит `versions/<любая версия>`).
+    public static func wildcardToRegex(_ mask: String) -> String {
+        var out = "^"
+        for ch in mask.unicodeScalars {
+            switch ch {
+            case "*": out += ".*"
+            case "?": out += "."
+            default: out += regexEscaped(String(ch))
+            }
+        }
+        return out + "$"
     }
 }

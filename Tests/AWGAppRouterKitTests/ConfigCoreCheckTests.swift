@@ -118,6 +118,33 @@ final class ConfigCoreCheckTests: XCTestCase {
         }
     }
 
+    /// LR-43: маска (wildcard → анкоренный regex) обязана рождать конфиг,
+    /// который принимает НАСТОЯЩЕЕ ядро. Отдельно от matrix, чтобы не
+    /// сдвигать счётчики правил в других случаях. Покрывает и ручную запись
+    /// с деревом (route + chain), и авто-запись рядом.
+    func testManualMaskConfigAcceptedByCore() throws {
+        let p1 = try ConfParser.parse(text: conf(priv: "rc6dMoHMOV7YmgT1u4bShwJTH4gt+ZQeERsIRfnou84=",
+                                                 host: "203.0.113.1", dns: true), name: "s1")
+        let apps = [
+            // LR-43: CLI за симлинком, матчим каталог версий wildcard'ом
+            AppRule(name: "claude", path: "/Users/alex/.local/bin/claude",
+                    includeChildren: false, isCLI: true, processTree: true,
+                    pattern: "/Users/alex/.local/share/claude/versions/*"),
+            // рядом авто-запись — маска её не касается
+            AppRule(name: "Safari", path: "/Applications/Safari.app/Contents/MacOS/Safari",
+                    bundlePath: "/Applications/Safari.app"),
+        ]
+        let servers = [ConfigBuilder.Endpoint(id: "srv-1", profile: p1, enabled: true)]
+        let b = ConfigBuilder(servers: servers, apps: apps, gateway: "192.168.1.1",
+                              globalChoice: "srv-1")
+        let json = try b.buildJSON()
+        if let problem = try check(json) { XCTFail(problem) }
+        // ядро приняло: маска скомпилировалась в анкоренный паттерн. В JSON
+        // JSONSerialization экранирует и слэши («\/»), ищём с учётом этого
+        XCTAssertTrue(json.contains(#"versions\/.*$""#),
+                      "ожидан regex из маски в конфиге")
+    }
+
     /// structuralHash по-прежнему ловит состав, игнорируя desired-тела ролей:
     /// direct и туннель на одном составе — равны.
     func testHashIgnoresRoleBodiesAcrossDesiredStates() throws {
