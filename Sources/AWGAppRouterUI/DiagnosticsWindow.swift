@@ -29,6 +29,9 @@ public final class DiagnosticsWindow: NSObject {
     private let textView = FirstMouseTextView()
     private let spanPopup = NSPopUpButton()
     private let liveCheck = NSButton(checkboxWithTitle: "живой поток", target: nil, action: nil)
+    /// LR-32: «Сохранить диагностику» (обезвреженный архив → Рабочий стол)
+    private let saveBtn = NSButton(title: "💾 Сохранить диагностику", target: nil, action: nil)
+    private var exporting = false
     private var tails: [(proc: Process, pipe: Pipe)] = []
     private var statusTimer: Timer?
     private let q = DispatchQueue(label: "awgapprouter.diag", qos: .utility)
@@ -104,8 +107,15 @@ public final class DiagnosticsWindow: NSObject {
         killBtn.bezelStyle = .rounded
         let updateBtn = NSButton(title: "⟳ Обновить демон", target: self, action: #selector(updateDaemon))
         updateBtn.bezelStyle = .rounded
+        // LR-32: обезвреженный архив на Рабочий стол (для пересылки). Живёт
+        // в поле: на время сбора глохнет и меняет подпись, тест ищет по id
+        saveBtn.target = self
+        saveBtn.action = #selector(saveDiagnostics)
+        saveBtn.bezelStyle = .rounded
+        saveBtn.identifier = NSUserInterfaceItemIdentifier("diag-export")
 
-        let row = NSStackView(views: [spanPopup, liveCheck, reloadBtn, NSView(), killBtn, updateBtn])
+        let row = NSStackView(views: [spanPopup, liveCheck, reloadBtn, NSView(),
+                                      saveBtn, killBtn, updateBtn])
         row.orientation = .horizontal
         row.spacing = 8
         row.translatesAutoresizingMaskIntoConstraints = false
@@ -126,6 +136,7 @@ public final class DiagnosticsWindow: NSObject {
         textView.backgroundColor = .textBackgroundColor
         textView.autoresizingMask = [.width]
         textView.textContainerInset = NSSize(width: 6, height: 8)
+        textView.identifier = NSUserInterfaceItemIdentifier("diag-text")
         scroll.documentView = textView
 
         content.addSubview(stateLabel)
@@ -153,6 +164,28 @@ public final class DiagnosticsWindow: NSObject {
             row.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -14),
         ])
         window.contentView = content
+    }
+
+    // MARK: - сохранение диагностики (LR-32)
+
+    /// Кнопка одноразовая на время сбора (раунд зондов ~десятки секунд):
+    /// повторный клик — только лишний раунд у демона. Результат — путь
+    /// архива в лог-окно: его и пересылать. Отказ (демон висит/старый proto) —
+    /// туда же, без фантомных файлов
+    @objc func saveDiagnostics() {
+        guard !exporting else { return }
+        exporting = true
+        saveBtn.isEnabled = false
+        saveBtn.title = "Сохраняю…"
+        append("—— собираю диагностику: раунд зондов, ~20-40 с ——\n")
+        DaemonClient.shared.exportDiagnostics { [weak self] ok, msg in
+            guard let self else { return }
+            self.exporting = false
+            self.saveBtn.title = "💾 Сохранить диагностику"
+            self.saveBtn.isEnabled = true
+            self.append(ok ? "—— сохранено: \(msg) — пришли этот файл целиком ——\n"
+                           : "—— НЕ сохранено: \(msg) ——\n")
+        }
     }
 
     // MARK: - статус

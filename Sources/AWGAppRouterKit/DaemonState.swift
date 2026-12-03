@@ -175,6 +175,9 @@ public struct DaemonState: Codable {
     public let globalChoice: String
     /// фактический выбор sel-global ("direct"|"srv-N"|"block"|"" — ядро молчит)
     public let globalActual: String
+    /// LR-32: включён ли подробный режим демона (файл-гейт /etc — root-only,
+    /// GUI видит его только через снимок). Старый демон поля не шлёт → false
+    public let verboseLogging: Bool
 
     public init(generation: Int = 0, bootID: String = "", mode: TunnelMode = .running,
                 boxRunning: Bool = false, tunUp: Bool = false, sealed: Bool = false,
@@ -183,7 +186,7 @@ public struct DaemonState: Codable {
                 autostartConnect: Bool = false,
                 daemonVersion: String = "", proto: String = "0",
                 globalChoice: String = "direct",
-                globalActual: String = "") {
+                globalActual: String = "", verboseLogging: Bool = false) {
         self.generation = generation; self.bootID = bootID; self.mode = mode
         self.boxRunning = boxRunning; self.tunUp = tunUp; self.sealed = sealed
         self.lastError = lastError; self.servers = servers; self.appRoutes = appRoutes
@@ -191,6 +194,7 @@ public struct DaemonState: Codable {
         self.autostartConnect = autostartConnect; self.daemonVersion = daemonVersion
         self.proto = proto
         self.globalChoice = globalChoice; self.globalActual = globalActual
+        self.verboseLogging = verboseLogging
     }
 
     public static let empty = DaemonState()
@@ -198,7 +202,7 @@ public struct DaemonState: Codable {
     enum CodingKeys: String, CodingKey {
         case generation, bootID, mode, boxRunning, tunUp, sealed, lastError, servers, appRoutes
         case listRoutes
-        case autostartConnect, daemonVersion, proto, globalChoice, globalActual
+        case autostartConnect, daemonVersion, proto, globalChoice, globalActual, verboseLogging
     }
 
     public init(from decoder: Decoder) throws {
@@ -219,6 +223,7 @@ public struct DaemonState: Codable {
         proto = (try? c.decode(String.self, forKey: .proto)) ?? "0"
         globalChoice = (try? c.decode(String.self, forKey: .globalChoice)) ?? "direct"
         globalActual = (try? c.decode(String.self, forKey: .globalActual)) ?? ""
+        verboseLogging = (try? c.decode(Bool.self, forKey: .verboseLogging)) ?? false
     }
 
     /// стабильная строка для сравнения «изменилось ли что-нибудь видимое»
@@ -227,7 +232,7 @@ public struct DaemonState: Codable {
             + "|" + appRoutes.map { "\($0.selector)>\($0.actual)/d\($0.directConns)t\($0.tunConns)" }.joined(separator: ",")
             + "|" + listRoutes.map { "\($0.selector)>\($0.actual)" }.joined(separator: ",")
             + "|\(mode.rawValue)|tun=\(tunUp)|sealed=\(sealed)|err=\(lastError)"
-            + "|glob=\(globalChoice)>\(globalActual)"
+            + "|glob=\(globalChoice)>\(globalActual)|verbose=\(verboseLogging)"
     }
 
     public func server(_ id: String) -> ServerState? {

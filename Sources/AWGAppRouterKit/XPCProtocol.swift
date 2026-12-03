@@ -18,7 +18,12 @@ public enum TunnelMode: String, Codable {
 /// v15: handshake(ctl.key) + гейт методов (MAJ-1: доступ только авторизованного GUI);
 ///      sync(running→off) требует off-ack токен.
 /// v14: снимок + autostartConnect, метод setAutoConnect (Настройки).
-public let appRouterProtocolVersion = "18"
+/// v19: LR-32 — setVerboseLogging (гейт подробных логов на диске демона) +
+///      exportDiagnostics (обезвреженный архив на Рабочий стол). Снимок +
+///      поле verboseLogging. Новые селекторы: GUI обязан НЕ слать их демону
+///      с чужим/неизвестным proto (unrecognized selector роняет демона —
+///      урок L-1), гейт supportsV19 на стороне GUI.
+public let appRouterProtocolVersion = "19"
 
 /// Пуш-канал демон → GUI. Клиент экспортирует этот интерфейс при подключении;
 /// демон дергает stateChanged при каждом изменении снимка (generation растёт).
@@ -87,4 +92,14 @@ public enum PushChannel {
     func status(_ reply: @escaping (String) -> Void)
     /// Версия контракта — GUI понимает, умеет ли демон пушить.
     func version(_ reply: @escaping (String) -> Void)
+    /// v19 (LR-32): подробные логи демона (файл-гейт /etc/awgapprouter/
+    /// diagnostics). XPC-трасса и push-строки — сразу; debug-уровень ядра —
+    /// с ближайшей перегенерацией конфига (structuralHash секцию log не
+    /// учитывает, рестарт не вызывает). ok = файл на диске в состоянии on.
+    func setVerboseLogging(_ on: Bool, reply: @escaping (Bool, String) -> Void)
+    /// v19 (LR-32): собрать обезвреженный диагностический архив (зонды/
+    /// снимки/логи без ключей и адресов) на Рабочий стол консольного
+    /// пользователя. reply(true, путь) | reply(false, причина). Долго (раунд
+    /// зондов ~десятки секунд) — GUI ждёт удлинённым guardXPC.
+    func exportDiagnostics(_ reply: @escaping (Bool, String) -> Void)
 }

@@ -266,5 +266,36 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate {
             xlog("← version \(v)")
             reply(v)
         }
+
+        // MARK: - LR-32 (v19): диагностика из GUI
+
+        func setVerboseLogging(_ on: Bool, reply: @escaping (Bool, String) -> Void) {
+            guard authenticated else { deny(reply); return }
+            xlog("→ setVerboseLogging(\(on ? "on" : "off"))")
+            DispatchQueue.global(qos: .userInitiated).async {
+                let msg = Supervisor.shared.setVerboseLogging(on: on)
+                // ok = файл на диске в запрошенном состоянии (как setAutoConnect:
+                // отказ/прав нет — GUI не должен сохранять несбывшуюся галку)
+                let applied = FileManager.default.fileExists(atPath: Paths.diagnosticsGate) == on
+                self.xlog("← setVerboseLogging ok=\(applied) \(msg)")
+                reply(applied, msg)
+            }
+        }
+
+        func exportDiagnostics(_ reply: @escaping (Bool, String) -> Void) {
+            guard authenticated else {
+                deny { _, _ in }
+                reply(false, "не авторизовано: нужен handshake контрольного ключа")
+                return
+            }
+            xlog("→ exportDiagnostics")
+            // зонды до ~полуминуты — своя очередь, userInitiated: тики/пуши
+            // не задерживаем; повторный клик гаснет на GUI (busy-кнопка)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let r = Supervisor.shared.exportDiagnostics()
+                self.xlog("← exportDiagnostics ok=\(r.ok) \(r.msg)")
+                reply(r.ok, r.msg)
+            }
+        }
     }
 }

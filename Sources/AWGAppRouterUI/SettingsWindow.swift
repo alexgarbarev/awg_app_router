@@ -13,7 +13,7 @@ import ServiceManagement
 public final class SettingsWindow: NSObject {
     public static let shared = SettingsWindow()
 
-    private var window: NSWindow!
+    var window: NSWindow!   // internal (LR-32): сборку проверяет тест
     private let daemonCheck = NSButton(checkboxWithTitle: "Стартовать демон при старте системы",
                                        target: nil, action: nil)
     private let autoConnectCheck = NSButton(checkboxWithTitle:
@@ -21,9 +21,14 @@ public final class SettingsWindow: NSObject {
                                         target: nil, action: nil)
     private let guiCheck = NSButton(checkboxWithTitle: "Стартовать приложение AWG App Router при старте системы",
                                     target: nil, action: nil)
+    /// LR-32: подробные логи (гейт-файл у демона, /etc root-only — истина
+    /// только в снимке; локального зеркала нет: без демона флаг бессмыслен)
+    private let verboseCheck = NSButton(checkboxWithTitle: "Подробные логи (для диагностики)",
+                                        target: nil, action: nil)
     private let daemonHint = NSTextField(wrappingLabelWithString: "")
     private let autoConnectHint = NSTextField(wrappingLabelWithString: "")
     private let guiHint = NSTextField(wrappingLabelWithString: "")
+    private let verboseHint = NSTextField(wrappingLabelWithString: "")
     private var busy = false
 
     private static let daemonPlist = "/Library/LaunchDaemons/com.awgapprouter.daemon.plist"
@@ -38,8 +43,9 @@ public final class SettingsWindow: NSObject {
 
     // MARK: - layout
 
-    private func build() {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 330),
+    /// internal (LR-32): сборку окна проверяет тест (тот же приём, что build у DiagnosticsWindow)
+    func build() {
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 400),
                          styleMask: [.titled, .closable],
                          backing: .buffered, defer: false)
         window.title = "Настройки AWG App Router"
@@ -61,14 +67,20 @@ public final class SettingsWindow: NSObject {
         guiCheck.action = #selector(guiToggled)
         guiCheck.font = .systemFont(ofSize: 13)
 
-        for h in [daemonHint, autoConnectHint, guiHint] {
+        verboseCheck.target = self
+        verboseCheck.action = #selector(verboseToggled)
+        verboseCheck.font = .systemFont(ofSize: 13)
+        verboseCheck.identifier = NSUserInterfaceItemIdentifier("settings-verbose")
+
+        for h in [daemonHint, autoConnectHint, guiHint, verboseHint] {
             h.font = .systemFont(ofSize: 11)
             h.textColor = .secondaryLabelColor   // динамический — сам светлеет с темой
         }
 
         let stack = NSStackView(views: [daemonCheck, daemonHint,
                                          autoConnectCheck, autoConnectHint,
-                                         guiCheck, guiHint])
+                                         guiCheck, guiHint,
+                                         verboseCheck, verboseHint])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 6
@@ -100,6 +112,17 @@ public final class SettingsWindow: NSObject {
             self.autoConnectHint.stringValue = on
                 ? "После перезагрузки демон сам включит серверы, к которым привязаны приложения, — как «Подключиться». Тюрьма при «Выключить» не ломается."
                 : "После перезагрузки будет тюрьма (серверы выключены) — подключение вручную."
+            // LR-32: подробные логи — истина только у демона (зеркала нет:
+            // без демона файл-гейт некому ни создать, ни прочитать)
+            if let st {
+                self.verboseCheck.isEnabled = true
+                self.verboseCheck.state = st.verboseLogging ? .on : .off
+                self.verboseHint.stringValue = st.verboseLogging
+                    ? "Демон пишет трассировку XPC/снимков в свой журнал; debug-уровень ядра включится с ближайшего перезапуска. Оставь включённым, пока разбираем проблему."
+                    : "Обычный режим: в журнале демона — только события и ошибки. Включи на время разбора проблемы (архив — в «Диагностике»)."
+            } else {
+                self.verboseHint.stringValue = "Демон не отвечает — состояние подробных логов неизвестно."
+            }
         }
 
         let guiOn: Bool
@@ -117,6 +140,7 @@ public final class SettingsWindow: NSObject {
         daemonCheck.isEnabled = !b
         autoConnectCheck.isEnabled = !b
         guiCheck.isEnabled = !b
+        verboseCheck.isEnabled = !b
     }
 
     // MARK: - демон
@@ -197,6 +221,26 @@ public final class SettingsWindow: NSObject {
                         "Демон пока не принял (\(msg)). Намерение сохранено — "
                         + "применится при установке/перезагрузке."
                 }
+            }
+        }
+    }
+
+    // MARK: - подробные логи (LR-32)
+
+    /// Флаг живёт у демона (файл-гейт). Галка ничего не рвёт и не рестартит —
+    /// confirm не нужен; при отказе откатываемся по снимку (refresh).
+    @objc private func verboseToggled() {
+        guard !busy else { return }
+        let wantOn = verboseCheck.state == .on
+        setBusy(true)
+        verboseHint.stringValue = "Сохраняем…"
+        DaemonClient.shared.setVerboseLogging(wantOn) { [weak self] ok, msg in
+            guard let self else { return }
+            self.setBusy(false)
+            self.refresh()
+            if !ok {
+                self.verboseCheck.state = wantOn ? .off : .on   // до refresh с disks
+                self.verboseHint.stringValue = msg
             }
         }
     }

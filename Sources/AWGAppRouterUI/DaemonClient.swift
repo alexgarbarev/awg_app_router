@@ -322,6 +322,70 @@ public final class DaemonClient {
         }
     }
 
+    /// v19 (LR-32): гейт «демон знает селекторы LR-32». В отличие от
+    /// blocksV17Sync здесь строже: неизвестный proto («0»/nil) тоже блок —
+    /// unrecognized selector роняет процесс демона (урок L-1), а «версия
+    /// подходит» для до-протокольных демонов не доказательство.
+    static func supportsV19(proto: String?) -> Bool {
+        proto == appRouterProtocolVersion
+    }
+
+    /// «Подробные логи» (Настройки): включить/выключить трассировку демона.
+    func setVerboseLogging(_ on: Bool, completion: @escaping (Bool, String) -> Void) {
+        traceSend("setVerboseLogging(\(on ? "on" : "off"))")
+        guard daemonInstalled() else {
+            traceNo("setVerboseLogging: демон не установлен")
+            completion(false, "Демон не установлен")
+            return
+        }
+        guard Self.supportsV19(proto: cachedDaemonProto) else {
+            let m = "демон не знает эту команду — «⟳ Обновить демон»"
+            traceNo("setVerboseLogging: \(m)")
+            completion(false, m)
+            return
+        }
+        guardXPC(fallback: (false, "демон не отвечает — «⟳ Обновить демон»")) { settle in
+            let proxy = self.connect().remoteObjectProxyWithErrorHandler { [weak self] error in
+                self?.dropConnection()
+                settle((false, Self.xpcFailureText(error.localizedDescription)))
+            } as? AWGAppRouterDaemon
+            proxy?.setVerboseLogging(on) { ok, msg in settle((ok, msg)) }
+                ?? settle((false, "демон недоступен"))
+        } completion: { [weak self] ok, msg in
+            self?.traceGot("setVerboseLogging ok=\(ok) \(msg)")
+            completion(ok, msg)
+        }
+    }
+
+    /// «Сохранить диагностику» (окно Диагностика): обезвреженный архив на
+    /// Рабочий стол. Долго (раунд зондов) — ждём до 120 с; кнопка на время
+    /// ожидания глушится самим окном (повторный клик — только лишний раунд)
+    func exportDiagnostics(completion: @escaping (Bool, String) -> Void) {
+        traceSend("exportDiagnostics")
+        guard daemonInstalled() else {
+            traceNo("exportDiagnostics: демон не установлен")
+            completion(false, "Демон не установлен")
+            return
+        }
+        guard Self.supportsV19(proto: cachedDaemonProto) else {
+            let m = "демон не знает эту команду — «⟳ Обновить демон»"
+            traceNo("exportDiagnostics: \(m)")
+            completion(false, m)
+            return
+        }
+        guardXPC(timeout: 120, fallback: (false, "демон молчит 2 мин — архив не собран")) { settle in
+            let proxy = self.connect().remoteObjectProxyWithErrorHandler { [weak self] error in
+                self?.dropConnection()
+                settle((false, Self.xpcFailureText(error.localizedDescription)))
+            } as? AWGAppRouterDaemon
+            proxy?.exportDiagnostics { ok, msg in settle((ok, msg)) }
+                ?? settle((false, "демон недоступен"))
+        } completion: { [weak self] ok, msg in
+            self?.traceGot("exportDiagnostics ok=\(ok)")
+            completion(ok, msg)
+        }
+    }
+
     /// «Остальной трафик»: "direct" | id сервера. Хранится демоном; сервер↔сервер
     /// — hot, direct↔туннель — морг ядра (DNS-секция). Старый демон (v15) метод
     /// не знает — guardXPC отвалится по дедлайну с подсказкой «Обновить демон».

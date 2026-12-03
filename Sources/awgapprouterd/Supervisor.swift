@@ -436,6 +436,26 @@ final class Supervisor {
 
     /// Рубильник из «Настроек»: подключить нужные серверы при старте системы.
     /// Применяется не сейчас, а на следующем boot демона — флаг только храним.
+    /// LR-32: рубильник подробных логов (галочка «Подробные логи» в
+    /// Настройках — тот же гейт-файл, что sudo touch делает руками).
+    /// Демон-трасса и push-строки появляются СРАЗУ (stat на каждый вызов);
+    /// debug-уровень ядра — с ближайшей плановой перегенерацией конфига
+    /// (structuralHash секцию log намеренно не видит — рестарт не триггерим).
+    func setVerboseLogging(on: Bool) -> String {
+        let fm = FileManager.default
+        if on {
+            try? Data("1".utf8).write(to: URL(fileURLWithPath: Paths.diagnosticsGate))
+        } else {
+            try? fm.removeItem(atPath: Paths.diagnosticsGate)
+        }
+        // событие пишется безусловно: xlog живёт ПОД этим гейтом, переключение
+        // режима диагностики не должно исчезать из журнала вместе с ним
+        NSLog("awgapprouterd: диагностика: подробные логи %@", on ? "ВКЛЮЧЕНЫ" : "выключены")
+        publishNow()
+        return on ? "включено: трассировка демона пишется сразу; debug ядра — после ближайшего перезапуска"
+                  : "выключено: в журнале демона только события и ошибки"
+    }
+
     func setAutoConnect(on: Bool) -> String {
         // F-3 (ревью 28.11): в тюрьме флаг не включаем — иначе порядок кликов
         // (тюрьма → Настройки → ребут) обходит MAJ-4: boot тихо поднимет серверы.
@@ -987,7 +1007,10 @@ final class Supervisor {
                                                ofItemAtPath: Paths.serversJSON)
     }
 
-    private func loadServers() -> [ServerSpec] {
+    /// LR-32: pid ядра для секции снимков (runningBoxPid — private)
+    func currentBoxPid() -> Int { runningBoxPid() }
+
+    func loadServers() -> [ServerSpec] {
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: Paths.serversJSON)),
               let s = try? JSONDecoder().decode([ServerSpec].self, from: data) else { return [] }
         return s
@@ -999,7 +1022,7 @@ final class Supervisor {
         return apps
     }
 
-    private func loadLists() -> [AddressRule] {
+    func loadLists() -> [AddressRule] {
         guard let data = listsJSONText().data(using: .utf8),
               let lists = try? JSONDecoder().decode([AddressRule].self, from: data) else { return [] }
         return lists
@@ -1177,7 +1200,9 @@ final class Supervisor {
                            proto: appRouterProtocolVersion,
                            globalChoice: globalChoice,
                            globalActual: clash.ok
-                               ? (clash.now[ConfigBuilder.globalSelector] ?? "") : "")
+                               ? (clash.now[ConfigBuilder.globalSelector] ?? "") : "",
+                           verboseLogging: FileManager.default
+                               .fileExists(atPath: Paths.diagnosticsGate))
     }
 
     private func publishNow() {
@@ -1595,7 +1620,8 @@ final class Supervisor {
     /// ребёнок блокируется на write, родитель на wait — взаимная блокировка
     /// (именно так boot вешался на `ps -axo`: 78 КБ вывода, XPC не отпускался).
     /// Watchdog 8 с — зависший lsof не должен вешать тик/загрузку.
-    private func capture(_ exe: String, _ args: [String]) -> String {
+    /// internal (LR-32): DiagnosticsExport переиспользует ту же дисциплину.
+    func capture(_ exe: String, _ args: [String]) -> String {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: exe)
         p.arguments = args
@@ -1833,7 +1859,16 @@ final class Supervisor {
 
     /// HTTP GET/PUT поверх TCP-петли clash_api (127.0.0.1:39080 + Bearer-секрет).
     /// PUT /proxies/<selector> {"name":"srv-1"} — горячее переключение (204).
-    private func clashRequest(_ method: String, _ path: String, _ body: String?) -> String? {
+    /// LR-32: internal вход в clash-API для диагностики (сам clashRequest —
+    /// файловый private; секретный путь защищён гейтом LR-49 внутри него).
+    /// recvTimeout — штатный ответ ядра приходит за <1 с; delay-зонду ядро
+    /// само даёт до 4 с (timeout=4000), ждём дольше, иначе ложный FAIL
+    func clashAPIGet(_ path: String, recvTimeout: Int = 1) -> String? {
+        clashRequest("GET", path, nil, recvTimeout: recvTimeout)
+    }
+
+    private func clashRequest(_ method: String, _ path: String, _ body: String?,
+                              recvTimeout: Int = 1) -> String? {
         let parts = ConfigBuilder.clashAPI.split(separator: ":")
         guard parts.count == 2, let port = UInt16(parts[1]) else { return nil }
         let fd = socket(AF_INET, SOCK_STREAM, 0)
@@ -1859,7 +1894,7 @@ final class Supervisor {
             NSLog("awgapprouterd: !! на clash-порту нет нашего box — секрет не отправляю")
             return nil
         }
-        var tv = timeval(tv_sec: 1, tv_usec: 0)
+        var tv = timeval(tv_sec: recvTimeout, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         let bodyData = body.map { Data($0.utf8) }
         var req = "\(method) \(path) HTTP/1.1\r\nHost: 127.0.0.1\r\n"
