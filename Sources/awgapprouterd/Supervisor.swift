@@ -548,7 +548,9 @@ final class Supervisor {
 
     func status() -> DaemonState {
         // снимок: после команд — мгновенно (tickNow), иначе не старше
-        // healthy-heartbeat 30 с; pull дешёвый — без clash-похода
+        // healthy-heartbeat 30 с. clash — из кэша тика; но сам снимок
+        // недешёв: publishIfChanged→refreshConnCounts (lsof≤8с + GET
+        // /connections, троттл 2 с) — был таким и до LR-42
         refreshClashCache(force: false)
         publishIfChanged()
         return lastState
@@ -1486,16 +1488,19 @@ final class Supervisor {
         // LR-42 (03.12): при живой защите bind ОДНОГО tun-интерфейса у всех
         // сокетов — эвристика `lh == tunIP` для direct-приложений врёт
         // систематически (curl выходил домашним IP, а сокет сидел на tun).
-        // Настоящий выход берем у ядра: GET /connections, chains содержат
-        // «direct» ⇒ вывод наружу. clashRequest ВНЕ connLock (RCVTIMEO 1 с
-        // на том же троттле 2 с); при молчаливом API карта пустая — tally
-        // ложится на прежнюю эвристику, поведение как до фикса.
-        let egress = ClashEgress.egressMap(clashRequest("GET", "/connections", nil))
+        // Настоящий выход берем у ядра: GET /connections, join ПО ЛОКАЛЬНОМУ
+        // концу сокета (lh:lp == sourceIP:sourcePort, F-1), chains содержат
+        // «direct» ⇒ вывод наружу. Порядок: сначала lsof (ВНЕ connLock, до
+        // 8 с), нет сокетов — никакого HTTP-похода (F-10); clashRequest вне
+        // замка (RCVTIMEO 1 с, тот же троттл 2 с). При молчаливом API карта
+        // пустая — tally ложится на прежнюю эвристику, поведение как до.
         var lines: [ClashEgress.SockLine] = []
         for s in appSocketLines(appPidMap(apps)) {   // lsof — ВНЕ connLock (до 8 с)
             if Self.isPrivateDest(s.rh) { continue }
             lines.append(.init(tag: s.tag, lh: s.lh, lp: s.lp, rh: s.rh, rp: s.rp))
         }
+        let egress = lines.isEmpty ? [:]
+            : ClashEgress.egressMap(clashRequest("GET", "/connections", nil))
         let counts = ClashEgress.tally(lines, egress: egress, tunIP: tunIP)
         connLock.lock(); connCounts = counts; connLock.unlock()
     }

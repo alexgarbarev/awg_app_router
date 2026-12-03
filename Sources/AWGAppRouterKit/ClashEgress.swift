@@ -8,36 +8,50 @@ import Foundation
 /// Поэтому ЛЮБОЙ established-сокет выглядит «туннельным» (локальный адрес
 /// = tun IP), и прежняя эвристика `lh == tunIP ⇒ туннель` для direct-
 /// приложений систематически врёт (живой опыт: curl вышел домашним IP, а
-/// сокет сидел на 10.8.1.4).
+/// сокет сидел на tun).
 ///
 /// Источник истины — clash API ядра: `GET /connections` отдаёт на каждое
-/// соединение метаданные (destinationIP/Port) и `chains` — фактическую
-/// цепочку outbounds. Цепочка содержит тег «direct» ⇒ трафик выведен
-/// наружу, иначе — через сервер.
+/// соединение метаданные и `chains` — фактическую цепочку outbounds.
+/// Цепочка содержит тег «direct» ⇒ трафик выведен наружу, иначе — через
+/// сервер.
+///
+/// Ключ join — ЛОКАЛЬНЫЙ конец сокета (lsof `lh:lp`), он же
+/// `metadata.sourceIP:sourcePort` трекера: выход различается ПО СОЕДИНЕНИЮ
+/// (приложению), а не по назначению. Два приложения к одному CDN IP:443
+/// имеют разные chains, а обход карты ядра недетерминирован (sync.Map),
+/// так что ключ «назначение:порт» давал бы last-wins и дрожание
+/// классификации (finding F-1, ревью 03.12). Залипший сокет вне tun ядро
+/// не видит вовсе ⇒ он мимо карты ⇒ fallback-эвристика сохраняет бейдж
+/// LR-5 (finding F-2 там же).
+///
 /// Контракт сверен по нашему ядру (не по чужим докам):
 /// vendor/amnezia-box experimental/clashapi/trafficontrol/tracker.go —
-/// MarshalJSON: metadata.destinationIP (netip.Addr), destinationPort
-/// (F.ToString — ВСЕГДА строка), chains (теги от matched-outbound вниз по
-/// группам, реверсом: для direct-приложения содержит «direct»).
+/// MarshalJSON (69–84): metadata.sourceIP (netip.Addr — всегда строчные
+/// hex), sourcePort (F.ToString — ВСЕГДА строка), chains (теги от matched-
+/// outbound вниз по группам, реверсом: для direct-приложения содержит
+/// «direct»); Source — адрес приложения на tun-инбанде, т.е. ровно
+/// локальный конец сокета из lsof (NewTCPTracker 121–168).
 public enum ClashEgress {
     /// Минимальный срез lsof-строки, нужный подсчёту (парсинг lsof живёт
-    /// в супервизоре; здесь — только классификация).
+    /// в супервизоре; здесь — только классификация). Join — по lh:lp.
     public struct SockLine {
         public let tag: String   // селектор приложения (app-<i>)
         public let lh: String    // локальный адрес
         public let lp: String    // локальный порт
-        public let rh: String    // адрес назначения
+        public let rh: String    // адрес назначения (для fallback-логики вызывающего)
         public let rp: String    // порт назначения
         public init(tag: String, lh: String, lp: String, rh: String, rp: String) {
             self.tag = tag; self.lh = lh; self.lp = lp; self.rh = rh; self.rp = rp
         }
     }
 
-    /// Тело ответа `GET /connections` → карта «адрес:порт назначения → прямой
-    /// выход». nil/мусор/нет connections — пустая карта (молчаливый API не
-    /// должен ломать подсчёт: вызывающий ляжет на прежнюю эвристику).
-    /// Соединения без цепочки в карту НЕ попадают: выход неизвестен, а не
-    /// «сервер» (не врать в обе стороны).
+    /// Тело ответа `GET /connections` → карта «локальный адрес:порт →
+    /// прямой выход». nil/мусор/нет connections — пустая карта (молчаливый
+    /// API не должен ломать подсчёт: вызывающий ляжет на прежнюю
+    /// эвристику). Соединения без цепочки или без source в карту НЕ
+    /// попадают: выход неизвестен, а не «сервер» (не врать в обе стороны).
+    /// Ключи в нижнем регистре: netip печатает hex строчными, lsof —
+    /// заглавными, v6-join обязан сходиться (F-7).
     public static func egressMap(_ body: String?) -> [String: Bool] {
         guard let body, let data = body.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -45,29 +59,28 @@ public enum ClashEgress {
         var res: [String: Bool] = [:]
         for c in conns {
             guard let meta = c["metadata"] as? [String: Any],
-                  let ip = meta["destinationIP"] as? String, !ip.isEmpty,
+                  let ip = meta["sourceIP"] as? String, !ip.isEmpty,
                   let chains = c["chains"] as? [String], !chains.isEmpty else { continue }
-            // clash-meta отдаёт порт строкой, некоторые ветки — числом;
-            // ключ обязан совпадать с форматом lsof «ip:порт»
+            // наше ядро отдаёт порт строкой (F.ToString), чужие ветки —
+            // числом; ключ обязан совпадать с форматом lsof «ip:порт»
             let port: String
-            if let p = meta["destinationPort"] as? String { port = p }
-            else if let p = meta["destinationPort"] as? NSNumber { port = p.stringValue }
+            if let p = meta["sourcePort"] as? String { port = p }
+            else if let p = meta["sourcePort"] as? NSNumber { port = p.stringValue }
             else { continue }
-            res["\(ip):\(port)"] = chains.contains("direct")
+            res["\(ip):\(port)".lowercased()] = chains.contains("direct")
         }
         return res
     }
 
-    /// Подчёт сокетов по true-выходу: есть соединение в карте — верим карте;
-    /// нет (закрылось между опросами, залипло вне tun, API молчит) — прежняя
-    /// эвристика по локальному адресу. Прямой сокет вне tun физический адрес
-    /// даёт «direct» и по карте, и по эвристике — расхождения нет.
+    /// Подчёт сокетов по true-выходу: сокет найден в карте по своему
+    /// локальному концу — верим карте; нет (залип вне tun, закрылся между
+    /// опросами, API молчит) — прежняя эвристика по локальному адресу.
     public static func tally(_ lines: [SockLine], egress: [String: Bool],
                              tunIP: String) -> [String: (direct: Int, tun: Int)] {
         var res: [String: (direct: Int, tun: Int)] = [:]
         for s in lines {
             var v = res[s.tag] ?? (0, 0)
-            if let direct = egress["\(s.rh):\(s.rp)"] {
+            if let direct = egress["\(s.lh):\(s.lp)".lowercased()] {
                 if direct { v.direct += 1 } else { v.tun += 1 }
             } else if !tunIP.isEmpty && s.lh == tunIP {
                 v.tun += 1

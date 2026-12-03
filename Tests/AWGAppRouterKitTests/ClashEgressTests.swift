@@ -5,11 +5,18 @@ import XCTest
 /// локальным адресом tun-интерфакса (bind до решения ядра), эвристика
 /// `lh == tunIP ⇒ туннель` для direct-приложений систематически врёт.
 /// Настоящий выход берём из clash API GET /connections: chains соединения.
+///
+/// Ф-1 (ревью 03.12): выход различается ПО СОЕДИНЕНИЮ, а не по назначению:
+/// два приложения к одному CDN IP:443 имеют разные chains, а обход карты
+/// ядра (sync.Map) недетерминирован — last-wins по «ip:порт назначения»
+/// давал бы дрожание классификации. Ключ join — ЛОКАЛЬНЫЙ конец сокета
+/// (lsof `lh:lp`) == `metadata.sourceIP:sourcePort` трекера ядра
+/// (vendor/amnezia-box tracker.go:68–71: Source = адрес приложения на tun).
 final class ClashEgressTests: XCTestCase {
 
     // MARK: - разбор тела /connections
 
-    func testChainsMapToEgress() {
+    func testChainsMapToSourceEndpoint() {
         let body = """
         {"connections":[
           {"metadata":{"network":"tcp","sourceIP":"10.8.1.4","sourcePort":"63324",
@@ -24,27 +31,55 @@ final class ClashEgressTests: XCTestCase {
         ],"uploadTotal":1,"downloadTotal":2}
         """
         let m = ClashEgress.egressMap(body)
-        XCTAssertEqual(m["77.88.21.119:443"], true)     // chains содержат direct ⇒ прямой выход
-        XCTAssertEqual(m["85.175.166.246:443"], false)  // цепочка через сервер
-        XCTAssertEqual(m["178.34.88.197:443"], true)    // udp считается наравне
+        XCTAssertEqual(m["10.8.1.4:63324"], true)   // chains содержат direct ⇒ прямой выход
+        XCTAssertEqual(m["10.8.1.4:63310"], false)  // цепочка через сервер
+        XCTAssertEqual(m["10.8.1.4:5353"], true)    // udp считается наравне
+    }
+
+    func testSameDestinationDifferentAppsDoNotCollide() {
+        // ЯДРО F-1: direct-приложение и tun-приложение на ОДИН CDN IP:443.
+        // По назначению ключи совпали бы и ответ победил бы случайный
+        // (порядок sync.Map); по локальному концу — два честных разных ответа
+        let body = """
+        {"connections":[
+          {"metadata":{"sourceIP":"10.8.1.4","sourcePort":"60001",
+                       "destinationIP":"93.186.225.1","destinationPort":"443"},
+           "chains":["direct"]},
+          {"metadata":{"sourceIP":"10.8.1.4","sourcePort":"60002",
+                       "destinationIP":"93.186.225.1","destinationPort":"443"},
+           "chains":["app-0","srv-1"]}
+        ]}
+        """
+        let m = ClashEgress.egressMap(body)
+        XCTAssertEqual(m.count, 2)
+        XCTAssertEqual(m["10.8.1.4:60001"], true)
+        XCTAssertEqual(m["10.8.1.4:60002"], false)
     }
 
     func testNumericPortAccepted() {
-        // clash-meta отдаёт destinationPort числом — ключ обязан совпасть с
-        // форматом lsof «ip:порт»
+        // контракт нашего ядра — F.ToString (всегда строка), но чужие ветки
+        // clash отдают числом; ключ обязан совпасть с форматом lsof «ip:порт»
         let body = """
-        {"connections":[{"metadata":{"destinationIP":"1.2.3.4","destinationPort":8443},
+        {"connections":[{"metadata":{"sourceIP":"10.8.1.4","sourcePort":8443},
                          "chains":["srv-1"]}]}
         """
-        XCTAssertEqual(ClashEgress.egressMap(body), ["1.2.3.4:8443": false])
+        XCTAssertEqual(ClashEgress.egressMap(body), ["10.8.1.4:8443": false])
     }
 
     func testEmptyOrMissingChainsIsNotEgress() {
         // соединение без цепочки — не знаем выход, в карту НЕ идёт
         // (пусть решает fallback-эвристика, а не наша догадка)
         let body = """
-        {"connections":[{"metadata":{"destinationIP":"1.2.3.4","destinationPort":"443"},"chains":[]},
-                        {"metadata":{"destinationIP":"5.6.7.8","destinationPort":"443"}}]}
+        {"connections":[{"metadata":{"sourceIP":"10.8.1.4","sourcePort":"1","destinationIP":"1.2.3.4","destinationPort":"443"},"chains":[]},
+                        {"metadata":{"sourceIP":"10.8.1.4","sourcePort":"2","destinationIP":"5.6.7.8","destinationPort":"443"}}]}
+        """
+        XCTAssertEqual(ClashEgress.egressMap(body), [:])
+    }
+
+    func testMissingSourceIsNotEgress() {
+        let body = """
+        {"connections":[{"metadata":{"destinationIP":"1.2.3.4","destinationPort":"443"},
+                         "chains":["direct"]}]}
         """
         XCTAssertEqual(ClashEgress.egressMap(body), [:])
     }
@@ -62,7 +97,7 @@ final class ClashEgressTests: XCTestCase {
         XCTAssertEqual(ClashEgress.egressMap(.none), [:])
     }
 
-    // MARK: - tally: подсчёт по истиному выходу
+    // MARK: - tally: подсчёт по истинному выходу
 
     func testDirectAppThroughTunCountsDirect() {
         // Живой свидетель LR-42: сокет с локальным адресом tun IP, но ядро
@@ -70,7 +105,7 @@ final class ClashEgressTests: XCTestCase {
         let lines: [ClashEgress.SockLine] = [
             .init(tag: "app-4", lh: "10.8.1.4", lp: "63324", rh: "77.88.21.119", rp: "443"),
         ]
-        let c = ClashEgress.tally(lines, egress: ["77.88.21.119:443": true], tunIP: "10.8.1.4")
+        let c = ClashEgress.tally(lines, egress: ["10.8.1.4:63324": true], tunIP: "10.8.1.4")
         XCTAssertEqual(c["app-4"]?.direct, 1)
         XCTAssertEqual(c["app-4"]?.tun, 0)
     }
@@ -79,13 +114,29 @@ final class ClashEgressTests: XCTestCase {
         let lines: [ClashEgress.SockLine] = [
             .init(tag: "app-0", lh: "10.8.1.4", lp: "61000", rh: "85.175.166.246", rp: "443"),
         ]
-        let c = ClashEgress.tally(lines, egress: ["85.175.166.246:443": false], tunIP: "10.8.1.4")
+        let c = ClashEgress.tally(lines, egress: ["10.8.1.4:61000": false], tunIP: "10.8.1.4")
         XCTAssertEqual(c["app-0"]?.tun, 1)
         XCTAssertEqual(c["app-0"]?.direct, 0)
     }
 
-    func testUnknownDestinationFallsBackToHeuristic() {
-        // соединения нет в карте (закрылось между опросами / API молчит):
+    func testStickySocketStaysDirectDespiteTunTrackerOnSameDest() {
+        // Ф-2 (ревью 03.12): залипший сокет tun-приложения ФИЗИЧЕСКИ вне tun
+        // (lh — адрес физ. интерфейса). У того же приложения есть живой
+        // tun-трекер к ТОМУ ЖЕ назначению (keep-alive). Подсчёт по назначению
+        // скрыл бы утечку («tun» из чужого трекера); join по локальному концу
+        // не находит залипший сокет в карте ⇒ эвристика ⇒ direct, бейдж LR-5
+        // «⚠ мимо туннеля» жив
+        let lines: [ClashEgress.SockLine] = [
+            .init(tag: "app-0", lh: "192.168.1.10", lp: "51000", rh: "93.186.225.1", rp: "443"), // залипший
+            .init(tag: "app-0", lh: "10.8.1.4", lp: "51001", rh: "93.186.225.1", rp: "443"),     // свежий, через ядро
+        ]
+        let c = ClashEgress.tally(lines, egress: ["10.8.1.4:51001": false], tunIP: "10.8.1.4")
+        XCTAssertEqual(c["app-0"]?.direct, 1)
+        XCTAssertEqual(c["app-0"]?.tun, 1)
+    }
+
+    func testUnknownSocketFallsBackToHeuristic() {
+        // сокета нет в карте (закрылся между опросами / API молчит):
         // behave как до LR-42 — tun по локальному адресу, физический — direct
         let lines: [ClashEgress.SockLine] = [
             .init(tag: "app-1", lh: "10.8.1.4", lp: "1", rh: "9.9.9.9", rp: "443"),
@@ -96,15 +147,22 @@ final class ClashEgressTests: XCTestCase {
         XCTAssertEqual(c["app-1"]?.direct, 1)
     }
 
-    func testStickySocketOutsideTunCountsDirectEvenIfCoreSaysDirect() {
-        // залипший direct-сокет вне tun (kernel route cache): он может и не
-        // быть в /connections, а если и есть (core держит сессию) с direct —
-        // честный ответ тот же: прямой
+    func testIPv6JoinIsCaseInsensitive() {
+        // F-7 (ревью 03.12): netip в ядре печатает hex строчными, lsof —
+        // ЗАГЛАВНЫМИ; без нормализации join на v6 молча no-op
+        let body = """
+        {"connections":[{"metadata":{"sourceIP":"FD00::5","sourcePort":"63000",
+                       "destinationIP":"2001:67C:2C:600::80","destinationPort":"443"},
+                         "chains":["direct"]}]}
+        """
+        let m = ClashEgress.egressMap(body)
+        XCTAssertEqual(m["fd00::5:63000"], true)
         let lines: [ClashEgress.SockLine] = [
-            .init(tag: "app-2", lh: "192.168.1.10", lp: "5", rh: "8.8.8.8", rp: "443"),
+            .init(tag: "app-2", lh: "FD00::5", lp: "63000", rh: "2001:67C:2C:600::80", rp: "443"),
         ]
-        let c = ClashEgress.tally(lines, egress: ["8.8.8.8:443": true], tunIP: "10.8.1.4")
-        XCTAssertEqual(c["app-2"]?.direct, 1)
+        let c = ClashEgress.tally(lines, egress: m, tunIP: "10.8.1.4")
+        XCTAssertEqual(c["app-2"]?.direct, 1)  // карта, а не эвристика по tunIP
+        XCTAssertEqual(c["app-2"]?.tun, 0)
     }
 
     func testEmptyTunIPIslandsEverythingToDirect() {
@@ -114,12 +172,12 @@ final class ClashEgressTests: XCTestCase {
             .init(tag: "app-3", lh: "10.8.1.4", lp: "9", rh: "1.1.1.1", rp: "443"),
             .init(tag: "app-3", lh: "10.8.1.4", lp: "8", rh: "2.2.2.2", rp: "443"),
         ]
-        let c = ClashEgress.tally(lines, egress: ["2.2.2.2:443": false], tunIP: "")
-        XCTAssertEqual(c["app-3"]?.direct, 1)  // 1.1.1.1 — неизвестен, tunIP пуст ⇒ direct
-        XCTAssertEqual(c["app-3"]?.tun, 1)     // 2.2.2.2 — карта сказала сервер
+        let c = ClashEgress.tally(lines, egress: ["10.8.1.4:8": false], tunIP: "")
+        XCTAssertEqual(c["app-3"]?.direct, 1)  // порт 9 — неизвестен, tunIP пуст ⇒ direct
+        XCTAssertEqual(c["app-3"]?.tun, 1)     // порт 8 — карта сказала сервер
     }
 
     func testEmptyLinesEmptyResult() {
-        XCTAssertTrue(ClashEgress.tally([], egress: ["1.1.1.1:443": true], tunIP: "10.8.1.4").isEmpty)
+        XCTAssertTrue(ClashEgress.tally([], egress: ["10.8.1.4:443": true], tunIP: "10.8.1.4").isEmpty)
     }
 }
