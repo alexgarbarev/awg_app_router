@@ -242,6 +242,20 @@ final class LR32DiagnosticsBundleTests: XCTestCase {
         XCTAssertEqual(g.first?.text, "туннель [IP] упал")
     }
 
+    func testMaskKnownHostsCutsHistoricalLeak() {
+        // живой архив 04.12: строки демона ДО фикса G-2 печатали hostname
+        // эндпоинта в daemon-log (лог не ротируется апгрейдом) — гейт обязан
+        // резать точные хосты текущего конфига, регистронезависимо, не трогая
+        // короткие/безточечные токены и прочие слова
+        let raw = "сервер srv-2: Ltyy2.N7Node.site не разрешился | домен сайта ltyy2.n7node.site | x host.site"
+        let m = DiagnosticsBundle.maskKnownHosts(raw, hosts: ["ltyy2.n7node.site"])
+        XCTAssertFalse(m.lowercased().contains("n7node.site"), m)
+        XCTAssertEqual(m, "сервер srv-2: [хост] не разрешился | домен сайта [хост] | x host.site")
+        // хосты-заглушки (ipv4-строки, «ab», «no-dot») не применяются вовсе
+        XCTAssertEqual(DiagnosticsBundle.maskKnownHosts("192.0.2.1 ab", hosts: ["192.0.2.1", "ab", "nodot"]),
+                       "192.0.2.1 ab")
+    }
+
     func testProbeRowSanitizesUserNames() {
         // G-11: имя сервера «А, Б\n1» ломало колонки CSV
         let row = DiagnosticsBundle.probeRow(Date(timeIntervalSince1970: 17),

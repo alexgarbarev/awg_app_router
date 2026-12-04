@@ -51,8 +51,11 @@ extension Supervisor {
             ("config-safe.txt", configSafeSection(now: now)),
             ("probes.csv", probeRound(now: now, t0: t0)),
             ("snapshots.txt", snapshotsSection()),
+            // hostname-гейт для исторических строк демона (прогон №8 + живой
+            // архив 04.12): лог не ротируется апгрейдом, до G-2 хост писался
+            // в NSLog — вырезаем точные эндпоинт-хосты текущего конфига
             ("daemon-log.tail", Self.maskedTail(path: Paths.daemonLog, maxBytes: 2_000_000,
-                                                boxFilter: false)),
+                                                boxFilter: false, hosts: diagKnownHosts())),
             ("box-log.tail", Self.maskedTail(path: Paths.boxLog, maxBytes: 4_000_000,
                                              boxFilter: true)),
         ]
@@ -181,7 +184,8 @@ extension Supervisor {
     /// (недельный verbose-лог не должен ложиться в RAM root-демона);
     /// G-7: декод lossy — битой байт не превращает секцию в ложь
     /// «(не удалось прочитать)» (скрипт-эталон терпим к байтам: tail -c/grep -a)
-    private static func maskedTail(path: String, maxBytes: Int, boxFilter: Bool) -> String {
+    private static func maskedTail(path: String, maxBytes: Int, boxFilter: Bool,
+                                  hosts: [String] = []) -> String {
         guard let fh = FileHandle(forReadingAtPath: path) else {
             return "(не удалось прочитать \(path))\n"
         }
@@ -207,7 +211,20 @@ extension Supervisor {
             // с этой маской; голые IPv4 уже сняты ниже
             text = DiagnosticsBundle.maskHosts(text)
         }
+        if !boxFilter && !hosts.isEmpty {
+            text = DiagnosticsBundle.maskKnownHosts(text, hosts: hosts)
+        }
         return DiagnosticsBundle.maskIPv4(text) + "\n"
+    }
+
+    /// эндпоинт-хосты серверов из конфига (не IPv4-литералы — те режет
+    /// маска адресов; не имена — они в архиве легальны)
+    private func diagKnownHosts() -> [String] {
+        loadServers().compactMap { spec in
+            guard let p = try? spec.profile() else { return nil }
+            let h = p.endpointHost
+            return h.isEmpty || h.rangeOfCharacter(from: .letters) == nil ? nil : h
+        }
     }
 
     private func metaSection(now: Date, t0: Date) -> String {

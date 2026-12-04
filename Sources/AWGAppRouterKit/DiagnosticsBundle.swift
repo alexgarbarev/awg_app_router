@@ -161,11 +161,29 @@ public enum DiagnosticsBundle {
         return out
     }
 
+    /// точечная замена известных хостов (эндпоинты серверов из конфига) →
+    /// [хост]. Нужна для daemon-log: исторические строки ДО фикса G-2 (лог
+    /// не ротируется апгрейдом) печатали hostname эндпоинта — regex-маска
+    /// box-лога их не касалась, а «пришли без страха» обещано для ВСЕГО
+    /// архива (прогон №8 + живой архив 04.12)
+    public static func maskKnownHosts(_ text: String, hosts: [String]) -> String {
+        var out = text
+        for h in hosts where h.count >= 4 && h.contains(".")
+                            && h.rangeOfCharacter(from: .letters) != nil {
+            // IPv4-литералы — работа maskIPv4, не отсюда (защита от
+            // неаккуратного вызывающего)
+            out = out.replacingOccurrences(of: h, with: ipPlaceholderHost,
+                                           options: [.caseInsensitive])
+        }
+        return out
+    }
+    public static let ipPlaceholderHost = "[хост]"
+
     public static func maskHosts(_ text: String) -> String {
         guard let re = hostre else { return text }
         return re.stringByReplacingMatches(in: text, options: [],
                                            range: NSRange(location: 0, length: text.utf16.count),
-                                           withTemplate: "[хост]")
+                                           withTemplate: ipPlaceholderHost)
     }
 
     /// G-1: фильтр pmset -g log — альтернатива, а не литерал (в скрипте
