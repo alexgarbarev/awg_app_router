@@ -77,12 +77,16 @@ pasteboard-тип уже не читается — код молча уходи�
 ## Чего НЕ трогать при починке (контракты, закреплены тестами)
 
 - Drop `.fileURL` из Finder в «Приложения» обязан продолжать работать
-  (performDragOperation, file-ветка).
+  (file-ветка живёт в tableView(_:acceptDrop:...) — performDragOperation
+  удалён прогоном №10 как мёртвый код NSDraggingDestination).
 - Кросс-табличный drop («Списки»→«Приложения») отсекается в validateDrop по
   `kind` payload'а — не ослаблять.
-- `Store.moveApp/moveList` + `adjustedDropIndex` (семантика TableTool) —
-  тесты `RuleToggleOrderUITests`, `StoreEnableMoveTests` зелёные, их менять
-  нельзя; сломан только канал доставки дропа.
+- `Store.moveApp/moveList` + индексная семантика вставки TableTool —
+  тесты `RuleToggleOrderUITests`, `StoreEnableMoveTests` зелёные. Прогон №11:
+  символ переименован в `dropIndex(proposed:from:rowCount:)`, вычитание
+  источника ВОЗВРАЩЕНО (feedback .regular даёт точку вставки .above, а не
+  скорректированную строку; прогон №10 снял вычитание зря — G-1); менять
+  нельзя ни то ни другое без пере-пина тестов.
 - Порядок строк = приоритет (первое совпадение, README/§9.5) — перестановка
   структурная (structuralHash → рестарт ядра), это осознанно.
 - Версии после LR-25/26: app 1.1.17/127, daemon-линейка 1.1.6. Drag-фикс —
