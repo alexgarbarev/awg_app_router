@@ -1681,6 +1681,11 @@ final class Supervisor {
                                          tunName: tunName(),
                                          endpoints: endpointIPs(),
                                          scutil: scutilDNSText)
+                // P-7: окно тюн-дауна могло напоить mDNSResponder отказами/
+                // отравой (hijack в это время не работает) — сбрасываем
+                // системный DNS-кэш, иначе приложения ещё TTL будут жить
+                // на закэшированном мимо туннеля ответе
+                flushSystemDNSCache()
             }
             // индикатор — ядро, не память: блок мог остаться после рестарта
             // демона (наш флаг тогда чист), а интернет лежать
@@ -1690,6 +1695,7 @@ final class Supervisor {
                 NSLog("awgapprouterd: tun есть — аварийный блок СНЯТ")
                 PFFirewall.killStates()   // после снятия блока — тот же редирект трафика
                 killStickyDirect()
+                flushSystemDNSCache()   // P-7: под seal туннельные роли молчали
             }
             recheckEndpointDNS()
             // P-0: резолверы меняются с DHCP/сетью — освежаем план с троттлом
@@ -1702,7 +1708,7 @@ final class Supervisor {
             // tun мёртв: индикаторы серверов больше не доверять
             if lastTunUp {
                 // P-0: tun умер — host-route резолверов снять НЕМЕДЛЕННО,
-                // иначе резолв машины ляжет в исчезнувший utun целиком
+                // иначе резолв машины уйдёт в исчезнувший utun целиком
                 ResolverRouteKeeper.sync(tunUp: false, force: true,
                                          tunName: nil, endpoints: [],
                                          scutil: { "" })
@@ -2178,6 +2184,17 @@ final class Supervisor {
     /// P-0: текст scutil --dns лениво (Keeper сам решает, читать ли сейчас).
     private func scutilDNSText() -> String {
         capture("/usr/bin/scutil", ["--dns"])
+    }
+
+    /// P-7 (прогон №11): сброс системного DNS-кэша машины. Демон root,
+    /// mDNSResponder по SIGHUP перечитывает кэш; dscacheutil чистит свой
+    /// слой. Без этого окна тюн-дауна (рестарты ядра, seal) оставляют
+    /// приложения на закэшированных ответах, полученных мимо туннеля,
+    /// на весь TTL — «перезапусти приложение» не лечило (кейш коллеги).
+    private func flushSystemDNSCache() {
+        _ = capture("/usr/sbin/dscacheutil", ["-flushcache"])
+        _ = capture("/usr/bin/killall", ["-HUP", "mDNSResponder"])
+        NSLog("awgapprouterd: системный DNS-кэш сброшен (после окна тюн-дауна)")
     }
 
     private static func tunAddressFromConfig() -> String? {

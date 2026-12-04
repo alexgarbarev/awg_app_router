@@ -28,7 +28,7 @@ NSLog("awgapprouterd: запущен (pid %d)", ProcessInfo.processInfo.processI
 
 // P-0 (прогон №11): чистый выход — снять host-route резолверов с tun, иначе
 // после stop launchd резолв машины останется смотреть в исчезнувший utun.
-// Луч-effort: crash всё равно покроет adoptAndClear на следующем буте
+// Best-effort: crash всё равно покроет adoptAndClear на следующем буте
 // (персист в etcDir/dns-routes.json). No-op C-хендлер обязателен: с дефолтным
 // disposition процесс умер бы до доставки сигнала в dispatch-source.
 for sig in [SIGTERM, SIGINT] {
