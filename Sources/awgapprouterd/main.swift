@@ -26,4 +26,19 @@ Supervisor.shared.boot()
 listener.resume()
 NSLog("awgapprouterd: запущен (pid %d)", ProcessInfo.processInfo.processIdentifier)
 
+// P-0 (прогон №11): чистый выход — снять host-route резолверов с tun, иначе
+// после stop launchd резолв машины останется смотреть в исчезнувший utun.
+// Луч-effort: crash всё равно покроет adoptAndClear на следующем буте
+// (персист в etcDir/dns-routes.json). No-op C-хендлер обязателен: с дефолтным
+// disposition процесс умер бы до доставки сигнала в dispatch-source.
+for sig in [SIGTERM, SIGINT] {
+    signal(sig, { _ in })
+    let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+    src.setEventHandler {
+        ResolverRouteKeeper.removeAll()
+        exit(0)
+    }
+    src.resume()
+}
+
 RunLoop.main.run()

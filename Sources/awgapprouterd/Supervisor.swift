@@ -253,6 +253,10 @@ final class Supervisor {
     // MARK: - запуск демона (launchd RunAtLoad)
 
     func boot() {
+        // P-0 (прогон №11): усыновить и снять host-route резолверов, оставшиеся
+        // от прошлой жизни демона (crash/SIGTERM/stop launchd не дают процессу
+        // убраться самому). ДО подъёма своего tun и до любого seal.
+        ResolverRouteKeeper.adoptAndClear()
         // LR-40 слой 2 (G-3/G-4 ревью 02.12): daemon/box-логи — вечный append.
         // Здоровый прогон на warning/✗ почти молчит, а crash-loop launchd
         // крутит демона часто — старт и есть главный колпак (+часовой guard
@@ -1671,6 +1675,12 @@ final class Supervisor {
                 governor.tunCameUp(at: Date())   // backoffbounce/crash — снова к базе
                 PFFirewall.killStates()
                 killStickyDirect()
+                // P-0: tun поднялся — резолверы машины обязаны пойти через
+                // ядро (иначе dns-роли мёртвы для LAN-резолверов, прогон №11)
+                ResolverRouteKeeper.sync(tunUp: true, force: true,
+                                         tunName: tunName(),
+                                         endpoints: endpointIPs(),
+                                         scutil: scutilDNSText)
             }
             // индикатор — ядро, не память: блок мог остаться после рестарта
             // демона (наш флаг тогда чист), а интернет лежать
@@ -1682,8 +1692,21 @@ final class Supervisor {
                 killStickyDirect()
             }
             recheckEndpointDNS()
+            // P-0: резолверы меняются с DHCP/сетью — освежаем план с троттлом
+            // 60 с внутри Keeper'а (scutil спавнится только после троттла)
+            ResolverRouteKeeper.sync(tunUp: true, force: false,
+                                     tunName: tunName(),
+                                     endpoints: endpointIPs(),
+                                     scutil: scutilDNSText)
         } else {
             // tun мёртв: индикаторы серверов больше не доверять
+            if lastTunUp {
+                // P-0: tun умер — host-route резолверов снять НЕМЕДЛЕННО,
+                // иначе резолв машины ляжет в исчезнувший utun целиком
+                ResolverRouteKeeper.sync(tunUp: false, force: true,
+                                         tunName: nil, endpoints: [],
+                                         scutil: { "" })
+            }
             lastTunUp = false
             clashLock.lock(); clashNowStorage = [:]; clashOKStorage = false; clashLock.unlock()
             // ядро живо, но tun не соответствует конфигу (осиротевший box со старым
@@ -2123,6 +2146,38 @@ final class Supervisor {
             if ok && String(cString: host) == want { return true }
         }
         return false
+    }
+
+    /// P-0: имя интерфейса нашего tun (тот же обход ifaddrs, что tunUp, но
+    /// возвращает ifa_name): host-route резолверов вешаются на него.
+    private func tunName() -> String? {
+        guard let want = expectedAddr else { return nil }
+        var ifaddrsPtr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddrsPtr) == 0 else { return nil }
+        defer { freeifaddrs(ifaddrsPtr) }
+        var p = ifaddrsPtr
+        while let cur = p {
+            defer { p = cur.pointee.ifa_next }
+            guard let sa = cur.pointee.ifa_addr,
+                  sa.pointee.sa_family == UInt8(AF_INET),
+                  let name = cur.pointee.ifa_name else { continue }
+            var host = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            let ok = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { sin in
+                inet_ntop(AF_INET, &sin.pointee.sin_addr, &host, socklen_t(INET_ADDRSTRLEN)) != nil
+            }
+            if ok, String(cString: host) == want { return String(cString: name) }
+        }
+        return nil
+    }
+
+    /// P-0: снимок IP эндпоинтов WG (host-route на эндпоинт = петля рукопожатия).
+    private func endpointIPs() -> [String] {
+        usedLock.withLock { Array(usedIPs.values) }
+    }
+
+    /// P-0: текст scutil --dns лениво (Keeper сам решает, читать ли сейчас).
+    private func scutilDNSText() -> String {
+        capture("/usr/bin/scutil", ["--dns"])
     }
 
     private static func tunAddressFromConfig() -> String? {

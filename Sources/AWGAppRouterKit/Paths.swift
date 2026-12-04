@@ -46,6 +46,11 @@ public enum Paths {
     /// route-debug.log: root-only (0600), бюджет на источник (см. DebugDump).
     /// On-disk, а не лог: NSLog-дампы Tahoe режет в <private>.
     public static let routeDebugLog = "/etc/awgapprouter/route-debug.log"
+
+    /// P-0: персист применённых host-route резолверов (см. ResolverRouteKeeper):
+    /// crash/SIGTERM не дают процессу убрать маршруты, следующий старт усыновляет
+    /// и снимает их сам. 0600 root, как остальные state-файлы.
+    public static let dnsRoutesState = "/etc/awgapprouter/dns-routes.json"
     /// секрет clash_api (MAJ-2): генерируется демоном при первом boot, 0600 root.
     /// Захардкоженный секрет позволял любому локальному процессу крутить
     /// селекторы трафика через TCP-петлю 127.0.0.1:39080.
