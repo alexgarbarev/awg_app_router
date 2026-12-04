@@ -27,7 +27,7 @@ final class Supervisor {
     /// выровненные load/store атомарны, torn-чтение физически невозможно,
     /// TSan-рапорта на них не было. Ничего из leaf-локов не вкладывается.
     /// В ту же иерархию входит lk у RestartGovernor (Kit): leaf, main→governor
-    /// разрешён (restartIfThrottled), обратно — нет (Геннадий C-9). sync-hop
+    /// разрешён (restartIfThrottled), обратно — нет (ревью C-9). sync-hop
     /// resetQueue→applyQ — единственный в кодовой базе, помечен на месте (C-6).
     private let lock = NSLock()
     private var box: Process?
@@ -146,7 +146,7 @@ final class Supervisor {
     private var clashOKStorage = false                     // /proxies отвечал на свежем снимке
     private var clashCacheTimeStorage = Date.distantPast
     private var clashUrgentUntilStorage = Date.distantPast
-    /// поколение fetch (Геннадий C-2): инкремент под тем же захватом, что
+    /// поколение fetch (ревью C-2): инкремент под тем же захватом, что
     /// троттл-метка; завершившийся ответ пишет в кэш, только если он последний
     private var clashFetchGen = 0
     /// атомарная пара для снимка: actual валиден только если API отвечал
@@ -239,7 +239,7 @@ final class Supervisor {
     /// «остальной трафик»: "direct" | id сервера (файл Paths.globalChoice).
     /// Хозяин — демон: выбор переживает переустановку GUI. Удалённый сервер
     /// сохраняется как выбор (sel-global → block, «молчит WAN»).
-    /// Геннадий C-1 (02.12): applyGlobalChoice пишет с глобальной очереди XPC,
+    /// ревью C-1 (02.12): applyGlobalChoice пишет с глобальной очереди XPC,
     /// читают computeState (три очереди) и regenerateConfig — тот же класс
     /// torn-String, что lastError; choiceLock — leaf, RMW-with-файлом не
     /// атомарен (pre-existing перекос двух setGlobalTunnel, без torn)
@@ -340,7 +340,7 @@ final class Supervisor {
         publishNow()
         // LR-27 шаг 5: вместо потока-буди́льника 1 Гц — one-shot цепочка
         // (reschedule заводит первый будильник по таблице SupervisorSchedule).
-        // Геннадий C-13: монитор первым — reschedule читает routeFD (<0 = cap 5 с),
+        // ревью C-13: монитор первым — reschedule читает routeFD (<0 = cap 5 с),
         // порядок честный: монитор до первого взгляда на него
         startRouteMonitor()
         eventQ.async { [weak self] in self?.reschedule() }
@@ -618,7 +618,7 @@ final class Supervisor {
         set { secretLock.lock(); apiSecretCacheStorage = newValue; secretLock.unlock() }
     }
     /// RMW-на-промахе не атомарен (pre-existing): держится на порядке main.swift
-    /// (boot→regenerateConfig заполняет кэш ДО listener.resume, Геннадий C-14 —
+    /// (boot→regenerateConfig заполняет кэш ДО listener.resume, ревью C-14 —
     /// сдвиг resume()/boot() местами откроет окно); обе ветки пишут файл
     /// атомарно — принятый остаток
     private func apiSecretFile() -> String {
@@ -658,7 +658,7 @@ final class Supervisor {
         let bumps = lastErrorBumps
         let r = applyIntentInnerLocked(reason)
         if r.ok {
-            // одним захватом (Геннадий C-10): text+счётчик читаются вместе —
+            // одним захватом (ревью C-10): text+счётчик читаются вместе —
             // между двумя отдельными захватами termination-handler мог вписать
             // свежую ошибку, и touched ошибся бы в false, стерев её как «хвост»
             let changed = lastErrorLock.withLock { () -> Bool in
@@ -1167,7 +1167,7 @@ final class Supervisor {
         }
         var apps = loadApps()
         refreshConnCounts()   // раз в 2 с: кто реально через tun, кто залип direct
-        // снимок ПОСЛЕ refresh (Геннадий C-7): старый код читал живой словарь —
+        // снимок ПОСЛЕ refresh (ревью C-7): старый код читал живой словарь —
         // счётчики в том же снимке должны быть свежие, не на цикл старше
         let conn = connLock.withLock { connCounts }
         let routes = apps.enumerated().map { (i, app) -> AppRouteState in
@@ -1520,7 +1520,7 @@ final class Supervisor {
     /// Прямой сокет с адресом физ. интерфейса = залипший (kernel route cache) —
     /// починить нельзя, только показать и попросить рестарт приложения
     private func refreshConnCounts() {
-        // Геннадий C-3: метка ставится В ТОМ ЖЕ захвате, что проверка (как было
+        // ревью C-3: метка ставится В ТОМ ЖЕ захвате, что проверка (как было
         // до LR-28) — иначе N publish-очередей одновременно проходят due и
         // спавнят N lsof по 8 с (шторм против бюджета шага 6). lsof — вне лока
         let due = connLock.withLock { () -> Bool in
@@ -1765,7 +1765,7 @@ final class Supervisor {
             clashLock.unlock()
             return
         }
-        // Геннадий C-2: метку ставим ДО I/O (как было до LR-28) — иначе каждый
+        // ревью C-2: метку ставим ДО I/O (как было до LR-28) — иначе каждый
         // concurrent publish-путь гонит свой GET, пока один висит. Поколение:
         // поздний ответ на РАННИЙ запрос обязан быть выброшен, а не затереть
         // свежий ok=true ложным ok=false (фантомный bounce на сэмплах armReject)

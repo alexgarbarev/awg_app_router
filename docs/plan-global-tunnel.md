@@ -67,5 +67,5 @@ Direct); DNS тоже в туннель; жёсткой pf-тюрьмы при �
 1. Kit: ConfigBuilder + тесты (без GUI/демона — конфиг просто генерится).
 2. Демон: desired/XPC/снапшот + force-restart.
 3. GUI: дропдаун + статусы.
-4. Чек-лист/machine-checks, Геннадий (фокус: тюрьма×WAN-block, побег,
+4. Чек-лист/machine-checks, точечное ревью (фокус: тюрьма×WAN-block, побег,
    dns-флипы, LAN-обход), релиз 1.1.0 --daemon.
