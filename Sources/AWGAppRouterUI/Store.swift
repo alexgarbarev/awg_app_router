@@ -159,8 +159,12 @@ final class Store {
     /// `to` — итоговый индекс в новом массиве; за краем прижимаем.
     func moveApp(from: Int, to: Int) {
         guard apps.indices.contains(from) else { return }
+        // G-6: дроп «на себя» (и в свою же щель) — no-op БЕЗ save/sync:
+        // холостое отпускание строки не должно гонять XPC-синк демону
+        let p = min(max(to, 0), apps.count - 1)
+        guard p != from else { return }
         let rule = apps.remove(at: from)
-        apps.insert(rule, at: min(max(to, 0), apps.count))
+        apps.insert(rule, at: p)
         save()
     }
 
@@ -204,8 +208,10 @@ final class Store {
     /// LR-26: перестановка списков (порядок = приоритет, как у приложений)
     func moveList(from: Int, to: Int) {
         guard lists.indices.contains(from) else { return }
+        let p = min(max(to, 0), lists.count - 1)   // G-6: см. moveApp
+        guard p != from else { return }
         let rule = lists.remove(at: from)
-        lists.insert(rule, at: min(max(to, 0), lists.count))
+        lists.insert(rule, at: p)
         save()
     }
 

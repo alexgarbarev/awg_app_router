@@ -1214,9 +1214,8 @@ public final class MainViewController: NSViewController {
         syncNow()
     }
 
-    /// LR-26: итог drag-операции (тот же путь идёт из performDragOperation).
-    /// AppKit передаёт draggingDestinationRowIndex уже скорректированным под
-    /// удаление источника — Store.move принимает как есть.
+    /// LR-26: итог drag-операции (тот же путь идёт из
+    /// tableView(_:acceptDrop:row:dropOperation:)).
     func moveAppRow(from: Int, to: Int) {
         store.moveApp(from: from, to: to)
         appsTable.reloadData()
@@ -1614,11 +1613,15 @@ public final class MainViewController: NSViewController {
         }
     }
 
-    // MARK: - NSDraggingDestination
+    // MARK: - drag-перестановка (NSTableViewDataSource, не NSDraggingDestination!)
 
-    public func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        Self.rowDragPayload(sender.draggingPasteboard) != nil ? .move : .copy
-    }
+    /// Прогон №10: draggingEntered/prepareForDragOperation/performDragOperation
+    /// и draggingSession(sourceOperationMaskFor:) объявлены только в
+    /// NSDragging.h (протоколы NSDraggingDestination/NSDraggingSource) —
+    /// NSTableView сам реализует эти протоколы, и AppKit никогда не вызывает
+    /// их на dataSource/delegate контроллера. Честные хуки перестановки:
+    /// pasteboardWriterForRow (writer) → validateDrop (ховер) →
+    /// tableView(acceptDrop:row:dropOperation:) (применение).
 
     public func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo,
                           proposedRow row: Int,
@@ -1627,45 +1630,52 @@ public final class MainViewController: NSViewController {
         let what = tableView === appsTable ? NSLocalizedString("Приложения", comment: "")
             : tableView === listsTable ? NSLocalizedString("Списки", comment: "")
             : NSLocalizedString("другая", comment: "")
-        defer { GuiLog.line("drop: validate таблица=\(what) row=\(row) "
-            + "op=\(dropOperation == .on ? "on" : "gap") "
-            + "srcMask=\(info.draggingSourceOperationMask.rawValue) → результат") }
+        // G-11: результат — в переменную, иначе журнал обещает «→ результат»
+        // и не печатает его (defer не видит возвращаемое значение)
+        let result: NSDragOperation
         if let payload = Self.rowDragPayload(info.draggingPasteboard) {
             // перестановка «своей» таблицы: drag из «Списков» не принимаем
             // в «Приложениях» и наоборот (payload «kind:index»)
             let mine = (payload.kind == "app" && tableView === appsTable)
                 || (payload.kind == "list" && tableView === listsTable)
             GuiLog.line("drop: payload=\(payload.kind):\(payload.index) mine=\(mine)")
-            return mine ? .move : []
+            result = mine ? .move : []
+        } else {
+            result = tableView === appsTable && segment.selectedSegment == 0 ? .copy : []
         }
-        return tableView === appsTable && segment.selectedSegment == 0 ? .copy : []
+        GuiLog.line("drop: validate таблица=\(what) row=\(row) "
+            + "op=\(dropOperation == .on ? "on" : "gap") "
+            + "srcMask=\(info.draggingSourceOperationMask.rawValue) "
+            + "→ \(result == .move ? "move" : result == .copy ? "copy" : "отказ")")
+        return result
     }
 
-    /// Some AppKit versions silently skip performDragOperation without an
-    /// explicit prepare — возвращаем явно и пишем, дошла ли вообще drag-сессия
-    public func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        GuiLog.line("drop: prepare (payload="
-            + (Self.rowDragPayload(sender.draggingPasteboard).map { "\($0.kind):\($0.index)" }
-               ?? "нет") + ")")
-        return true
-    }
-
-    public func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        // LR-26: сначала перестановка строк. Кросс-табличный drop отсечён ещё
-        // validateDrop, поэтому таблицу выбираем по kind payload'а, НЕ по
-        // draggingSource (у внутреннего drag'а NSTableView источник иногда
-        // не таблица — на него полагаться нельзя)
-        if let payload = Self.rowDragPayload(sender.draggingPasteboard) {
-            let table = payload.kind == "app" ? appsTable : listsTable
-            // курсор над строкой/под полями: row(at:) в координатах таблицы,
-            // мимо строк (-1) — прижать к концу
-            let local = table.convert(sender.draggingLocation, from: nil)
-            let destination = table.row(at: local)
-            let to = Self.adjustedDropIndex(from: payload.index,
-                                            destination: destination,
-                                            rowCount: table.numberOfRows)
-            GuiLog.line("drop: perform \(payload.kind):\(payload.index) loc=\(sender.draggingLocation)"
-                + " local=\(local) над строкой=\(destination) → итог \(to)")
+    /// Применение дропа: перестановка строк (тот же путь для обеих таблиц —
+    /// кросс-табличный drop отсекается ещё в validateDrop, но таблицу
+    /// выбираем по kind payload'а, НЕ по draggingSource: у внутреннего
+    /// drag'а источник у NSTableView иногда не таблица) + drop файлов из
+    /// Finder (только «Приложения», только на вкладке 0).
+    public func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo,
+                          row: Int,
+                          dropOperation: NSTableView.DropOperation) -> Bool {
+        // Кросс-табличный drop отсекается ещё в validateDrop, но таблицу и
+        // индекс выбираем по payload («kind:index»), НЕ по draggingSource
+        // (у внутреннего drag'а NSTableView источник иногда не таблица).
+        // proposed row при feedback .regular — точка вставки (.above) в
+        // текущей таблице; dropIndex учтёт удаление источника; drop мимо
+        // строк (-1) — прижать к концу.
+        if let payload = Self.rowDragPayload(info.draggingPasteboard),
+           (payload.kind == "app" && tableView === appsTable)
+            || (payload.kind == "list" && tableView === listsTable) {
+            guard payload.index >= 0, payload.index < tableView.numberOfRows else {
+                GuiLog.line("drop: accept отказ: payload \(payload.kind):\(payload.index)"
+                    + " вне строк (\(tableView.numberOfRows)) — таблица изменилась во время drag")
+                return false
+            }
+            let to = Self.dropIndex(row, from: payload.index,
+                                      rowCount: tableView.numberOfRows)
+            GuiLog.line("drop: accept \(payload.kind):\(payload.index) row=\(row) "
+                + "op=\(dropOperation == .on ? "on" : "gap") → итог \(to)")
             if payload.kind == "app" {
                 moveAppRow(from: payload.index, to: to)
             } else {
@@ -1673,28 +1683,15 @@ public final class MainViewController: NSViewController {
             }
             return true
         }
-        guard segment.selectedSegment == 0,
-              let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self],
-                                                               options: nil) as? [URL],
+        guard tableView === appsTable, segment.selectedSegment == 0,
+              let urls = info.draggingPasteboard.readObjects(forClasses: [NSURL.self],
+                                                             options: nil) as? [URL],
               !urls.isEmpty else { return false }
         for url in urls { addAppURL(url) }
         return true
     }
 
     // MARK: - LR-26: перетаскивание строк (порядок = приоритет)
-
-    /// Маска ИСТОЧНИКА drag'а. Без неё NSTableView по умолчанию докладывает
-    /// для внутреннего контекста не .move — валидация дропа проходит, но
-    /// пересечение операций пусто, и AppKit не вызывает prepare/perform
-    /// (живой repro 01.12: validate есть, дропа нет).
-    public func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession,
-                          sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-        Self.sourceMask(for: context)
-    }
-
-    static func sourceMask(for context: NSDraggingContext) -> NSDragOperation {
-        context == .withinApplication ? .move : .copy
-    }
 
     public func tableView(_ tableView: NSTableView,
                           pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
@@ -1717,13 +1714,17 @@ public final class MainViewController: NSViewController {
         return (String(parts[0]), idx)
     }
 
-    /// курсор сообщает, над КАКОЙ СТРОКОЙ висит drag; итоговый индекс после
-    /// удаления источника — на единицу меньше, если вставка ниже источника
-    /// (семантика яблочного TableTool). destination == -1 — бросок мимо
-    /// строк, прижимаем к концу.
-    static func adjustedDropIndex(from: Int, destination: Int, rowCount: Int) -> Int {
-        if destination < 0 { return max(rowCount - 1, 0) }
-        return destination > from ? destination - 1 : destination
+    /// Прогон №11 (уточнение №10): feedback .regular — proposed row это
+    /// ТОЧКА ВСТАВКИ (.above, 0...rowCount), итоговый индекс после удаления
+    /// источника = row-1 при вставке ниже источника (семантика TableTool).
+    /// Прогон №10 вычитание ошибочно снял: дроп ниже источника падал на
+    /// строку ниже индикатора, дроп в щель под источником давал ложный swap;
+    /// настоящей поломкой №10 был мёртвый канал доставки (acceptDrop не был
+    /// реализован), а не семантика индекса. Мимо строк (-1) — прижать к концу.
+    static func dropIndex(_ proposed: Int, from: Int, rowCount: Int) -> Int {
+        if proposed < 0 { return max(rowCount - 1, 0) }
+        let row = min(proposed, rowCount)   // rowCount = щель под последней
+        return row > from ? row - 1 : row
     }
 
     // MARK: - таблица
@@ -2021,4 +2022,4 @@ public final class MainViewController: NSViewController {
     }
 }
 
-extension MainViewController: NSTableViewDataSource, NSTableViewDelegate, NSDraggingDestination, NSMenuItemValidation {}
+extension MainViewController: NSTableViewDataSource, NSTableViewDelegate, NSMenuItemValidation {}
