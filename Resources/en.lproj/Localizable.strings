@@ -49,7 +49,7 @@
 "Демон пока не принял (%1@). Намерение сохранено — применится при установке/перезагрузке." = "The daemon has not accepted the request yet (%1@). The decision is saved and will apply on install or reboot.";
 "Дерево" = "Tree";
 "Диагностика AWG App Router" = "AWG App Router Diagnostics";
-"Диагностика…" = "Diagnostics…";
+"Диагностика…" = "Diagnostics";
 "Для CLI совпадение по имени бинаря: любой предок или сам процесс с basename «%1@»." = "For CLI entries, matching is by executable name: any ancestor or the process itself with basename “%1@”.";
 "Добавить CLI утилиту" = "Add CLI utility";
 "Добавь сервер" = "Add a server";
@@ -71,7 +71,7 @@
 "Маска совпадения (что матчит ядро)" = "Match mask (what the kernel matches)";
 "Напрямую" = "Direct";
 "Настройки AWG App Router" = "AWG App Router Settings";
-"Настройки…" = "Settings…";
+"Настройки…" = "Settings";
 "Не удалось" = "Failed";
 "Не удалось прочитать %1@" = "Failed to read %1@";
 "Новый список" = "New list";
@@ -132,7 +132,7 @@
 "Удалить сервер «%1@»?" = "Delete server “%1@”?";
 "Управление" = "Controls";
 "Устанавливаем LaunchDaemon (понадобится пароль администратора)…" = "Installing LaunchDaemon (administrator password required)";
-"Установить демон…" = "Install daemon…";
+"Установить демон…" = "Install daemon";
 "Установленный демон устарел для списка изменений — «Обновить демон» (синхронизация не отправлена)" = "The installed daemon does not support list changes — “Update daemon” (sync not sent)";
 "Через «%1@»" = "Via “%1@”";
 "Эндпоинт" = "Endpoint";
