@@ -254,6 +254,12 @@ final class LR32DiagnosticsBundleTests: XCTestCase {
         // хосты-заглушки (ipv4-строки, «ab», «no-dot») не применяются вовсе
         XCTAssertEqual(DiagnosticsBundle.maskKnownHosts("192.0.2.1 ab", hosts: ["192.0.2.1", "ab", "nodot"]),
                        "192.0.2.1 ab")
+        // границы доменной метки (прогон №9 G-3): префикс/подстрока не матчатся
+        XCTAssertEqual(DiagnosticsBundle.maskKnownHosts("ms.ru xa.ruc host.site", hosts: ["s.ru", "a.ru"]),
+                       "ms.ru xa.ruc host.site")
+        // с портом и в скобках — настоящий эндпоинт всё равно режется
+        XCTAssertEqual(DiagnosticsBundle.maskKnownHosts("(ltyy2.n7node.site:443)", hosts: ["ltyy2.n7node.site"]),
+                       "([хост]:443)")
     }
 
     func testProbeRowSanitizesUserNames() {

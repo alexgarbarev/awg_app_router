@@ -171,9 +171,16 @@ public enum DiagnosticsBundle {
         for h in hosts where h.count >= 4 && h.contains(".")
                             && h.rangeOfCharacter(from: .letters) != nil {
             // IPv4-литералы — работа maskIPv4, не отсюда (защита от
-            // неаккуратного вызывающего)
-            out = out.replacingOccurrences(of: h, with: ipPlaceholderHost,
-                                           options: [.caseInsensitive])
+            // неаккуратного вызывающего). Границы (прогон №9 G-3): без них
+            // host «a.ru» съедал бы «ms.ru»/«xa.ruc»; хост матчится только
+            // целиком, как доменная метка (дефис внутрь, буквы/цифры снаружи)
+            let pattern = "(?<![A-Za-z0-9-])"
+                + NSRegularExpression.escapedPattern(for: h)
+                + "(?![A-Za-z0-9-])"
+            guard let rx = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+            else { continue }
+            let full = NSRange(out.startIndex..., in: out)
+            out = rx.stringByReplacingMatches(in: out, range: full, withTemplate: ipPlaceholderHost)
         }
         return out
     }

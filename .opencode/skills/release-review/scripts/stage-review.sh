@@ -151,6 +151,48 @@ else
   echo "FAIL  прогон: swift UI-набор — см. $OUT/swift-ui.log" >> "$C"
 fi
 
+# LR-31 (прогон №8 L-2, гейд по просьбе прогона №9 G-8): таблицы строк ↔ код.
+# Новый NSLocalizedString без записи в .strings = тихая регрессия локализации
+python3 - "$OUT" >> "$C" <<'PYCHK'
+import re, sys, pathlib
+out = pathlib.Path(sys.argv[1])
+def extract(p):
+    src = p.read_text(encoding="utf-8"); keys = set(); i = 0
+    while True:
+        j = src.find("NSLocalizedString(", i)
+        if j < 0: break
+        k = j + len("NSLocalizedString(")
+        if src[k:k+3] == '"""':
+            e = src.find('"""', k+3); body = src[k+3:e]
+            lines = body.split("\n")
+            if lines and lines[0] == "": lines = lines[1:]
+            if lines:
+                last = lines[-1]; ind = len(last) - len(last.lstrip(" "))
+                lines = [l[ind:] if l[:ind].strip() == "" else l for l in lines[:-1]]
+            body = "\n".join(lines)
+            body = re.sub(r"\\\n[ \t]*", "", body)
+            keys.add(body); i = e + 3
+        elif src[k] == '"':
+            m = re.match(r'"((?:\\.|[^"\\])*)"', src[k:])
+            if m: keys.add(m.group(1)); i = k + m.end()
+            else: i = k
+        else: i = k
+    return keys
+code = set()
+for f in pathlib.Path("Sources").rglob("*.swift"):
+    code |= extract(f)
+def table(lang):
+    s = pathlib.Path(f"Resources/{lang}.lproj/Localizable.strings").read_text(encoding="utf-8")
+    return {m.group(1) for m in re.finditer(r'^"((?:\\.|[^"\\])*)"\s*=', s, re.M)}
+bad = []
+for lang in ("ru", "en"):
+    t = table(lang)
+    if code - t: bad.append(f"{lang}: {len(code - t)} ключей кода нет в таблице — " + ", ".join(sorted(x[:40] for x in code - t)[:4]))
+    if t - code: bad.append(f"{lang}: {len(t - code)} лишних записей")
+print(("PASS  проверка: Localizable-таблицы синхронны с кодом (%d ключей)" % len(code)) if not bad
+      else "FAIL  проверка: рассинхрон таблиц строк — " + " | ".join(bad))
+PYCHK
+
 # REVIEW-PROMPT: то, что основной агент передаёт субагенту одним куском
 cat > "$OUT/REVIEW-PROMPT.txt" <<EOF
 Проведи въедливый ревью по снапшоту каталога $OUT (файлы — полная версия на ref $REF).

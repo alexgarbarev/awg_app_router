@@ -1,0 +1,3 @@
+# публичный экспорт (git archive в release.sh) — внутренняя кухня не едет в ассеты
+.opencode/** export-ignore
+spike/** export-ignore
