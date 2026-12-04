@@ -152,7 +152,7 @@ final class GlobalTunnelTests: XCTestCase {
     }
 
     func testRoleFinalBodyFollowsGlobalSelection() throws {
-        // direct → роутерский резолвер (zapret/hydra живы), без detour
+        // direct → резолвер роутера, без detour
         let d = try dnsSection(try builder(["srv-1"]))
         guard let r = dnsEntry(d, "role-final") else { return XCTFail("нет role-final") }
         XCTAssertEqual(r["server"] as? String, "192.168.1.1")

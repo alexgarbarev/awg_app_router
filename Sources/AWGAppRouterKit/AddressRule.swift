@@ -34,7 +34,7 @@ public struct AddressRule: Codable, Equatable, Identifiable {
         // (id: 5, domains: "строка") не должен ронять декод всего массива —
         // иначе один испорченный элемент обнуляет все списки (ревью ④ F-6)
         id = (try? k.decodeIfPresent(UUID.self, forKey: .id)) ?? nil ?? UUID()
-        name = (try? k.decodeIfPresent(String.self, forKey: .name)) ?? nil ?? "Список"
+        name = (try? k.decodeIfPresent(String.self, forKey: .name)) ?? nil ?? NSLocalizedString("Список", comment: "")
         domains = (try? k.decodeIfPresent([String].self, forKey: .domains)) ?? nil ?? []
         cidrs = (try? k.decodeIfPresent([String].self, forKey: .cidrs)) ?? nil ?? []
         serverID = (try? k.decodeIfPresent(String.self, forKey: .serverID)) ?? nil ?? ""

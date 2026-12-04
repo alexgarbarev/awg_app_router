@@ -35,8 +35,8 @@ public enum ConfError: Error, CustomStringConvertible, LocalizedError {
     case invalidKey(String)
     public var description: String {
         switch self {
-        case .missing(let f):    return "в .conf отсутствует \(f)"
-        case .invalidKey(let f): return "\(f) — не валидный base64-ключ (32 байта)"
+        case .missing(let f):    return String(format: NSLocalizedString("в .conf отсутствует %1@", comment: ""), f)
+        case .invalidKey(let f): return String(format: NSLocalizedString("%1@ — не валидный base64-ключ (32 байта)", comment: ""), f)
         }
     }
     public var errorDescription: String? { description }

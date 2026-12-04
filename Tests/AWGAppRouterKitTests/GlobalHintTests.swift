@@ -11,11 +11,14 @@ final class GlobalHintTests: XCTestCase {
                         serverName: name, serverPhase: phase, actualName: actualName)
     }
 
-    func testDirectIsCalmRouterMode() {
+    func testDirectIsCalmMode() {
         let (t, tone) = hint(choice: "direct", actual: "direct")
         XCTAssertEqual(tone, .neutral)
-        XCTAssertTrue(t.contains("DNS роутера"), t)
-        XCTAssertTrue(t.contains("zapret"), t)
+        XCTAssertTrue(t.contains("обычный режим"), t)
+        XCTAssertTrue(t.contains("без туннеля"), t)
+        XCTAssertFalse(t.contains("zapret"), t)
+        XCTAssertFalse(t.contains("hydra"), t)
+        XCTAssertFalse(t.contains("DNS"), t)
     }
 
     func testOffModePromiseNotLie() {
@@ -26,11 +29,11 @@ final class GlobalHintTests: XCTestCase {
         XCTAssertTrue(t.contains("при включении защиты"), t)
     }
 
-    func testBlockIsSilenceDanger() {
+    func testBlockIsBlockedDanger() {
         let (t, tone) = hint(choice: "srv-1", actual: "block", phase: .off)
         XCTAssertEqual(tone, .danger)
-        XCTAssertTrue(t.contains("МОЛЧИТ"), t)
-        XCTAssertTrue(t.contains("Напрямую"), t)   // побег обязан быть назван
+        XCTAssertTrue(t.contains("заблокирован"), t)
+        XCTAssertTrue(t.contains("Напрямую"), t)   // выход обязан быть назван
     }
 
     func testRisingIsWarning() {
@@ -49,9 +52,9 @@ final class GlobalHintTests: XCTestCase {
     func testLiveServerFactsOnly() {
         let (t, tone) = hint(choice: "srv-1", actual: "srv-1", phase: .up)
         XCTAssertEqual(tone, .neutral)
-        XCTAssertTrue(t.contains("DNS — сервера"), t)
+        XCTAssertTrue(t.contains("DNS через сервер"), t)
         XCTAssertTrue(t.contains("локальная сеть — напрямую"), t)
-        XCTAssertFalse(t.contains("МОЛЧИТ"), t)
+        XCTAssertFalse(t.contains("заблокирован"), t)
     }
 
     func testRemovedServerUsesItsName() {
@@ -67,7 +70,7 @@ final class GlobalHintTests: XCTestCase {
         XCTAssertEqual(tone, .danger)
         XCTAssertTrue(t.contains("не примен"), t)
         XCTAssertTrue(t.contains("Альфа"), t)     // обязан назвать, ЧТО фактически
-        XCTAssertFalse(t.contains("DNS роутера"), t) // ложный «напрямую» недопустим
+        XCTAssertFalse(t.contains("обычный режим"), t) // ложный «напрямую» недопустим
     }
 
     func testServerChosenButStaleOtherServerIsDanger() {
@@ -88,10 +91,11 @@ final class GlobalHintTests: XCTestCase {
     }
 
     func testEmptyActualNotTreatedAsMismatch() {
-        // ядро молчит (пустой actual) — «туннель поднимается», не красная паника
+        // ядро молчит (пустой actual), но выбран прямой режим — не красная паника
         let (t, tone) = hint(choice: "direct", actual: "")
         XCTAssertNotEqual(tone, .danger)
-        XCTAssertTrue(t.contains("Напрямую".lowercased()) || t.contains("напрямую"), t)
+        XCTAssertTrue(t.contains("напрямую"), t)
+        XCTAssertTrue(t.contains("обычный режим"), t)
     }
 
     // MARK: - LR-33: окно переключения (pending) не имеет права кричать красным

@@ -24,7 +24,7 @@ enum ListsUI {
         // LR-20 (живое замечание): в русском UI — «Напрямую» (так же в
         // «Остальном трафике»), id остаётся технический "direct"
         items.append(PopupItem(title: NSLocalizedString("Напрямую", comment: ""), id: directID))
-        items += servers.map { PopupItem(title: $0.enabled ? $0.name : "\($0.name) (выключен)",
+        items += servers.map { PopupItem(title: $0.enabled ? $0.name : "\($0.name) (\(NSLocalizedString("выключен", comment: "")))",
                                           id: $0.id) }
         return items
     }
@@ -41,7 +41,7 @@ enum ListsUI {
         let d = list.normalizedDomains.count, c = list.normalizedCIDRs.count
         if d == 0 && c == 0 { return NSLocalizedString("пуст", comment: "") }
         var parts: [String] = []
-        if d > 0 { parts.append("\(d) \(plural(d, "домен", "домена", "доменов"))") }
+        if d > 0 { parts.append(String(format: NSLocalizedString("%1$d домен(ов)", comment: ""), d)) }
         if c > 0 { parts.append("\(c) CIDR") }
         return parts.joined(separator: " · ")
     }
@@ -56,7 +56,7 @@ enum ListsUI {
         let dd = list.droppedDomains.count, dc = list.droppedCIDRs.count
         guard dd > 0 || dc > 0 else { return "" }
         var parts: [String] = []
-        if dd > 0 { parts.append("\(dd) домен(ов)") }
+        if dd > 0 { parts.append(String(format: NSLocalizedString("%1$d домен(ов)", comment: ""), dd)) }
         if dc > 0 { parts.append("\(dc) CIDR") }
         return NSLocalizedString("⚠ не уедут в ядро (дубли/битые): ", comment: "") + parts.joined(separator: ", ")
     }
@@ -92,12 +92,5 @@ enum ListsUI {
         return (base.0, base.1, apply,
                 String(format: NSLocalizedString("маршрут: %1@ · в ядре сейчас: %2@", comment: ""),
                        title(st.desired), st.actual.isEmpty ? "—" : title(st.actual)))
-    }
-
-    private static func plural(_ n: Int, _ one: String, _ few: String, _ many: String) -> String {
-        let m10 = n % 10, m100 = n % 100
-        if m10 == 1 && m100 != 11 { return one }
-        if (2...4).contains(m10) && !(12...14).contains(m100) { return few }
-        return many
     }
 }

@@ -156,7 +156,7 @@ public final class SettingsWindow: NSObject {
             DaemonClient.shared.installDaemon(force: true) { [weak self] ok, msg in
                 self?.setBusy(false)
                 self?.refresh()
-                if !ok { self?.daemonHint.stringValue = "Не удалось: \(msg)" }
+                if !ok { self?.daemonHint.stringValue = String(format: NSLocalizedString("Не удалось: %1@", comment: ""), msg) }
             }
             return
         }
@@ -277,7 +277,7 @@ public final class SettingsWindow: NSObject {
                 self.setBusy(false)
                 if let f = failure {
                     self.refresh()   // откатить галку по реальному состоянию
-                    self.guiHint.stringValue = "Не удалось: \(f)"
+                    self.guiHint.stringValue = String(format: NSLocalizedString("Не удалось: %1@", comment: ""), f)
                 } else {
                     self.refresh()
                 }

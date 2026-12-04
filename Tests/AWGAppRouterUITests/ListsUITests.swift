@@ -58,7 +58,7 @@ final class ListsUITests: XCTestCase {
         // нормализация схлопнет *.a.com с a.com: показываем ЧТО реально уедет
         let l = AddressRule(name: "L", domains: ["*.a.com", "a.com", " b.com "],
                             cidrs: ["203.0.113.0/24", "10.0.0.0/08"])
-        XCTAssertEqual(ListsUI.countSummary(l), "2 домена · 1 CIDR")
+        XCTAssertEqual(ListsUI.countSummary(l), "2 домен(ов) · 1 CIDR")
         XCTAssertEqual(ListsUI.countSummary(AddressRule(name: "L")), "пуст")
     }
 

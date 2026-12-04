@@ -23,47 +23,47 @@ public enum GlobalHint {
                             serverName: String, serverPhase: ServerPhase?,
                             actualName: String? = nil,
                             pending: Bool = false) -> (String, GlobalHintTone) {
+        let directWord = NSLocalizedString("напрямую", comment: "")
+        let viaFormat = NSLocalizedString("через «%1@»", comment: "")
+        func via(_ name: String) -> String { String(format: viaFormat, name) }
+
         // Инцидент 30.11: выбор есть, а ядро живёт СТАРЫМ конфигом (новый был
         // отвергнут) — показывать выбранный режим как действующий запрещено.
         // actual == "block" — не рассогласование, а семантика выключенного
         // сервера (свой ряд ниже); пустой actual — ядро молчит/поднимается.
         if mode != .off, !actual.isEmpty, actual != choice, actual != "block" {
-            let real = actual == "direct" ? "напрямую" : "через «\(actualName ?? actual)»"
+            let real = actual == "direct" ? directWord : via(actualName ?? actual)
             if pending {
                 // Штатное окно применения (замер видео 02.12: клик → зелёный
                 // ~1–2 с при применении ядром за 45 мс): цель ещё не достигнута
                 // — это ПРОЦЕСС. Красный «не применён / нажмите ⟳» здесь врал
                 // при каждом нормальном переключении (кадры 62–201).
-                let to = choice == "direct" ? "на Напрямую" : "через «\(serverName)»"
-                return ("⏳ переключаю \(to) — сейчас \(real); дождись зелёного", .warning)
+                let to = choice == "direct"
+                    ? NSLocalizedString("на Напрямую", comment: "")
+                    : String(format: NSLocalizedString("«%1@»", comment: ""), serverName)
+                return (String(format: NSLocalizedString("⏳ переключаю %1@ — сейчас %2@; подождите", comment: ""), to, real), .warning)
             }
-            let chosen = choice == "direct" ? "Напрямую" : "«\(serverName)»"
-            return ("⚠ выбрано \(chosen), фактически \(real) — выбор не применён. "
-                    + "Нажмите ⟳ или переключите заново", .danger)
+            let chosen = choice == "direct"
+                ? NSLocalizedString("Напрямую", comment: "")
+                : String(format: NSLocalizedString("«%1@»", comment: ""), serverName)
+            return (String(format: NSLocalizedString("⚠ выбрано %1@, фактически %2@ — выбор не применён. Нажмите ⟳ или переключите заново", comment: ""), chosen, real), .danger)
         }
         guard choice != "direct" else {
-            return ("напрямую через роутер — обычный режим: DNS роутера, "
-                    + "zapret/hydra работают", .neutral)
+            return (NSLocalizedString("напрямую — обычный режим, без туннеля", comment: ""), .neutral)
         }
         if mode == .off {
-            return ("ядро выключено — при включении защиты остальной трафик "
-                    + "пойдёт через «\(serverName)»", .neutral)
+            return (String(format: NSLocalizedString("ядро выключено — при включении защиты остальной трафик пойдёт через «%1@»", comment: ""), serverName), .neutral)
         }
         switch actual {
         case "block":
-            return ("⚠ «\(serverName)» выключен или удалён — весь остальной трафик МОЛЧИТ "
-                    + "(не утекает наружу). Включите сервер или выберите «Напрямую»",
-                    .danger)
+            return (String(format: NSLocalizedString("⚠ «%1@» выключен или удалён — остальной трафик заблокирован и не уходит наружу. Включите сервер или выберите «Напрямую»", comment: ""), serverName), .danger)
         case "":
-            return ("туннель поднимается — до подключения остальной трафик стоит",
-                    .warning)
+            return (NSLocalizedString("туннель поднимается — до подключения остальной трафик заблокирован", comment: ""), .warning)
         default:
             if let ph = serverPhase, ph != .up {
-                return ("через «\(serverName)», но сервер не отвечает — трафик молчит. "
-                        + "Побег: выберите «Напрямую»", .warning)
+                return (String(format: NSLocalizedString("через «%1@», но сервер не отвечает — трафик заблокирован. Чтобы восстановить доступ, выберите «Напрямую»", comment: ""), serverName), .warning)
             }
-            return ("через «\(serverName)» · DNS — сервера, локальная сеть — напрямую",
-                    .neutral)
+            return (String(format: NSLocalizedString("через «%1@» · DNS через сервер, локальная сеть — напрямую", comment: ""), serverName), .neutral)
         }
     }
 }

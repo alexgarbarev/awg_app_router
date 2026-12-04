@@ -123,10 +123,10 @@ final class GlobalRowTests: XCTestCase {
                         globalChoice: "srv-2", globalActual: actual)
         }
 
-        // шаг 1: Бета выключен → ожидаем красное «МОЛЧИТ»
+        // шаг 1: Бета выключен → ожидаем красное «заблокирован»
         vc.applyStatus(snap(1, phase2: .off, enabled2: false, actual: "block"))
         win.contentView?.layoutSubtreeIfNeeded()
-        XCTAssertTrue(vc.globalRowProbe.hint.contains("МОЛЧИТ"), vc.globalRowProbe.hint)
+        XCTAssertTrue(vc.globalRowProbe.hint.contains("заблокирован"), vc.globalRowProbe.hint)
         assertLayoutSound(win, "block")
 
         // шаг 2: Бета включили, но ещё не live («туннель поднимается»)
@@ -144,7 +144,7 @@ final class GlobalRowTests: XCTestCase {
         // перекраситься в нейтральную; раньше дедуп по sig её «съедал»
         vc.applyStatus(snap(4, phase2: .up, enabled2: true, actual: "srv-2"))
         win.contentView?.layoutSubtreeIfNeeded()
-        XCTAssertTrue(vc.globalRowProbe.hint.contains("DNS — сервера"),
+        XCTAssertTrue(vc.globalRowProbe.hint.contains("DNS через сервер"),
                       "рассинхрон: снимок зелёный, а строка — «\(vc.globalRowProbe.hint)»")
         assertLayoutSound(win, "live")   // баг №2: после перестройки строки геометрия цела
         XCTAssertEqual(vc.globalRowProbe.popupTitle, "Через «Бета»")

@@ -1376,7 +1376,7 @@ public final class MainViewController: NSViewController {
             it.identifier = NSUserInterfaceItemIdentifier(id)
             globalPopup.menu?.addItem(it)
         }
-        addGlobalItem(NSLocalizedString("Напрямую (через роутер)", comment: ""), "direct")
+        addGlobalItem(NSLocalizedString("Напрямую", comment: ""), "direct")
         for srv in store.servers { addGlobalItem(String(format: NSLocalizedString("Через «%1@»", comment: ""), srv.name), srv.id) }
         if choice != "direct", !store.servers.contains(where: { $0.id == choice }) {
             addGlobalItem(NSLocalizedString("⚠ удалённый сервер — выберите другой", comment: ""), choice)
