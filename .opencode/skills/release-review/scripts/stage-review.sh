@@ -156,6 +156,19 @@ fi
 python3 - "$OUT" >> "$C" <<'PYCHK'
 import re, sys, pathlib
 out = pathlib.Path(sys.argv[1])
+def dec(k):
+    # рантайм-форма ключа: Swift- и .strings-эскейпы декодируются обеими
+    # сторонами (\n, \t, \r, \", \\); фактические переводы строк не трогаем
+    out_, i = [], 0
+    while i < len(k):
+        c = k[i]
+        if c == "\\" and i + 1 < len(k):
+            n = k[i+1]
+            out_.append({"n": "\n", "t": "\t", "r": "\r", '"': '"', "\\": "\\"}.get(n, n))
+            i += 2
+        else:
+            out_.append(c); i += 1
+    return "".join(out_)
 def extract(p):
     src = p.read_text(encoding="utf-8"); keys = set(); i = 0
     while True:
@@ -171,10 +184,10 @@ def extract(p):
                 lines = [l[ind:] if l[:ind].strip() == "" else l for l in lines[:-1]]
             body = "\n".join(lines)
             body = re.sub(r"\\\n[ \t]*", "", body)
-            keys.add(body); i = e + 3
+            keys.add(dec(body)); i = e + 3
         elif src[k] == '"':
             m = re.match(r'"((?:\\.|[^"\\])*)"', src[k:])
-            if m: keys.add(m.group(1)); i = k + m.end()
+            if m: keys.add(dec(m.group(1))); i = k + m.end()
             else: i = k
         else: i = k
     return keys
@@ -183,7 +196,9 @@ for f in pathlib.Path("Sources").rglob("*.swift"):
     code |= extract(f)
 def table(lang):
     s = pathlib.Path(f"Resources/{lang}.lproj/Localizable.strings").read_text(encoding="utf-8")
-    return {m.group(1) for m in re.finditer(r'^"((?:\\.|[^"\\])*)"\s*=', s, re.M)}
+    # .strings декодирует эскейпы В КЛЮЧАХ на рантайме — сверяем декодированными,
+    # иначе triple-quoted ключи кода (фактические \n) дают ложный рассинхрон
+    return {dec(m.group(1)) for m in re.finditer(r'^"((?:\\.|[^"\\])*)"\s*=', s, re.M)}
 bad = []
 for lang in ("ru", "en"):
     t = table(lang)
