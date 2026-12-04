@@ -273,7 +273,8 @@ final class Supervisor {
         // «.global-choice» выкинут — боевое имя global_choice, точки нет,
         // запись была мертва
         let sweepBases = [".config.json", ".servers.json", ".lists.json", ".apps.json",
-                          ".api.secret", ".mode", ".check-"]
+                          ".api.secret", ".mode", ".check-",
+                          ".dns-routes.json"]   // Г-12: temp атомарного персиста P-0
         for name in (try? FileManager.default.contentsOfDirectory(atPath: Paths.etcDir)) ?? []
         where name.hasPrefix(".") && sweepBases.contains(where: { name.hasPrefix($0) }) {
             try? FileManager.default.removeItem(atPath: Paths.etcDir + "/" + name)
@@ -1663,6 +1664,15 @@ final class Supervisor {
         // stale до следующей XPC-мутации/переподключения.
         guard m != .off else {
             if forced { publishIfChanged() }
+            // Г-2 (гейт 1.5.0): в .off tun мёртв — снять host-route резолверов
+            // и сбросить lastTunUp СРАЗУ: kernel унесёт маршруты с интерфейсом,
+            // но applied-срез и залипший lastTunUp лишили бы up-ребро силы
+            // (force-sync и P-7-флеш пропустились бы до гонки с tickNow)
+            if lastTunUp {
+                lastTunUp = false
+                ResolverRouteKeeper.sync(tunUp: false, force: true, tunName: nil,
+                                         endpoints: [], scutil: { "" })
+            }
             return
         }
         if tunUp() {

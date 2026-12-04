@@ -20,14 +20,27 @@ enum ResolverRouteKeeper {
     /// Бут: снять маршруты, оставшиеся от прошлой жизни демона (crash,
     /// SIGTERM, stop launchd). Вызывать ДО подъёма своего tun.
     static func adoptAndClear() {
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: Paths.dnsRoutesState)),
-              let list = try? JSONDecoder().decode([ResolverRoute].self, from: data),
-              !list.isEmpty else { return }
+        let url = URL(fileURLWithPath: Paths.dnsRoutesState)
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        guard let data = try? Data(contentsOf: url),
+              let list = try? JSONDecoder().decode([ResolverRoute].self, from: data)
+        else {
+            // Г-6 (гейт 1.5.0): битый персист молчать не должен: applied был
+            // бы пуст навсегда, и removeAll/tun-down/SIGTERM ничего не сняли
+            // бы, а add() плевался бы EEXIST каждый троттл
+            NSLog("awgapprouterd: !! dns-routes.json битый — удаляем без усыновления")
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
+        guard !list.isEmpty else {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
         lock.lock(); defer { lock.unlock() }
         for r in list { delete(r) }
         applied = []
         persistLocked()
-        NSLog("awgapprouterd: dns-резолверы прошлой жизни сняты (%d)", list.count)
+        NSLog("awgapprouterd: dns-резолверы прошлой жизни сняты (\(list.count))")
     }
 
     /// Watchdog-тик: tun жив — применить/освежить план (троттл 60 с, force —
@@ -46,13 +59,18 @@ enum ResolverRouteKeeper {
         let plan = DNSRoutePlan.plan(
             resolvers: DNSRoutePlan.resolvers(scutilText: scutil()),
             endpoints: endpoints, tun: tun)
-        let want = Set(plan.map(\.ip))
-        for r in applied where !want.contains(r.ip) { delete(r) }
-        applied.removeAll { !want.contains($0.ip) }
-        let have = Set(applied.map(\.ip))
-        for r in plan where !have.contains(r.ip) {
-            if add(r) { applied.append(r) }
+        // force (up-ребро, смена tun): полное переприменение — kernel сам
+        // снимает маршруты при уничтжении интерфейса, и applied-срез после
+        // этого врёт «маршрут есть»; diff по (ip, tun) ловит переименование
+        // tun (Г-2), force ловит смерть интерфейса с тем же именем
+        let d = force
+            ? (remove: applied, add: plan)
+            : DNSRoutePlan.diff(applied: applied, plan: plan)
+        for r in d.remove { delete(r) }
+        applied = applied.filter { r in
+            !d.remove.contains(where: { $0.ip == r.ip && $0.tun == r.tun })
         }
+        for r in d.add where add(r) { applied.append(r) }
         persistLocked()
         if !applied.isEmpty {
             NSLog("awgapprouterd: dns-резолверы в tun: %@",
@@ -72,7 +90,7 @@ enum ResolverRouteKeeper {
         for r in applied { delete(r) }
         applied = []
         persistLocked()
-        NSLog("awgapprouterd: dns-резолверы сняты с tun (%d)", n)
+        NSLog("awgapprouterd: dns-резолверы сняты с tun (\(n))")
     }
 
     // MARK: route(8)

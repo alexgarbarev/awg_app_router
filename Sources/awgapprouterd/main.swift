@@ -31,6 +31,11 @@ NSLog("awgapprouterd: запущен (pid %d)", ProcessInfo.processInfo.processI
 // Best-effort: crash всё равно покроет adoptAndClear на следующем буте
 // (персист в etcDir/dns-routes.json). No-op C-хендлер обязателен: с дефолтным
 // disposition процесс умер бы до доставки сигнала в dispatch-source.
+// Г-1 (гейт 1.5.0): источники ОБЯЗАНЫ жить в top-level хранилище — локаль в
+// теле цикла умирает в deinit вместе с последним strong-ref, источник
+// отменяется, и no-op C-хендлер глотал SIGTERM навсегда (launchctl stop
+// деградировал до SIGKILL). Конвенция кодобазы: Supervisor.routeSource.
+var signalSources: [DispatchSourceSignal] = []
 for sig in [SIGTERM, SIGINT] {
     signal(sig, { _ in })
     let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
@@ -39,6 +44,7 @@ for sig in [SIGTERM, SIGINT] {
         exit(0)
     }
     src.resume()
+    signalSources.append(src)
 }
 
 RunLoop.main.run()

@@ -32,8 +32,19 @@ final class DNSRoutePlanTests: XCTestCase {
           nameserver[1] : 2001:db8::53
           flags    : Request A records
         """
-        XCTAssertEqual(DNSRoutePlan.resolvers(scutilText: text),
-                       ["192.168.1.1", "10.0.0.2", "2001:db8::53"])
+        // Г-3: только ПЕРВЫЙ resolver-блок (дефолтный набор машины);
+        // scoped-блоки и резолверы чужих VPN не берём — split-horizon цел
+        XCTAssertEqual(DNSRoutePlan.resolvers(scutilText: text), ["192.168.1.1"])
+    }
+
+    func testResolversStopsAtSecondBlock() {
+        let text = """
+        resolver #1
+          nameserver[0] : 192.168.1.1
+        resolver #2
+          nameserver[0] : 10.9.9.9
+        """
+        XCTAssertEqual(DNSRoutePlan.resolvers(scutilText: text), ["192.168.1.1"])
     }
 
     func testResolversIgnoresGarbageAndDuplicates() {
@@ -81,6 +92,55 @@ final class DNSRoutePlanTests: XCTestCase {
         let plan = DNSRoutePlan.plan(resolvers: ["router.local", "", "999.1.1.1"],
                                      endpoints: [], tun: "utun4")
         XCTAssertEqual(plan, [])
+    }
+
+    func testPlanSkipsIPv6Resolvers() {
+        // Г-4: v6-резолверы не берём, пока box-сторона AAAA-в-tun не проверена
+        let plan = DNSRoutePlan.plan(resolvers: ["2001:db8::53", "192.168.1.1"],
+                                     endpoints: [], tun: "utun4")
+        XCTAssertEqual(plan, [ResolverRoute(ip: "192.168.1.1", tun: "utun4")])
+    }
+
+    func testPlanNormalizesEndpointComparison() {
+        // Г-7: 4-в-6 и сжатые формы эндпоинта не должны проскочить в план
+        let plan = DNSRoutePlan.plan(resolvers: ["192.168.1.1"],
+                                     endpoints: ["::ffff:192.168.1.1"], tun: "utun4")
+        XCTAssertEqual(plan, [])
+    }
+
+    func testDiffDetectsTunRename() {
+        // Г-2: переименование tun при живом applied — это изменение
+        let applied = [ResolverRoute(ip: "192.168.1.1", tun: "utun4")]
+        let plan = [ResolverRoute(ip: "192.168.1.1", tun: "utun5")]
+        let d = DNSRoutePlan.diff(applied: applied, plan: plan)
+        XCTAssertEqual(d.remove, applied)
+        XCTAssertEqual(d.add, plan)
+    }
+
+    func testDiffSteadyStateIsEmpty() {
+        let applied = [ResolverRoute(ip: "192.168.1.1", tun: "utun5")]
+        let d = DNSRoutePlan.diff(applied: applied, plan: applied)
+        XCTAssertEqual(d.remove, [])
+        XCTAssertEqual(d.add, [])
+    }
+
+    func testDiffResolverChange() {
+        let applied = [ResolverRoute(ip: "192.168.1.1", tun: "utun5")]
+        let plan = [ResolverRoute(ip: "192.168.1.254", tun: "utun5")]
+        let d = DNSRoutePlan.diff(applied: applied, plan: plan)
+        XCTAssertEqual(d.remove, applied)
+        XCTAssertEqual(d.add, plan)
+    }
+
+    func testRoutableLiteralTight() {
+        // Г-15: multicast/broadcast/«эта сеть»/4-в-6-loopback/весь fe80::/10
+        for bad in ["0.0.0.0", "224.0.0.1", "255.255.255.255",
+                    "::ffff:127.0.0.1", "febf::1", "fea0::1", "::1"] {
+            XCTAssertFalse(DNSRoutePlan.isRoutableLiteral(bad), bad)
+        }
+        for good in ["192.168.1.1", "10.0.0.2", "2001:db8::53"] {
+            XCTAssertTrue(DNSRoutePlan.isRoutableLiteral(good), good)
+        }
     }
 
     func testPlanEmptyTunGivesNoRoutes() {

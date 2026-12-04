@@ -157,15 +157,17 @@ final class Store {
     /// LR-26: перетаскивание строк. Порядок таблицы = порядок правил в конфиге
     /// = приоритет (живой кейс 01.12), поэтому move — обычная мутация с save().
     /// `to` — итоговый индекс в новом массиве; за краем прижимаем.
-    func moveApp(from: Int, to: Int) {
-        guard apps.indices.contains(from) else { return }
+    @discardableResult
+    func moveApp(from: Int, to: Int) -> Bool {
+        guard apps.indices.contains(from) else { return false }
         // G-6: дроп «на себя» (и в свою же щель) — no-op БЕЗ save/sync:
         // холостое отпускание строки не должно гонять XPC-синк демону
         let p = min(max(to, 0), apps.count - 1)
-        guard p != from else { return }
+        guard p != from else { return false }
         let rule = apps.remove(at: from)
         apps.insert(rule, at: p)
         save()
+        return true
     }
 
     // MARK: списки
@@ -206,13 +208,15 @@ final class Store {
     }
 
     /// LR-26: перестановка списков (порядок = приоритет, как у приложений)
-    func moveList(from: Int, to: Int) {
-        guard lists.indices.contains(from) else { return }
+    @discardableResult
+    func moveList(from: Int, to: Int) -> Bool {
+        guard lists.indices.contains(from) else { return false }
         let p = min(max(to, 0), lists.count - 1)   // G-6: см. moveApp
-        guard p != from else { return }
+        guard p != from else { return false }
         let rule = lists.remove(at: from)
         lists.insert(rule, at: p)
         save()
+        return true
     }
 
     /// снять зеркало флага автоподключения (истина — на диске у демона)

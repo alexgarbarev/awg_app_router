@@ -1217,13 +1217,14 @@ public final class MainViewController: NSViewController {
     /// LR-26: итог drag-операции (тот же путь идёт из
     /// tableView(_:acceptDrop:row:dropOperation:)).
     func moveAppRow(from: Int, to: Int) {
-        store.moveApp(from: from, to: to)
+        // Г-11: no-op («на себя»/в свою щель) — без reloadData и XPC-синка
+        guard store.moveApp(from: from, to: to) else { return }
         appsTable.reloadData()
         syncNow()
     }
 
     func moveListRow(from: Int, to: Int) {
-        store.moveList(from: from, to: to)
+        guard store.moveList(from: from, to: to) else { return }
         listsTable.reloadData()
         syncNow()
     }
