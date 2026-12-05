@@ -195,13 +195,11 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate {
                     return
                 }
                 // MAJ-1b+F-5: перевод running→off (снятие защиты) только со
-                // СВЕЖИМ (≤60 с) одноразовым off-ack токеном от osascript-admin
-                if m == .off, Supervisor.shared.mode != .off,
-                   !Supervisor.shared.consumeOffToken() {
-                    self.xlog("✗ sync→off: нет admin-токена")
-                    reply(false, "выключение ядра требует подтверждения паролем администратора")
-                    return
-                }
+                // СВЕЖИМ (≤60 с) одноразовым off-ack токеном от osascript-admin.
+                // F-02 (прогон №14): решение и потребление токена — внутри
+                // Supervisor.sync под applyQ (там же, где пишется mode):
+                // чтение mode на этой очереди после D-7 давало stale-.off и
+                // обход пароля в окне между enqueue и исполнением
                 // F-1 (ревью): ok = «применено/сохранено», а не «функция вышла» —
                 // отвергнутый ядром конфиг обязан приходить в GUI как ok=false
                 let r = Supervisor.shared.sync(serversJSON: serversJSON, appsJSON: appsJSON,

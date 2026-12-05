@@ -29,7 +29,11 @@ public final class DebugDump {
         var ms = Int64(((t - Double(sec)) * 1000).rounded())
         var s = sec
         if ms >= 1000 { ms -= 1000; s += 1 }
-        return "\(s).\(String(format: "%03d", ms))"
+        // F-06 (ревью прогон №14): %d читает 32 бита из Int64-слота — на LE
+        // совпадает, формально mismatch; паддинг руками — без varargs вовсе
+        let m = Int(ms)
+        let pad = m < 10 ? "00\(m)" : (m < 100 ? "0\(m)" : "\(m)")
+        return "\(s).\(pad)"
     }
 
     private let fd: Int32

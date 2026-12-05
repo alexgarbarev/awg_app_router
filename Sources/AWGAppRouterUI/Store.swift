@@ -307,7 +307,13 @@ final class Store {
             globalChoice = try? c.decode(String.self, forKey: .globalChoice)
         }
 
-        private struct RawElement: Decodable {}
+        // F-04 (ревью прогон №14): синтезированный init требует словарь —
+        // скаляр/массив в середине массива не consumption'ился и обрывал
+        // разбор (терялись ВСЕ последующие валидные элементы). Пустой
+        // init(from:) не трогает контейнер — съедает любой JSON-узел
+        private struct RawElement: Decodable {
+            init(from decoder: Decoder) throws {}
+        }
         private static func tolerant<T: Decodable>(_ type: T.Type,
                                                    _ c: KeyedDecodingContainer<CodingKeys>,
                                                    _ key: CodingKeys) -> [T] {

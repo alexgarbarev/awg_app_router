@@ -36,6 +36,22 @@ final class LaunchSyncTests: XCTestCase {
         XCTAssertEqual(Store.shared.apps.first?.name, "Живой")
     }
 
+    func testScalarGarbageDoesNotTruncateTail() throws {
+        // F-04 (ревью прогон №14): первый фикс tolerant ел только словарный
+        // мусор — скаляр/массив посередине валился в break и ТЕРЯЛ все
+        // последующие валидные записи. RawElement теперь потребляет любой узел
+        TestSandbox.isolate(); TestSandbox.resetStore()
+        let a = AppRule(name: "Первый", path: "/usr/bin/true", includeChildren: false, isCLI: true)
+        let b = AppRule(name: "Второй", path: "/usr/bin/false", includeChildren: false, isCLI: true)
+        let ja = String(data: try JSONEncoder().encode(a), encoding: .utf8) ?? "{}"
+        let jb = String(data: try JSONEncoder().encode(b), encoding: .utf8) ?? "{}"
+        let json = "{\"apps\":[\(ja),123,\"строка\",[\"a\"],\(jb)],\"servers\":[],\"lists\":[],\"globalChoice\":\"direct\"}"
+        try json.write(to: Store.shared.stateURL, atomically: true, encoding: .utf8)
+        Store.shared.reload()
+        XCTAssertEqual(Store.shared.apps.map(\.name), ["Первый", "Второй"],
+                       "три мусорных узла разных типов не должны обрывать массив")
+    }
+
     func testFirstSnapshotTriggersExactlyOneFullSync() {
         let (vc, win) = makeVC(); _ = win
         var hits = 0

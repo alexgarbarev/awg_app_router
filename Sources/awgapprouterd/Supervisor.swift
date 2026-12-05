@@ -369,6 +369,14 @@ final class Supervisor {
 
     func sync(serversJSON: String, appsJSON: String, listsJSON: String,
               newMode: TunnelMode) -> ApplyResult {
+        // F-05 (ревью прогон №14): отвергнутые блоки не должны оставаться
+        // только в NSLog — пометка летит в msg вызывающему (GUI печатает msg)
+        var rejectedParts: [String] = []
+        func noted(_ r: ApplyResult) -> ApplyResult {
+            guard r.ok, !rejectedParts.isEmpty else { return r }
+            return .ok(r.msg + " [" + rejectedParts.joined(separator: ", ")
+                + " не обновлены: битый JSON]")
+        }
         // D-2 (аудит 05.12): apps — только реально декодившийся [AppRule],
         // та же L-2-дисциплина, что у списков ниже: раньше битый JSON из GUI
         // необратимо стирал рабочий apps.json, loadApps() молча давал [],
@@ -376,6 +384,7 @@ final class Supervisor {
         if appsJSON.data(using: .utf8).flatMap({ try? JSONDecoder().decode([AppRule].self, from: $0) }) != nil {
             try? appsJSON.write(toFile: Paths.appsJSON, atomically: true, encoding: .utf8)
         } else {
+            rejectedParts.append("приложения")
             NSLog("awgapprouterd: apps.json НЕ переписан: прислан невалидный JSON "
                   + "(apply пойдёт со СТАРЫМИ приложениями)")
         }
@@ -389,6 +398,7 @@ final class Supervisor {
             // L-2 (ревью): молчаливый пропуск — честный след в логе: apply
             // пройдёт со СТАРЫМИ списками, вызывающий должен иметь чем
             // догадаться, почему снимок не изменился
+            rejectedParts.append("списки")
             NSLog("awgapprouterd: lists.json НЕ переписан: прислан невалидный JSON "
                   + "(apply пойдёт со старыми списками)")
         }
@@ -401,6 +411,16 @@ final class Supervisor {
             let nApps = (appsJSON.data(using: .utf8).flatMap { try? JSONDecoder().decode([AppRule].self, from: $0) })?.count ?? 0
             NSLog("awgapprouterd: сохранено в .off: apps \(nApps), ядро не поднят")
             let r: ApplyResult = applyQ.sync {
+                // F-02 (ревью прогон №14): гейт «off с running требует
+                // admin-токен» ЖИВЁТ ЗДЕСЬ, в сериализации applyQ, а не на
+                // XPC-потоке: после D-7 mode пишется внутри очереди, и
+                // дослившийся stale-read «.off» на глобальной очереди
+                // позволял authed-клиенту снять защиту без пароля, пока
+                // queued sync(running) ещё не исполнен. here mode и токен
+                // читаются в той же сериализации, что и пишутся
+                if mode != .off, !consumeOffToken() {
+                    return .fail("выключение ядра требует подтверждения паролем администратора")
+                }
                 // D-7 (аудит 05.12): запись mode — ВНУТРИ applyQ, а не на
                 // потоке вызова до очереди: два конкурентных sync с
                 // противоположными режимами оставляли инверсию mode-файл vs
@@ -420,13 +440,13 @@ final class Supervisor {
             // до естественного срабатывания (холостой тик; корректность не
             // страдала). tickNow переставляет heartbeat под off (300 с).
             tickNow()
-            return r
+            return noted(r)
         }
-        return applyQ.sync {
+        return noted(applyQ.sync {
             mode = newMode          // D-7, см. off-ветку
             writeMode(newMode)
             return applyIntentLocked("синхронизация")
-        }
+        })
     }
 
     func setServer(id: String, enabled: Bool) -> ApplyResult {
@@ -605,12 +625,12 @@ final class Supervisor {
     }
 
     func powerOff() -> String {
-        guard consumeOffToken() else {
-            return "нужно подтверждение паролем администратора"
-        }
-        _ = sync(serversJSON: serversJSONText(), appsJSON: appsJSONText(),
-                 listsJSON: listsJSONText(), newMode: .off)
-        return "ok"
+        // F-02 (прогон №14): токен НЕ потребляется заранее — решает off-ветка
+        // sync внутри applyQ (там же, где пишется mode); пре-консюм без
+        // перехода «running→off» сжигал одноразовый токен впустую
+        let r = sync(serversJSON: serversJSONText(), appsJSON: appsJSONText(),
+                     listsJSON: listsJSONText(), newMode: .off)
+        return r.ok ? "ok" : r.msg
     }
 
     func status() -> DaemonState {
@@ -1151,14 +1171,14 @@ final class Supervisor {
         // F-4 (ревью 28.11): читаем ДО waitUntilExit — при выводе >64 KB ребёнок
         // блокируется на записи, wait не вернётся никогда, applyQ вешает демона.
         // Watchdog 8с как в capture(): зависшее check убивается, applyQ не виснет
-        let watchdog = DispatchWorkItem { [weak check] in
-            if let c = check, c.isRunning { c.terminate() }
-        }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 8, execute: watchdog)
+        // F-01 (ревью прогон №14): прежний вотчдог — только terminate(): box,
+        // зависший в syscall с игнором SIGTERM, вешал readDataToEndOfFile
+        // под applyQ навсегда (демон молчит, GUI в офлайне). Тот же
+        // эскалирующий вотчдог, что у остальных спавнов
+        Self.armSpawnWatchdog(check)
         let checkOut = String(
             data: (try? pipe.fileHandleForReading.readDataToEndOfFile()) ?? Data(),
             encoding: .utf8) ?? ""
-        watchdog.cancel()
         check.waitUntilExit()
         try? pipe.fileHandleForReading.close()
         try? pipe.fileHandleForWriting.close()
@@ -1661,8 +1681,9 @@ final class Supervisor {
         return (host, port)
     }
 
-    /// X-4 (аудит 05.12): единая эскалация вотчдога спавна: SIGTERM через 8 с,
-    /// SIGKILL ещё через 3 с. Прежний terminate() не лечил ребёнка,
+    /// X-4 (аудит 05.12) + F-01 (прогон №14): единая эскалация вотчдога
+    /// всех спавнов (capture, pfctl, scutil, route, box check): SIGTERM
+    /// через 8 с, SIGKILL ещё через 3 с. Прежний terminate() не лечил ребёнка,
     /// игнорирующего SIGTERM: readDataToEndOfFile вис навечно, вешая
     /// вызвавшую очередь — ровно то, чему вотчдог и мешает. D-state не
     /// лечится ничем, но ordinary-игнор SIGTERM — закрывается.
