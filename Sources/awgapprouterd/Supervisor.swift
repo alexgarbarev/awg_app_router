@@ -287,7 +287,7 @@ final class Supervisor {
             NSLog("awgapprouterd: !! mode-файл отсутствует/бит — считаем running "
                 + "(если выключали «Выключить полностью» — выключите заново)")
         }
-        mode = readModeFile() ?? .running
+        lock.lock(); mode = readModeFile() ?? .running; lock.unlock()   // N-1: единый лок mode
         writeMode(mode)
         autoConnectOn = FileManager.default.fileExists(atPath: Paths.autoConnect)
         let gChoice = ((try? String(contentsOfFile: Paths.globalChoice, encoding: .utf8)) ?? "")
@@ -381,6 +381,11 @@ final class Supervisor {
         // та же L-2-дисциплина, что у списков ниже: раньше битый JSON из GUI
         // необратимо стирал рабочий apps.json, loadApps() молча давал [],
         // весь app-трафик уходил в catch-all, а вызывающий получал ok
+        // N-3 (ревью прогон №14): ВСЕ диск-записи и решение по токену — в
+        // одном applyQ-блоке: прежний порядок «сначала записи, гейт в
+        // очереди» оставлял изменённый диск при ok=false (тот же класс D-5:
+        // «вернул fail, но уже лежит на диске»)
+        func writePayload() {
         if appsJSON.data(using: .utf8).flatMap({ try? JSONDecoder().decode([AppRule].self, from: $0) }) != nil {
             try? appsJSON.write(toFile: Paths.appsJSON, atomically: true, encoding: .utf8)
         } else {
@@ -407,27 +412,35 @@ final class Supervisor {
             try? writeServers(servers)
             if newMode != .off { clearAutoConnectIfImprisoned(servers) }
         }
+        }
         if newMode == .off {
-            let nApps = (appsJSON.data(using: .utf8).flatMap { try? JSONDecoder().decode([AppRule].self, from: $0) })?.count ?? 0
-            NSLog("awgapprouterd: сохранено в .off: apps \(nApps), ядро не поднят")
             let r: ApplyResult = applyQ.sync {
                 // F-02 (ревью прогон №14): гейт «off с running требует
                 // admin-токен» ЖИВЁТ ЗДЕСЬ, в сериализации applyQ, а не на
-                // XPC-потоке: после D-7 mode пишется внутри очереди, и
-                // дослившийся stale-read «.off» на глобальной очереди
-                // позволял authed-клиенту снять защиту без пароля, пока
-                // queued sync(running) ещё не исполнен. here mode и токен
-                // читаются в той же сериализации, что и пишутся
-                if mode != .off, !consumeOffToken() {
+                // XPC-потоке: mode пишется внутри очереди, и дослившийся
+                // stale-read на глобальной очереди позволял authed-клиенту
+                // снять защиту без пароля в окне между enqueue и исполнением.
+                // N-2 (тот же прогон): токен потребляется ВСЕГДА при запросе
+                // off, включая off→off — иначе честный пароль в уже
+                // выключенном состоянии оставлял одноразовый off-ack на диске
+                // до 60 с, и любой authed-клиент снимал protection replay'ем
+                // (накопленное право, против которого писался F-5)
+                let hadToken = consumeOffToken()
+                guard mode == .off || hadToken else {
                     return .fail("выключение ядра требует подтверждения паролем администратора")
                 }
+                writePayload()
+                let nApps = (appsJSON.data(using: .utf8).flatMap { try? JSONDecoder().decode([AppRule].self, from: $0) })?.count ?? 0
+                NSLog("awgapprouterd: сохранено в .off: apps \(nApps), ядро не поднят")
                 // D-7 (аудит 05.12): запись mode — ВНУТРИ applyQ, а не на
                 // потоке вызова до очереди: два конкурентных sync с
                 // противоположными режимами оставляли инверсию mode-файл vs
                 // состояние ядра; плюс B-2-гейт читает mode из той же
                 // сериализации, значит решение «off» обязательно переживёт
-                // любой ранее поставленный в очередь рестрай
-                mode = newMode
+                // любой ранее поставленный в очередь рестрай. N-1 (прогон
+                // №14): под общим `lock` — eventQ (тик) читает mode вне
+                // очереди, без leaf-лока видимость чужой записи не контракт
+                lock.lock(); mode = newMode; lock.unlock()
                 writeMode(newMode)
                 terminateBox()
                 if PFFirewall.isSealed() { PFFirewall.unseal() }
@@ -443,7 +456,8 @@ final class Supervisor {
             return noted(r)
         }
         return noted(applyQ.sync {
-            mode = newMode          // D-7, см. off-ветку
+            writePayload()          // N-3: записи тоже в сериализации applyQ
+            lock.lock(); mode = newMode; lock.unlock()   // D-7/N-1, см. off-ветку
             writeMode(newMode)
             return applyIntentLocked("синхронизация")
         })
@@ -1183,10 +1197,14 @@ final class Supervisor {
         try? pipe.fileHandleForReading.close()
         try? pipe.fileHandleForWriting.close()
         guard check.terminationStatus == 0 else {
-            // пустое при ложном rc = намеренный kill: watchdog убил check по 8-с
-            // таймауту (перегрузка), а не «ядро отвергло» — разные смыслы
-            let why = checkOut.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? "проверка конфига не завершилась за 8 с (убита watchdog'ем)"
+            // N-4 (ревью прогон №14): после эскалирующего вотчдога «пустой
+            // вывод» — плохой индикатор kill'а: разговорчивый check, убитый
+            // TERM/KILL, оставляет хвост и rc≠0 — прежняя логика обвиняла
+            // ядро («отвергло конфиг»), которого не было. Смотрим, КАК он
+            // завершился (класс BoxExit/terminationReason, LR-41).
+            let killed = check.terminationReason == .uncaughtSignal
+            let why = killed
+                ? "проверка конфига убита вотчдогом (>8 с — перегрузка?), конфиг не проверен"
                 : "ядро отвергло конфиг: \(checkOut.prefix(2000))"
             throw NSError(domain: "awgapprouter", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: why])
@@ -1808,6 +1826,24 @@ final class Supervisor {
             // backoff и фильтром ложных срабатываний — как был). Box мёртв —
             // отмена: ритм за restartIfThrottled.
             if runningBoxPid() != 0 { armMismatch() } else { disarmMismatch() }
+            // N-1 (ревью прогон №14): tun мог упасть ЗАКОННО — пока этот тик
+            // исполнял спавны, applyQ отработал queued off (D-7/F-02 пишут
+            // mode в очереди). Действовать по входу-старому значило: seal
+            // вернул бы WAN-блок после «Выключить полностью» (интернет лёг),
+            // а restartIfThrottled поднял бы ядро вопреки выключению — и в
+            // .off тик сюда больше не заходит, залипло бы до ручного цикла.
+            // Перечитываем mode под lock; off — только Г-2-тимвдаун, как на
+            // входе тика.
+            lock.lock(); let stillProtected = ApplyGate.mayTouchCore(mode); lock.unlock()
+            guard stillProtected else {
+                if lastTunUp {
+                    lastTunUp = false
+                    ResolverRouteKeeper.sync(tunUp: false, force: true, tunName: nil,
+                                             endpoints: [], scutil: { "" })
+                }
+                publishIfChanged()
+                return
+            }
             // tun мёртв: seal + реанимация
             if sealed && !PFFirewall.isSealed() {
                 if let rules = emergencyRules, PFFirewall.seal(emergencyRules: rules) {
@@ -2045,6 +2081,7 @@ final class Supervisor {
 
     private func startBoxIfDead() {
         lock.lock(); defer { lock.unlock() }
+        guard ApplyGate.mayTouchCore(mode) else { return }   // N-1 (прогон №14): off не будит ядро ни откуда
         guard box == nil, runningBoxPid() == 0 else { return }
         lastStart = Date()
         launchBoxLocked()
@@ -2052,6 +2089,7 @@ final class Supervisor {
 
     private func restartIfThrottled() {
         lock.lock(); defer { lock.unlock() }
+        guard ApplyGate.mayTouchCore(mode) else { return }   // N-1 (прогон №14)
         guard box == nil, runningBoxPid() == 0 else { return }
         // было: каждые 5 с до бесконечности — краш-петля битого конфига
         // долбила ядро; теперь 5 → 10 → 20 → … 60 с, сброс при oживлении tun
@@ -2320,7 +2358,7 @@ public enum Gateway {
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice   // Pipe() тут течь: никто не читал
         do { try p.run() } catch { return nil }
-        Supervisor.armSpawnWatchdog(p)   // X-4 (аудит 05.12): был единственный спавн без вотчдога
+        Supervisor.armSpawnWatchdog(p)   // X-4 (аудит 05.12): был без вотчдога вообще (N-5: не «единственный» — box check закрыт прогоном №14, pgrep имел свой)
         // G-6 (ревью 02.12): ЧИТАЕМ до waitUntilExit — правило проекта после
         // «уже кусали» (см. :1495): болтливый вывод, не влезший в pipe-буфер, =
         // вечное ожидание. route отвечает мало, но контракт единообразный.

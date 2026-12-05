@@ -1045,6 +1045,13 @@ public final class MainViewController: NSViewController {
             guard let self else { return }
             self.syncing = false
             self.warnIfNeeded(ok, msg)
+            // F-05 (ревью прогон №14): демон отверг битый JSON приложений/
+            // списков, но применяет СТАРЫЕ и отвечает ok=true — модалка не
+            // открывается (это не отказ), но молчать нельзя: короткая
+            // оранжевая вспышка в статусную строку (паттерн ниже по файлу)
+            if ok, msg.contains("не обновлены") {
+                self.flashStatus(msg, tone: .warning, duration: 6)
+            }
             // U-15 (аудит 05.12): голый reloadData обходил гейт «идёт
             // редактирование» — inline-rename умирало на середине
             self.reloadServersIfNeeded(force: true)
@@ -1104,6 +1111,10 @@ public final class MainViewController: NSViewController {
                 // правка списка, не доехавшая до демона, — это дыра в защите:
                 // молча глотать ошибку нельзя, пользователь решит что «применилось»
                 if !ok { self?.warnIfNeeded(ok, msg) }
+                else if msg.contains("не обновлены") {
+                    // F-05 (прогон №14): тот же частичный отказ, что в push()
+                    self?.flashStatus(msg, tone: .warning, duration: 6)
+                }
                 self?.refreshStatus()
             }
         }

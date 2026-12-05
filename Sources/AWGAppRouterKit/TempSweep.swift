@@ -15,7 +15,7 @@ public enum TempSweep {
         //    Подстроковый тест, а не перечисление баз: список имён файлов
         //    растёт (прошлая версия перечисляла — и снова бы отстала)
         if name.contains(".sb-") { return true }
-        // 2) наш структурный check-temp (Supervisor :1152)
+        // 2) наш структурный check-temp (Supervisor: config.json.check-<UUID>)
         if name.hasPrefix("config.json.check-") { return true }
         // 3) legacy-гигиена: точечные базы из свипа до v1.5.1 (чужие писатели
         //    могут оставить и такие; живых файлов с точкой в etcDir нет)
