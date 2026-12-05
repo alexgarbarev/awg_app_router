@@ -186,6 +186,12 @@ final class AppMatcherEditor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
             buttons.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -16),
         ])
         window.contentView = content
+        // U-22 (аудит 05.12): пустой key view loop — Tab между полями мёртв
+        // (урок LR-12, требование то же, что ListEditor:201-204). pathField
+        // read-only — в цикл не входит
+        nameField.nextKeyView = maskField
+        maskField.nextKeyView = nameField
+        window.initialFirstResponder = nameField
         refreshHint()
         // ревью Геннадия №2 (урок ListEditor): без center() AppKit роняет
         // окно в левый нижний угол экрана

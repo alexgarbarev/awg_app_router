@@ -62,7 +62,10 @@ public final class MainViewController: NSViewController {
 
     private var status: DaemonState?
     /// последний статус-вызов не получил ответа (демон зарегистрирован, но молчит)
-    private var daemonOffline = false
+    // internal — аудит B-1: переход в offline моделируется тестом напрямую
+    // (в песочнице AWG_NO_DAEMON, где daemonInstalled() ложна, production-ветка
+    // applyStatus(nil) не исполняется; флаг/рендер — тот же код)
+    var daemonOffline = false
     /// событийная модель обновления (v13): демон пушит DaemonState в onState —
     /// любой refresh (push/pull/appear/кнопка) проходит через applyStatus,
     /// все элементы рендерятся из одного снимка, рассинхрон элементов невозможен;
@@ -652,8 +655,10 @@ public final class MainViewController: NSViewController {
             // управление (демон в launchd есть, а не отвечает = завис)
             if DaemonClient.shared.daemonInstalled(), !daemonOffline {
                 daemonOffline = true
-                statusLabel.stringValue = NSLocalizedString("демон не отвечает", comment: "")
-                statusLabel.textColor = .systemOrange
+                // B-1 (аудит 05.12): раньше здесь ставили офлайн-текст, а
+                // updateControls() мгновенно перерисовывал его из СТАРОГО
+                // снимка («🟢 live» при зависшем демоне) и сбрасывал цвет.
+                // Теперь текст и цвет — собственность updateControls по флагу
                 updateControls()
                 onStatusUpdate?(statusLabel.stringValue, trayConnected, nil)
             }
@@ -811,7 +816,7 @@ public final class MainViewController: NSViewController {
         }
     }
 
-    private func updateControls() {
+    func updateControls() {   // internal — см. daemonOffline (B-1)
         // единая точка включения/выключения управляющих элементов: раньше
         // startPoll глушил primaryButton/powerButton/updateButton, а stopPoll
         // возвращал только ⟳ — после любой команды кнопки оставались мёртвыми
@@ -881,9 +886,15 @@ public final class MainViewController: NSViewController {
             primaryButton.title = NSLocalizedString("Включить защиту (запустить ядро)", comment: "")
             statusLabel.stringValue = NSLocalizedString("⛔ ядро выключено — ЗАЩИТЫ НЕТ", comment: "")
         }
+        if daemonOffline {
+            // B-1 (аудит 05.12): при зависшем демоне старый снимок неотличим
+            // от живого — статусная строка принадлежит офлайн-флагу,
+            // содержимое протухшего статуса не показываем
+            statusLabel.stringValue = NSLocalizedString("демон не отвечает", comment: "")
+        }
         // глобальный режим в статусной строке: «молчит WAN» обязан быть виден
         // без захода на вкладку «Серверы» (тюрьма — текст выше уже учитывает)
-        if let st = status, st.mode == .running, st.globalChoice != "direct" {
+        if !daemonOffline, let st = status, st.mode == .running, st.globalChoice != "direct" {
             switch st.globalActual {
             case "block": statusLabel.stringValue += NSLocalizedString(" · ⚠ остальное молчит (сервер недоступен)", comment: "")
             case "":      statusLabel.stringValue += NSLocalizedString(" · остальное: ждём туннель…", comment: "")
@@ -897,7 +908,7 @@ public final class MainViewController: NSViewController {
             default:      statusLabel.stringValue += NSLocalizedString(" · остальное через туннель", comment: "")
             }
         }
-        if let err = status?.lastError, !err.isEmpty {
+        if !daemonOffline, let err = status?.lastError, !err.isEmpty {
             // полный текст — в тултип: строка усекается, ошибку обязан быть видно целиком
             statusLabel.toolTip = err
             if status?.mode != .running {
@@ -923,10 +934,14 @@ public final class MainViewController: NSViewController {
             statusLabel.textColor = Self.color(for: f.tone)
         } else {
             statusFlash = nil
-            statusLabel.textColor = .secondaryLabelColor
+            statusLabel.textColor = daemonOffline ? .systemOrange : .secondaryLabelColor
         }
         showUpdateNotice(stale: stale, offline: offline)
     }
+
+    /// read-only швы теста B-1: статусная строка после перерисовки
+    var statusTextForTests: String { statusLabel.stringValue }
+    var statusTextColorForTests: NSColor? { statusLabel.textColor }
 
     /// уведомление об обновлении/офлайне демона — строка ПОД кнопками:
     /// в заголовке длинный текст переносился на две строки и ломал layout;
@@ -954,6 +969,10 @@ public final class MainViewController: NSViewController {
 
     @objc private func primaryAction() {
         if !DaemonClient.shared.daemonInstalled() {
+            // U-9 (аудит 05.12): повторные клики плодили параллельные
+            // osascript-установки и admin-промпты — глушим до ответа
+            // (installDaemon completion и так зовёт updateControls)
+            controls().forEach { $0.isEnabled = false }
             DaemonClient.shared.installDaemon { [weak self] ok, msg in
                 self?.warnIfNeeded(ok, msg)
                 self?.updateControls()
@@ -986,7 +1005,7 @@ public final class MainViewController: NSViewController {
     @objc private func updateDaemonAction() {
         updateButton.isEnabled = false
         DaemonClient.shared.installDaemon(force: true) { [weak self] ok, msg in
-            self?.updateButton.isEnabled = true
+            self?.updateControls()   // U-9: честное восстановление по состоянию
             self?.warnIfNeeded(ok, msg)
             // демон после install пересевил состояние — возвращаем его к тому,
             // что показано в GUI. syncNow (а не push с угаданным режимом):
@@ -1016,15 +1035,19 @@ public final class MainViewController: NSViewController {
     }
 
     private func push(mode: TunnelMode) {
-        primaryButton.isEnabled = false
         syncing = true
+        // U-19 (аудит 05.12): раньше глушился только primary — power/update
+        // оставались кликабельны весь полёт sync (два конкурентных root-пути)
+        updateControls()
         DaemonClient.shared.sync(servers: store.servers, apps: store.apps,
                                  lists: store.lists, mode: mode) {
             [weak self] ok, msg in
             guard let self else { return }
             self.syncing = false
             self.warnIfNeeded(ok, msg)
-            self.serversTable.reloadData()
+            // U-15 (аудит 05.12): голый reloadData обходил гейт «идёт
+            // редактирование» — inline-rename умирало на середине
+            self.reloadServersIfNeeded(force: true)
             guard ok else {
                 self.primaryButton.isEnabled = true
                 self.refreshStatus()
@@ -1175,7 +1198,8 @@ public final class MainViewController: NSViewController {
         }
     }
 
-    private func addAppURL(_ url: URL) {
+    @discardableResult
+    private func addAppURL(_ url: URL, sync: Bool = true) -> Bool {
         let infoPlist = url.appendingPathComponent("Contents/Info.plist")
         if FileManager.default.fileExists(atPath: infoPlist.path),
            let info = NSDictionary(contentsOf: infoPlist),
@@ -1189,10 +1213,15 @@ public final class MainViewController: NSViewController {
             store.addApp(AppRule(name: url.lastPathComponent, path: url.path,
                                   includeChildren: false, isCLI: true))
         } else {
-            return
+            return false
         }
-        appsTable.reloadData()
-        syncNow()
+        // U-14 (аудит 05.12): sync=false — дроп N файлов мутирует store в
+        // цикле, один sync после (лавина full-XPC на файл была окном U-8)
+        if sync {
+            appsTable.reloadData()
+            syncNow()
+        }
+        return true
     }
 
     @objc private func toggleTree(_ sender: NSButton) {
@@ -1335,10 +1364,23 @@ public final class MainViewController: NSViewController {
         // вставляем по имени, не найдя — как новый список
         ListEditor.present(initial: editing, servers: store.servers) { [weak self] rule in
             guard let self, let rule else { return }
-            if let i = self.store.lists.firstIndex(where: { $0.name == editing.name }) {
+            // U-12 (аудит 05.12): правка ищется по identity (UUID живёт в
+            // AddressRule.id, редактор его сохраняет), а не по имени: дубли
+            // имён из старых state превращали правку одного списка в тихую
+            // замену другого. Коллизия имени при переименовании — тоже отказ.
+            if let i = self.store.lists.firstIndex(where: { $0.id == editing.id }) {
+                if self.store.lists.enumerated().contains(where: {
+                    $0.offset != i && $0.element.name == rule.name
+                }) {
+                    self.warnIfNeeded(false, NSLocalizedString(
+                        "список с таким именем уже есть — вставьте другое имя", comment: ""))
+                    return
+                }
                 self.store.replaceList(at: i, rule)
-            } else {
-                self.store.addList(rule)
+            } else if !self.store.addListUnique(rule) {
+                self.warnIfNeeded(false, NSLocalizedString(
+                    "список с таким именем уже есть — вставьте другое имя", comment: ""))
+                return
             }
             self.listsTable.reloadData()
             self.syncNow()
@@ -1534,6 +1576,9 @@ public final class MainViewController: NSViewController {
         let row = sender.tag
         guard store.servers.indices.contains(row) else { return }
         store.renameServer(id: store.servers[row].id, to: sender.stringValue)
+        // U-13 (аудит 05.12): renameServer no-op'ит на пустом имени, sig не
+        // меняется — поле показывало пустоту при старом имени в store
+        sender.stringValue = store.servers[row].name
         appsTable.reloadData()
         syncNow()
     }
@@ -1561,6 +1606,11 @@ public final class MainViewController: NSViewController {
     }
 
     @objc private func connectToggled(_ sender: NSButton) {
+        // U-10 (аудит 05.12): входной гейт — двойной toggle (таблица и
+        // контекстное меню с fake-кнопкой) гонял два полных sync; видимый
+        // дизейбл рисует viewFor по syncing/pending, а не точечная настройка
+        // на уже отсоединённой ячейке
+        guard !syncing, !pending else { return }
         let row = sender.tag
         guard store.servers.indices.contains(row) else { return }
         let spec = store.servers[row]
@@ -1570,10 +1620,8 @@ public final class MainViewController: NSViewController {
         // 2001 строят title ровно из этого же enabled — эквивалентно)
         let enable = !spec.enabled
         store.setServerEnabled(spec.id, enable)
+        sender.isEnabled = false   // U-10: до reload (после — виден всегда enabled)
         serversTable.reloadData()
-        // полный sync (а не setServer): новый сервер демон ещё не знает,
-        // а конфиг перегенерируется всё равно по всему состоянию
-        sender.isEnabled = false
         // F-2 (ревью 30.11): режим пуша НЕ угадываем. Нет снимка — только pull
         // (дефолт .running поднимал ядро из off без «Включить защиту»); в off —
         // сервер сохраняем, ядро не будим.
@@ -1688,8 +1736,15 @@ public final class MainViewController: NSViewController {
               let urls = info.draggingPasteboard.readObjects(forClasses: [NSURL.self],
                                                              options: nil) as? [URL],
               !urls.isEmpty else { return false }
-        for url in urls { addAppURL(url) }
-        return true
+        // U-17 (аудит 05.12): дроп только не-бандлов/не-исполняемых засчитывался
+        // как применённый при нулевом эффекте. U-14: один sync на весь дроп
+        var added = false
+        for url in urls where addAppURL(url, sync: false) { added = true }
+        if added {
+            appsTable.reloadData()
+            syncNow()
+        }
+        return added
     }
 
     // MARK: - LR-26: перетаскивание строк (порядок = приоритет)
@@ -1940,7 +1995,9 @@ public final class MainViewController: NSViewController {
                         : "")
                     return cell(tf, inset: 2)
                 }
-                let tf = NSTextField(labelWithString: protect ? "—" : "—")
+                // dead#8 (аудит 05.12): ветки тернарника были идентичны —
+                // различие только в тултипе ниже
+                let tf = NSTextField(labelWithString: "—")
                 tf.font = .systemFont(ofSize: 10)
                 tf.textColor = .tertiaryLabelColor
                 tf.toolTip = protect
@@ -2014,6 +2071,8 @@ public final class MainViewController: NSViewController {
                                     ? NSLocalizedString("Остановить", comment: "")
                                     : NSLocalizedString("Подключить", comment: ""),
                                  target: self, action: #selector(connectToggled(_:)))
+                // U-10 (аудит 05.12): состояние из флагов, а не из sender
+                b.isEnabled = !syncing && !pending
                 b.tag = row
                 b.controlSize = .small
                 b.bezelStyle = .rounded

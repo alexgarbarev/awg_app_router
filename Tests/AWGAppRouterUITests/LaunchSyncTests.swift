@@ -18,6 +18,24 @@ final class LaunchSyncTests: XCTestCase {
         return (vc, win)
     }
 
+    func testCorruptElementDoesNotZeroWholeArray() throws {
+        // U-5 (аудит 05.12): прежний (try? decode([AppRule].self)) ?? [] при
+        // строгом init элемента: один битый объект обнулял ВЕСЬ массив —
+        // инцидент R2-3 на грануляции элемента. Живые записи обязаны
+        // пережить мусорного соседа
+        TestSandbox.isolate(); TestSandbox.resetStore()
+        let good = AppRule(name: "Живой", path: "/usr/bin/true",
+                           includeChildren: false, isCLI: true)
+        let goodJSON = String(data: try JSONEncoder().encode(good), encoding: .utf8) ?? "{}"
+        // подпись «нашей модели» обязательна: isLiveState требует keys apps+servers
+        // (R2-3/R3-9) — иначе файл классифицируется как чужой и эвакуируется
+        let json = "{\"apps\":[{\"name\":\"Сломанный\"},\(goodJSON)],\"servers\":[],\"lists\":[],\"globalChoice\":\"direct\"}"
+        try json.write(to: Store.shared.stateURL, atomically: true, encoding: .utf8)
+        Store.shared.reload()
+        XCTAssertEqual(Store.shared.apps.count, 1, "битый элемент выпадает, валидный остаётся")
+        XCTAssertEqual(Store.shared.apps.first?.name, "Живой")
+    }
+
     func testFirstSnapshotTriggersExactlyOneFullSync() {
         let (vc, win) = makeVC(); _ = win
         var hits = 0

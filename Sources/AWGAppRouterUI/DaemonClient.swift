@@ -17,6 +17,10 @@ public final class DaemonClient {
     private(set) var cachedDaemonVersion: String?
     /// протокол демона из снимка (v18); «0»/nil — неизвестен (старый демон)
     private(set) var cachedDaemonProto: String?
+    // U-1 (аудит 05.12): connect()/drop писались из main, global-очередей и
+    // interruptionHandler без сериализации — два потока создавали по
+    // соединению, первое инвалидировалось didSet'ом, вызовы на нём падали.
+    private let connLock = NSLock()
     private var connection: NSXPCConnection? {
         didSet { oldValue?.invalidate() }
     }
@@ -25,8 +29,11 @@ public final class DaemonClient {
     /// internal — тест трассировки (LR-34) подаёт снимки напрямую
     final class Observer: NSObject, AWGAppRouterObserver {
         func stateChanged(_ stateJSON: String) {
+            // U-2 (аудит 05.12): и в пуше снимок без подписи (пустой bootID) —
+            // мусор, тот же путь, что «не разобрался»: честный pull
             guard let s = try? JSONDecoder().decode(DaemonState.self,
-                                                   from: Data(stateJSON.utf8)) else {
+                                                   from: Data(stateJSON.utf8)),
+                  s.looksLikeRealSnapshot else {
                 // пропуск пуша раньше был ТИХИМ — UI залипал на прошлом снимке
                 // и никто не знал почему. Логируем и сами просим pull
                 GuiLog.always("push: снимок не разобрался — запрашиваем pull")
@@ -51,6 +58,7 @@ public final class DaemonClient {
     private let observer = Observer()
 
     private func connect() -> NSXPCConnection {
+        connLock.lock(); defer { connLock.unlock() }
         if let c = connection { return c }
         let c = NSXPCConnection(machServiceName: "com.awgapprouter.daemon",
                                 options: .privileged)
@@ -60,7 +68,7 @@ public final class DaemonClient {
         c.exportedObject = observer
         // демон перезапускается (⟳, reboot) — сокет рвётся; сбрасываем кэш,
         // следующий вызов откроет свежее соединение сам
-        c.interruptionHandler = { [weak self] in self?.connection = nil }
+        c.interruptionHandler = { [weak self] in self?.dropConnection() }   // U-1: тот же лок
         c.resume()
         connection = c
         handshake(c)
@@ -87,7 +95,15 @@ public final class DaemonClient {
     }
 
     /// ошибка XPC — соединение протухло: сбросить кэш
-    private func dropConnection() { connection = nil }
+    private func dropConnection() {
+        connLock.lock(); connection = nil; connLock.unlock()   // U-1
+        // style#6 (аудит 05.12): кэш версии/протокола никогда не сбрасывался —
+        // после переката демона blocksV17Sync мог решать по версии ПРЕЖНЕГО
+        // экземпляра до первого снимка. Протухло соединение — протухла и
+        // идентичность; первый же живой снимок заполнит кэш заново
+        cachedDaemonVersion = nil
+        cachedDaemonProto = nil
+    }
 
     // LR-34 (запрос хостки 02.12 — «хочу сам видеть поток XPC»): каждая
     // команда пишется в gui.log с миллисекундами: → отправил, ← ответ,
@@ -109,7 +125,9 @@ public final class DaemonClient {
             sem.signal()
         } as? AWGAppRouterDaemon
         proxy?.status { json in
-            result = try? JSONDecoder().decode(DaemonState.self, from: Data(json.utf8))
+            var s = try? JSONDecoder().decode(DaemonState.self, from: Data(json.utf8))
+            if s?.looksLikeRealSnapshot != true { s = nil }   // U-2, см. status
+            result = s
             sem.signal()
         }
         _ = sem.wait(timeout: .now() + timeout)
@@ -158,7 +176,11 @@ public final class DaemonClient {
         return ok
     }
 
-    func resetCache() { cachedInstalled = nil }
+    func resetCache() {
+        cachedInstalled = nil
+        cachedDaemonVersion = nil    // style#6: «демона больше нет» — и версия его неведома
+        cachedDaemonProto = nil
+    }
 
     /// Наш релизный номер (из бандла; dev-сборка без plist — из кода).
     var appVersion: String {
@@ -434,7 +456,10 @@ public final class DaemonClient {
                 "do shell script \"umask 077; touch /etc/awgapprouter/off-ack\" with administrator privileges")
             var errDict: NSDictionary?
             appleScript?.executeAndReturnError(&errDict)
-            if let err = errDict, err["NSErrorCode"] as? Int != nil {
+            // U-3 (аудит 05.12): ключа NSErrorCode в словаре NSAppleScript нет
+            // (верные NSAppleScriptError* — см. :531 этого же файла) — ветка
+            // «отменено» была мертва, отмена диалога выглядела отказом демона
+            if let err = errDict, (err["NSAppleScriptErrorNumber"] as? Int) == -128 {
                 self.traceNo("powerOff: отменено (admin-токен не выдан)")
                 DispatchQueue.main.async { completion(false, NSLocalizedString("отменено", comment: "")) }
                 return
@@ -471,7 +496,13 @@ public final class DaemonClient {
                 settle(nil)
             } as? AWGAppRouterDaemon
             proxy?.status { json in
-                settle(try? JSONDecoder().decode(DaemonState.self, from: Data(json.utf8)))
+                // U-2 (аудит 05.12): неавторизованный демон отвечает "{}",
+                // толерантный декод видел в нём «валидный снимок пустого
+                // running-демона» и зеркалил globalChoice на direct.
+                // Минимальная подпись живого снимка — непустой bootID
+                var s = try? JSONDecoder().decode(DaemonState.self, from: Data(json.utf8))
+                if s?.looksLikeRealSnapshot != true { s = nil }
+                settle(s)
             } ?? settle(nil)
         } completion: { [weak self] (s: DaemonState?) in
             if let s {

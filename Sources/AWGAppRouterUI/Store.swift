@@ -64,11 +64,14 @@ final class Store {
         _ = try ConfParser.parse(text: text, name: name)   // битый .conf — сюда не попадёт
         let spec = ServerSpec(id: ServerID.next(existing: servers.map(\.id)),
                               name: name, confText: text, enabled: false)
-        servers.append(spec)
         // копия в своё хранилище — quarantine на Desktop потом не помеха
         let dir = Paths.appSupport.appendingPathComponent("profiles", isDirectory: true)
         ensurePrivateDir(dir)
+        // U-6 (аудит 05.12): сначала копия, append только при успехе — иначе
+        // при throw оставался фантом: UI «не удалось», а следующий save
+        // уводил сервер демону без резервной копии конфига
         try text.write(to: dir.appendingPathComponent(spec.id + ".conf"), atomically: true, encoding: .utf8)
+        servers.append(spec)
         save()
         return spec
     }
@@ -180,6 +183,16 @@ final class Store {
         save()
     }
 
+    /// U-12 (аудит 05.12): имя — фактическая идентичность списка (правка
+    /// ищет firstIndex по name) — дубли превращали редактирование одного
+    /// списка в тихую замену другого. Новый путь — только уникальные имена
+    @discardableResult
+    func addListUnique(_ rule: AddressRule) -> Bool {
+        guard !lists.contains(where: { $0.name == rule.name }) else { return false }
+        addList(rule)
+        return true
+    }
+
     func replaceList(at index: Int, _ rule: AddressRule) {
         guard lists.indices.contains(index), !rule.isEmpty else { return }
         lists[index] = rule
@@ -281,17 +294,45 @@ final class Store {
         /// (тот же принцип, что у адресного AddressRule.init).
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            apps = (try? c.decode([AppRule].self, forKey: .apps)) ?? []
-            servers = (try? c.decode([ServerSpec].self, forKey: .servers)) ?? []
-            lists = (try? c.decode([AddressRule].self, forKey: .lists)) ?? []
+            // U-5 (аудит 05.12): прежний «массивный» (try? decode) ?? [] при
+            // строгом init элементов (AppRule.name/path — try) означал: один
+            // битый элемент обнуляет ВЕСЬ массив — инцидент R2-3 на
+            // грануляции элемента. Поэлементно: мусор выпадает, живое остаётся
+            apps = Self.tolerant(AppRule.self, c, .apps)
+            servers = Self.tolerant(ServerSpec.self, c, .servers)
+            lists = Self.tolerant(AddressRule.self, c, .lists)
             profileName = try? c.decode(String.self, forKey: .profileName)
             profileText = try? c.decode(String.self, forKey: .profileText)
             autoConnect = try? c.decode(Bool.self, forKey: .autoConnect)
             globalChoice = try? c.decode(String.self, forKey: .globalChoice)
         }
+
+        private struct RawElement: Decodable {}
+        private static func tolerant<T: Decodable>(_ type: T.Type,
+                                                   _ c: KeyedDecodingContainer<CodingKeys>,
+                                                   _ key: CodingKeys) -> [T] {
+            guard var it = try? c.nestedUnkeyedContainer(forKey: key) else { return [] }
+            var out: [T] = []
+            while !it.isAtEnd {
+                let idx = it.currentIndex
+                if let v = try? it.decode(T.self) { out.append(v); continue }
+                // В JSONDecoder неудачный decode позицию НЕ двигает (контракт
+                // Swift — undefined, практика — не двигает): RawElement съедает
+                // именно мусорный элемент. Если реализация всё-таки сдвинула —
+                // на соседний валидный не наступааем. Если не сдвинула и
+                // RawElement тоже не смог — выход, иначе бесконечный цикл.
+                if it.currentIndex == idx {
+                    let before = it.currentIndex
+                    _ = try? it.decode(RawElement.self)
+                    if it.currentIndex == before { break }
+                }
+            }
+            return out
+        }
     }
 
-    private var stateURL: URL { Paths.appSupport.appendingPathComponent("state.json") }
+    /// internal — тест U-5 пишет state.json напрямую
+    var stateURL: URL { Paths.appSupport.appendingPathComponent("state.json") }
 
     private func load() {
         guard let data = try? Data(contentsOf: stateURL) else { return }
@@ -379,11 +420,17 @@ final class Store {
         let s = State(apps: apps, servers: servers, lists: lists,
                       profileName: legacyName, profileText: legacyText,
                       autoConnect: autostartConnect, globalChoice: globalChoice)
-        if let data = try? JSONEncoder().encode(s) {
+        do {
             // R2-3 (прогон №2): атомарно — раньше полукраш записи оставлял
             // оборванный JSON, а толерантный decode давал «пустой конфиг» и
             // первое действие затирало файл начисто (серверы с ключами)
-            try? data.write(to: stateURL, options: .atomic)
+            let data = try JSONEncoder().encode(s)
+            try data.write(to: stateURL, options: .atomic)
+        } catch {
+            // U-7 (аудит 05.12): раньше обе ошибки глотались try? — источник
+            // правды GUI молча расходился с диском («применилось» до reboot)
+            GuiLog.always("state.json НЕ записан: \((error as NSError).localizedDescription)"
+                          + " — изменения только в памяти, при выходе пропадут")
         }
     }
 }

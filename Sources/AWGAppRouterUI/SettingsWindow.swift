@@ -1,5 +1,6 @@
 import AppKit
 import ServiceManagement
+import AWGAppRouterKit   // style#21: Paths.launchDaemonPlist — один канон пути
 
 /// «Настройки» — три рубильника автозапуска:
 ///   • демон при старте системы (LaunchDaemon /Library/LaunchDaemons — выключается
@@ -31,7 +32,6 @@ public final class SettingsWindow: NSObject {
     private let verboseHint = NSTextField(wrappingLabelWithString: "")
     private var busy = false
 
-    private static let daemonPlist = "/Library/LaunchDaemons/com.awgapprouter.daemon.plist"
     private let q = DispatchQueue(label: "awgapprouter.settings", qos: .userInitiated)
 
     public func show() {
@@ -97,7 +97,7 @@ public final class SettingsWindow: NSObject {
 
     /// состояние с диска/сервисов — окно всегда говорит правду
     private func refresh() {
-        let daemonOn = FileManager.default.fileExists(atPath: Self.daemonPlist)
+        let daemonOn = FileManager.default.fileExists(atPath: Paths.launchDaemonPlist)
         daemonCheck.state = daemonOn ? .on : .off
         daemonHint.stringValue = daemonOn
             ? NSLocalizedString("LaunchDaemon com.awgapprouter.daemon (KeepAlive) — защита поднимается сама после перезагрузки. Рекомендуем.", comment: "")
@@ -201,10 +201,15 @@ public final class SettingsWindow: NSObject {
     /// безConfirm: переключение ничего живого не рвёт.
     @objc private func autoConnectToggled() {
         guard !busy else { return }
+        // U-24 (аудит 05.12): единственный рубильник окна без busy — два
+        // быстрых переключения гоняли параллельные setAutoConnect, колбэки
+        // переключали чекбокс под пальцем (ср. verboseToggled)
+        setBusy(true)
         let wantOn = autoConnectCheck.state == .on
         autoConnectHint.stringValue = NSLocalizedString("Сохраняем…", comment: "")
         DaemonClient.shared.setAutoConnect(wantOn) { [weak self] ok, msg in
             guard let self else { return }
+            self.setBusy(false)
             if ok {
                 Store.shared.setAutostartConnect(wantOn)   // зеркало на случай offline
                 self.refresh()

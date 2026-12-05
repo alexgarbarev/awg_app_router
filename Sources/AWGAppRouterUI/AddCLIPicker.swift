@@ -93,6 +93,10 @@ final class AddCLIPicker: NSObject, NSWindowDelegate, NSSearchFieldDelegate,
         okButton.target = self
         okButton.action = #selector(okPressed)
         cancelButton.bezelStyle = .rounded
+        // U-21 (аудит 05.12): ESC работал, только когда фокус в поле поиска
+        // (field editor); у кнопки роль закрыта keyEquivalent'ом, как в
+        // ListEditor/AppMatcherEditor
+        cancelButton.keyEquivalent = "\u{1b}"
         cancelButton.target = self
         cancelButton.action = #selector(cancelPressed)
         spinner.style = .spinning

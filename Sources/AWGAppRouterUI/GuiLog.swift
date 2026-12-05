@@ -139,7 +139,11 @@ public enum GuiLog {
             guard all.count > keepBytes else { return }
             var start = all.count - keepBytes
             while start < all.count, all[start] != UInt8(ascii: "\n") { start += 1 }
-            if start < all.count { start += 1 }
+            // style#11 (аудит 05.12): одна строка длиннее keepBytes давала
+            // пустой хвост — журнал уценивался в НОЛЬ. Без найденного перевода
+            // строку не резать: ротация не состоялась, догонит позже
+            guard start < all.count else { return }
+            start += 1
             let tail = all.subdata(in: start..<all.count)
             try h.seek(toOffset: 0)
             try h.truncate(atOffset: 0)

@@ -55,6 +55,11 @@ public final class DiagnosticsWindow: NSObject {
         NSApp.activate(ignoringOtherApps: true)
         refreshState()
         reload()
+        // U-25 (аудит 05.12): windowWillClose глушит хвосты, а повторное
+        // show() читало только статические срезы — галка «живой поток»
+        // оставалась .on и окно молча врало о режиме. Восстанавливаем
+        // стримы, не трогая галку (liveToggled и так начинает с stopTails)
+        if liveCheck.state == .on { liveToggled() }
         statusTimer?.invalidate()
         statusTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             self?.refreshState()
@@ -388,7 +393,14 @@ public final class DiagnosticsWindow: NSObject {
         if n > maxChars {
             textView.textStorage?.deleteCharacters(in: NSRange(location: 0, length: n - maxChars))
         }
-        textView.scrollToEndOfDocument(nil)
+        // U-26 (аудит 05.12): безусловная прокрутка на каждый append делала
+        // чтение истории при живом потоке невозможным. Тащим вниз, только
+        // если каретка и так у конца (2k символов запаса — «следил за хвостом»)
+        let utf16 = textView.string.utf16.count
+        let sel = textView.selectedRange()
+        if sel.location + sel.length >= utf16 - 2000 {
+            textView.scrollToEndOfDocument(nil)
+        }
     }
 }
 
