@@ -18,7 +18,7 @@
 /// release.sh: `release.sh X.Y.Z` — bump appReleaseVersion (UI-only);
 /// `release.sh X.Y.Z --daemon` — поднимает ещё daemonVersion и
 /// minDaemonVersion (изменения в демоне обязательны для этого GUI).
-public let appReleaseVersion = "1.5.0"
+public let appReleaseVersion = "1.5.1"
 /// 1.1.3: direct легален для приложений (пул app-<i>, selection, DNS-роль,
 /// structuralHash видит outbounds селекторов). 1.1.4: chain-правило дерева для
 /// CLI (per-element basename, LR-6). 1.1.5: снимок несёт proto (XPC v18).
@@ -30,11 +30,11 @@ public let appReleaseVersion = "1.5.0"
 /// версия приложения сюда не пишется — LR-24 (01.12) подняли minDaemonVersion
 /// до app-номера 1.1.13, демон такую докладывать не может, и «Обновить демон»
 /// стал неуспешен by construction (VersionGateTests стережёт).
-public let daemonVersion = "1.5.0"
+public let daemonVersion = "1.5.1"
 /// см. daemonVersion: гейт живёт в daemon-линейке, со старым демоном (1.1.2)
 /// GUI молча уводил бы «Напрямую» в block — честная картинка требует
 /// честного демона («Обновить демон»)
-public let minDaemonVersion = "1.5.0"
+public let minDaemonVersion = "1.5.1"
 
 /// Числовой сравнитель semver «a < b?» (неполные версии дополняются нулями).
 /// Не используем стандартную строковую '<': "1.10.0" < "1.9.0" было бы неправдой.
