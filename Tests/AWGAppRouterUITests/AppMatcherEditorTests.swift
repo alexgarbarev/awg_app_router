@@ -217,7 +217,7 @@ final class AppMatcherEditorTests: XCTestCase {
         XCTAssertGreaterThan(path.frame.maxY, hint.frame.minY, "поле не НАД подсказкой")
     }
 
-    // MARK: - позиция окна (урок ревью Геннадия №2, повторил на новом диалоге)
+    // MARK: - позиция окна (урок пре-релизного ревью прогона №2, повторил на новом диалоге)
 
     func testDialogOpensCenteredNotInBottomLeftCorner() throws {
         let e = try buildEditor(cliRule())

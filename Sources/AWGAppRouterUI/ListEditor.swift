@@ -85,7 +85,7 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         nameField.action = #selector(changed)
         nameField.translatesAutoresizingMaskIntoConstraints = false
         // identifiers — шов для ListEditorLayoutTests: геометрию проверяют
-        // по разметке, а не по порядку subviews (ревью Геннадия №3)
+        // по разметке, а не по порядку subviews (пре-релизное ревью прогона №3)
         nameField.identifier = NSUserInterfaceItemIdentifier("le-name")
 
         let dScroll = textScroll(domainsView,
@@ -107,7 +107,7 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         summaryLabel.font = .systemFont(ofSize: 11)
         summaryLabel.textColor = .secondaryLabelColor
         summaryLabel.identifier = NSUserInterfaceItemIdentifier("le-summary")
-        // LR-4 / ревью Геннадия №1: переносная label отдаёт честную
+        // LR-4 / пре-релизное ревью прогона №1: переносная label отдаёт честную
         // intrinsic height только при известной ширине. Окно не resizable,
         // ширина 470−2·16 — константа, задаём её явно: без этого в любом
         // измерении сводка оставалась «одной строкой» и слежение высоты
@@ -212,7 +212,7 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
         let want = initial?.serverID ?? ListsUI.autoID
         routePopup.selectItem(at: ListsUI.popupSelectionIndex(id: want, items: items))
         refreshSummary()                       // сам подгонит высоту под цепочку (см. sizeWindowToFittingContent)
-        // ревью Геннадия №2: соседние окна (Settings/Diagnostics/AddCLIPicker)
+        // пре-релизное ревью прогона №2: соседние окна (Settings/Diagnostics/AddCLIPicker)
         // центрируются; без этого AppKit роняет диалог в левый нижний угол и
         // любой рост вниз прячет кнопки под Dock
         window.center()
@@ -220,7 +220,7 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
 
     /// Высота = ровно столько, сколько требует цепочка констрейнтов
     /// (LR-4: фиксированные 520 не хватало — кнопки залезали за нижний
-    /// край; ревью Геннадия №1: без preferredMaxLayoutWidth сводка в любом
+    /// край; пре-релизное ревью прогона №1: без preferredMaxLayoutWidth сводка в любом
     /// измерении была «одной строкой» и слежение было no-op).
     /// Верх окна держим инвариантным: вертикальная цепочка висит на верхней
     /// границе content, нижний край растёт/сжимается вниз — диалог не
@@ -229,14 +229,14 @@ final class ListEditor: NSObject, NSWindowDelegate, NSTextViewDelegate {
     /// Ресайз окну не отдаём: высоты скроллов — required-константы,
     /// пользовательский сдвиг грани вернул бы тот же конфликт (отдельная
     /// идея — приоритизировать их перед включением .resizable).
-    /// internal-шов: ListEditorLayoutTests гоняет механизм напрямую (ревью
-    /// Геннадия №4 — приращивающий путь раньше не тестировался)
+    /// internal-шов: ListEditorLayoutTests гоняет механизм напрямую (пре-релизное
+    /// ревью прогона №4 — приращивающий путь раньше не тестировался)
     func sizeWindowToFittingContent() {
         guard let content = window.contentView else { return }
         // systemLayoutSizeFitting нет в AppKit (это UIKit), но честность
         // fittingSize здесь обеспечивает preferredMaxLayoutWidth сводки:
         // её intrinsic height не зависит от выдуманной measuring-проходом
-        // ширины, а вертикаль цепи — required-константы (ревью Геннадия №1)
+        // ширины, а вертикаль цепи — required-константы (пре-релизное ревью прогона №1)
         let fit = content.fittingSize.height
         guard fit > 1 else { return }
         let delta = fit - content.bounds.height

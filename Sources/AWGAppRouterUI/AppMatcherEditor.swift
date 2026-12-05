@@ -193,7 +193,7 @@ final class AppMatcherEditor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         maskField.nextKeyView = nameField
         window.initialFirstResponder = nameField
         refreshHint()
-        // ревью Геннадия №2 (урок ListEditor): без center() AppKit роняет
+        // пре-релизное ревью прогона №2 (урок ListEditor): без center() AppKit роняет
         // окно в левый нижний угол экрана
         window.center()
     }

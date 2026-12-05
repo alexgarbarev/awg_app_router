@@ -10,7 +10,7 @@ import AWGAppRouterKit
 /// AppKit добавляет автоконстрейнты от frame, конфликт resolution сбрасывает
 /// звенья вертикальной цепочки. Инварианты геометрии (тот же подход, что
 /// WindowGeometryTests — офф-скрин, без WindowServer).
-/// Идентичность вью — по identifier (ревью Геннадия №3: порядок subviews как
+/// Идентичность вью — по identifier (пре-релизное ревью прогона №3: порядок subviews как
 /// источник истины даёт false green и trap при перестановке).
 final class ListEditorLayoutTests: XCTestCase {
     override class func setUp() { TestSandbox.isolate() }
@@ -112,8 +112,8 @@ final class ListEditorLayoutTests: XCTestCase {
 
     /// Механизм «высота следует за сводкой» — напрямую (шов internal, как
     /// build). Ревет на текущем коде: без preferredMaxLayoutWidth сводка в
-    /// измерении всегда 1 строка, delta=0 — слежение было no-op (ревью
-    /// Геннадия №1: fittingSize в вакууме ширины не видит wrap'а). И обратно:
+    /// измерении всегда 1 строка, delta=0 — слежение было no-op (пре-релизное
+    /// ревью прогона №1: fittingSize в вакууме ширины не видит wrap'а). И обратно:
     /// окно обязано не только расти, но и сжиматься (иначе дрейф под Dock).
     func testSizeToFitTracksSummaryLabelHeight() throws {
         let e = try buildEditor()
