@@ -55,9 +55,19 @@ enum ResolverRouteKeeper {
             return
         }
         if !force, Date().timeIntervalSince(lastSync) < 60 { return }
+        // D-18 (аудит 05.12): пустой текст = сбой спавна scutil (capture даёт
+        // ""), а НЕ «нет резолверов» (те — непустой текст без nameserver-строк).
+        // Иначе единственный транзитный отказ process-стора снимал все
+        // host-route P-0, а троттл растягивал дыру на 60 с. Как неизвестность —
+        // пропускаем цикл (lastSync не трогаем: следующий тик повторит сам)
+        let text = scutil()
+        if text.isEmpty {
+            NSLog("awgapprouterd: !! scutil --dns пуст (сбой спавна?) — план DNS не пересматриваем")
+            return
+        }
         lastSync = Date()
         let plan = DNSRoutePlan.plan(
-            resolvers: DNSRoutePlan.resolvers(scutilText: scutil()),
+            resolvers: DNSRoutePlan.resolvers(scutilText: text),
             endpoints: endpoints, tun: tun)
         // force (up-ребро, смена tun): полное переприменение — kernel сам
         // снимает маршруты при уничтжении интерфейса, и applied-срез после
@@ -123,9 +133,7 @@ enum ResolverRouteKeeper {
         p.standardOutput = out
         p.standardError = out
         do { try p.run() } catch { return -1 }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 8) {
-            if p.isRunning { p.terminate() }
-        }
+        Supervisor.armSpawnWatchdog(p)   // X-4 (аудит 05.12): SIGTERM->SIGKILL
         _ = out.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
         try? out.fileHandleForReading.close()

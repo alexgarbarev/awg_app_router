@@ -272,11 +272,11 @@ final class Supervisor {
         // (боевые файлы не трогаем ни при каких масках). R3-4 (прогон №3):
         // «.global-choice» выкинут — боевое имя global_choice, точки нет,
         // запись была мертва
-        let sweepBases = [".config.json", ".servers.json", ".lists.json", ".apps.json",
-                          ".api.secret", ".mode", ".check-",
-                          ".dns-routes.json"]   // Г-12: temp атомарного персиста P-0
+        // D-4 (аудит 05.12): критерий мусора — Kit.TempSweep (живой урок
+        // Г-12: temp Foundation = «<файл>.sb-…» БЕЗ точки, точечные базы не
+        // матчили ничего; тесты TempSweepTests фиксируют реальные имена)
         for name in (try? FileManager.default.contentsOfDirectory(atPath: Paths.etcDir)) ?? []
-        where name.hasPrefix(".") && sweepBases.contains(where: { name.hasPrefix($0) }) {
+        where TempSweep.isOrphan(name) {
             try? FileManager.default.removeItem(atPath: Paths.etcDir + "/" + name)
         }
         // R2-12 (прогон №2): нет/битый mode-файл — раньше ТИХО возвращало
@@ -369,7 +369,16 @@ final class Supervisor {
 
     func sync(serversJSON: String, appsJSON: String, listsJSON: String,
               newMode: TunnelMode) -> ApplyResult {
-        try? appsJSON.write(toFile: Paths.appsJSON, atomically: true, encoding: .utf8)
+        // D-2 (аудит 05.12): apps — только реально декодившийся [AppRule],
+        // та же L-2-дисциплина, что у списков ниже: раньше битый JSON из GUI
+        // необратимо стирал рабочий apps.json, loadApps() молча давал [],
+        // весь app-трафик уходил в catch-all, а вызывающий получал ok
+        if appsJSON.data(using: .utf8).flatMap({ try? JSONDecoder().decode([AppRule].self, from: $0) }) != nil {
+            try? appsJSON.write(toFile: Paths.appsJSON, atomically: true, encoding: .utf8)
+        } else {
+            NSLog("awgapprouterd: apps.json НЕ переписан: прислан невалидный JSON "
+                  + "(apply пойдёт со СТАРЫМИ приложениями)")
+        }
         // списки (v17): пишем только то, что реально декодилось списком
         // AddressRule — битый JSON из GUI не должен стирать рабочий lists.json
         if listsJSON.data(using: .utf8).flatMap({ try? JSONDecoder().decode([AddressRule].self, from: $0) }) != nil {
@@ -388,12 +397,18 @@ final class Supervisor {
             try? writeServers(servers)
             if newMode != .off { clearAutoConnectIfImprisoned(servers) }
         }
-        mode = newMode
-        writeMode(newMode)
         if newMode == .off {
             let nApps = (appsJSON.data(using: .utf8).flatMap { try? JSONDecoder().decode([AppRule].self, from: $0) })?.count ?? 0
             NSLog("awgapprouterd: сохранено в .off: apps \(nApps), ядро не поднят")
             let r: ApplyResult = applyQ.sync {
+                // D-7 (аудит 05.12): запись mode — ВНУТРИ applyQ, а не на
+                // потоке вызова до очереди: два конкурентных sync с
+                // противоположными режимами оставляли инверсию mode-файл vs
+                // состояние ядра; плюс B-2-гейт читает mode из той же
+                // сериализации, значит решение «off» обязательно переживёт
+                // любой ранее поставленный в очередь рестрай
+                mode = newMode
+                writeMode(newMode)
                 terminateBox()
                 if PFFirewall.isSealed() { PFFirewall.unseal() }
                 sealed = false
@@ -407,7 +422,11 @@ final class Supervisor {
             tickNow()
             return r
         }
-        return applyQ.sync { applyIntentLocked("синхронизация") }
+        return applyQ.sync {
+            mode = newMode          // D-7, см. off-ветку
+            writeMode(newMode)
+            return applyIntentLocked("синхронизация")
+        }
     }
 
     func setServer(id: String, enabled: Bool) -> ApplyResult {
@@ -416,11 +435,14 @@ final class Supervisor {
             return .fail("сервер \(id) не найден")
         }
         servers[i].enabled = enabled
-        try? writeServers(servers)
-        if mode != .off { clearAutoConnectIfImprisoned(servers) }
+        // D-5 (аудит 05.12): проверка профиля ДО записи — раньше битый conf
+        // возвращал .fail, но enabled=true уже лежал на диске: диск/GUI
+        // показывали сервер включённым, хоть он юридически исключён из конфига
         if enabled, (try? servers[i].profile()) == nil {
             return .fail("conf сервера битый — он не будет подключён")
         }
+        try? writeServers(servers)
+        if mode != .off { clearAutoConnectIfImprisoned(servers) }
         guard mode != .off else {
             return .fail("ядро выключено — сервер сохранён, но не подключён")
         }
@@ -501,14 +523,16 @@ final class Supervisor {
         setGlobalChoice(normalized)
         // F-8 (ревью): ok=true при unverifiable записи = ложь; сбой — откат
         do {
-            try Data(normalized.utf8).write(to: URL(fileURLWithPath: Paths.globalChoice))
+            try Data(normalized.utf8).write(to: URL(fileURLWithPath: Paths.globalChoice),
+                                            options: .atomic)   // style#24 (аудит 05.12)
             try FileManager.default.setAttributes([.posixPermissions: 0o600],
                                                   ofItemAtPath: Paths.globalChoice)
         } catch {
             setGlobalChoice(previous)
             // F-12 (ревью-раунд 2): откат должен быть и на диске — иначе
             // «неудавшийся» выбор переживёт рестарт демона
-            try? Data(previous.utf8).write(to: URL(fileURLWithPath: Paths.globalChoice))
+            try? Data(previous.utf8).write(to: URL(fileURLWithPath: Paths.globalChoice),
+                                           options: .atomic)
             try? FileManager.default.setAttributes([.posixPermissions: 0o600],
                                                    ofItemAtPath: Paths.globalChoice)
             return .fail("не удалось сохранить выбор: \(error.localizedDescription)")
@@ -694,6 +718,17 @@ final class Supervisor {
     ///  • структура та же и ядро живо → только clash PUT (мгновенно, без разрывов);
     ///  • иначе → рестарт ядра с последующей доводкой выбора через PUT.
     private func applyIntentInnerLocked(_ reason: String) -> ApplyResult {
+        // B-2 (аудит 05.12): «Выключить полностью» не преодолимо НИ ЧЕМ
+        // (:517 политика, гейт — Kit/ApplyGate). Коалесинг (:727), hotRetry (:871) и bounce-цепочки
+        // входят сюда из asyncAfter с задержкой: если на огне mode уже .off,
+        // ядро поднималось вопреки явному выключению и тик в .off его не
+        // убивал. Легитимные вызывающие гейтят mode сами (boot :322,
+        // setServer, applyGlobal), гейт здесь закрывает отложенные и будущие.
+        // Читается внутри applyQ (единая очередь записи с D-7-правки sync).
+        if !ApplyGate.mayTouchCore(mode) {
+            publishNow()
+            return .ok("ядро выключено — изменения применятся при включении защиты")
+        }
         let json: String
         do { json = try regenerateConfig() }
         catch {
@@ -739,7 +774,11 @@ final class Supervisor {
         sealed = false
         terminateBox()
         killStaleBoxes()
-        clashLock.lock(); clashNowStorage = [:]; clashOKStorage = false; clashLock.unlock()
+        // D-9 (аудит 05.12): очистка кэша без инкремента гена позволяла уже
+        // идущему GET /proxies пройти ген-проверку (:1821) и воскресить
+        // протухшие actual — инвариант «поздний ответ выбрасывается» ломался
+        clashLock.lock(); clashFetchGen += 1
+        clashNowStorage = [:]; clashOKStorage = false; clashLock.unlock()
         startBoxIfDead()
         clashLock.lock(); clashUrgentUntilStorage = Date().addingTimeInterval(15); clashLock.unlock()
         scheduleSelections(attempt: 0)
@@ -975,8 +1014,7 @@ final class Supervisor {
                             // API может биндиться медленно на холодную; bounce-ить
                             // становящееся ядро бессмысленно, цепочка сама дождётся
                             Date().timeIntervalSince(self.lastStart) >= 8,
-                            self.governor.bounceAllowed(at: Date()) else { return }
-                        self.governor.bounceFired(at: Date())
+                            self.governor.tryFireBounce(at: Date()) else { return }
                         self.appliedStruct = ""   // structural-галочка не должна спасать
                         NSLog("awgapprouterd: clash API не отвечает >7с — перезапускаю ядро (bounce)")
                         _ = self.applyIntentLocked("bounce: API ядра молчит/не признаёт секрет")
@@ -1066,18 +1104,20 @@ final class Supervisor {
         // могла вклиниться между проверкой и стиранием; локальная последовательность
         // веток идентична прежней построчной
         _ = transformLastError { cur in
-            var v = cur
+            // D-6 (аудит 05.12): обе причины склеиваются, а не затирают друг
+            // друга — раньше при двух блоках пользователь видел только
+            // «не разрешился эндпоинт», исключённые серверы терялись
+            var notes: [String] = []
             if !brokenEnabled.isEmpty {
-                v = "битый conf: " + brokenEnabled.joined(separator: ", ") + " — не будет подключён"
-            } else if v.hasPrefix("битый conf") {
-                v = ""
+                notes.append("битый conf: " + brokenEnabled.joined(separator: ", ")
+                    + " — не будет подключён")
             }
             if !unresolved.isEmpty {
-                v = "не разрешился эндпоинт: " + unresolved.joined(separator: ", ")
-            } else if v.hasPrefix("не разрешился") {
-                v = ""
+                notes.append("не разрешился эндпоинт: " + unresolved.joined(separator: ", "))
             }
-            return v
+            if !notes.isEmpty { return notes.joined(separator: "; ") }
+            if cur.hasPrefix("битый conf") || cur.hasPrefix("не разрешился") { return "" }
+            return cur
         }
         var apps = loadApps()
         let lists = loadLists()
@@ -1327,8 +1367,7 @@ final class Supervisor {
             self.mismatchArmed = false
             // за 3 с всё могло измениться — решает состояние на ОГНЕ
             guard self.mode != .off, self.runningBoxPid() != 0, !self.tunUp(),
-                  self.governor.bounceAllowed(at: Date()) else { return }
-            self.governor.bounceFired(at: Date())
+                  self.governor.tryFireBounce(at: Date()) else { return }
             NSLog("awgapprouterd: tun не совпадает с конфигом — перезапускаю ядро")
             self.applyQ.async {
                 self.appliedStruct = ""   // structural-галочка не должна спасать
@@ -1374,8 +1413,7 @@ final class Supervisor {
                 guard !self.clashOKLive else { return }
                 self.applyQ.async {
                     guard self.mode != .off, self.runningBoxPid() != 0,
-                        self.governor.bounceAllowed(at: Date()) else { return }
-                    self.governor.bounceFired(at: Date())
+                        self.governor.tryFireBounce(at: Date()) else { return }
                     self.appliedStruct = ""
                     NSLog("awgapprouterd: ядро не признаёт секрет clash_api — перезапускаю ядро (bounce)")
                     _ = self.applyIntentLocked("bounce: ядро не признаёт секрет")
@@ -1623,6 +1661,22 @@ final class Supervisor {
         return (host, port)
     }
 
+    /// X-4 (аудит 05.12): единая эскалация вотчдога спавна: SIGTERM через 8 с,
+    /// SIGKILL ещё через 3 с. Прежний terminate() не лечил ребёнка,
+    /// игнорирующего SIGTERM: readDataToEndOfFile вис навечно, вешая
+    /// вызвавшую очередь — ровно то, чему вотчдог и мешает. D-state не
+    /// лечится ничем, но ordinary-игнор SIGTERM — закрывается.
+    static func armSpawnWatchdog(_ p: Process, termAfter: TimeInterval = 8,
+                                 killAfter: TimeInterval = 3) {
+        DispatchQueue.global().asyncAfter(deadline: .now() + termAfter) {
+            guard p.isRunning else { return }
+            p.terminate()
+            DispatchQueue.global().asyncAfter(deadline: .now() + killAfter) {
+                if p.isRunning { kill(p.processIdentifier, SIGKILL) }
+            }
+        }
+    }
+
     /// Выполнить утилиту, вернуть stdout. СНАЧАЛА readDataToEndOfFile,
     /// ПОТОМ waitUntilExit: если наоборот — при выводе >64 КБ (pipe buffer)
     /// ребёнок блокируется на write, родитель на wait — взаимная блокировка
@@ -1637,9 +1691,7 @@ final class Supervisor {
         p.standardOutput = pipe
         p.standardError = FileHandle.nullDevice
         do { try p.run() } catch { return "" }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 8) {
-            if p.isRunning { p.terminate() }
-        }
+        Self.armSpawnWatchdog(p)
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
         // macOS-26 Foundation НЕ закрывает fd'ы Pipe при выходе ребёнка —
@@ -1724,7 +1776,10 @@ final class Supervisor {
                                          scutil: { "" })
             }
             lastTunUp = false
-            clashLock.lock(); clashNowStorage = [:]; clashOKStorage = false; clashLock.unlock()
+            // D-9 (аудит 05.12): см. рестарт-ветку — инвалидация обязана
+            // убивать и in-flight ответы, иначе stale actual виден тик-два
+            clashLock.lock(); clashFetchGen += 1
+            clashNowStorage = [:]; clashOKStorage = false; clashLock.unlock()
             // ядро живо, но tun не соответствует конфигу (осиротевший box со старым
             // конфигом пережил bootout) — bounce, иначе seal навсегда. Шаг 5:
             // вместо счётчика тиков — one-shot watchdog «продержалось 3 с»
@@ -1980,10 +2035,9 @@ final class Supervisor {
         // было: каждые 5 с до бесконечности — краш-петля битого конфига
         // долбила ядро; теперь 5 → 10 → 20 → … 60 с, сброс при oживлении tun
         let nowD = Date()
-        guard governor.crashRestartAllowed(at: nowD) else { return }
+        guard governor.tryFireCrashRestart(at: nowD) else { return }   // K-9
         NSLog("awgapprouterd: box мёртв — рестарт")
         lastStart = nowD
-        governor.crashRestarted(at: nowD)
         launchBoxLocked()
     }
 
@@ -2245,6 +2299,7 @@ public enum Gateway {
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice   // Pipe() тут течь: никто не читал
         do { try p.run() } catch { return nil }
+        Supervisor.armSpawnWatchdog(p)   // X-4 (аудит 05.12): был единственный спавн без вотчдога
         // G-6 (ревью 02.12): ЧИТАЕМ до waitUntilExit — правило проекта после
         // «уже кусали» (см. :1495): болтливый вывод, не влезший в pipe-буфер, =
         // вечное ожидание. route отвечает мало, но контракт единообразный.

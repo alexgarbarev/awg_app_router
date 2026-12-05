@@ -18,9 +18,7 @@ enum PFFirewall {
         p.standardOutput = out
         p.standardError = out
         do { try p.run() } catch { return (-1, "\(error)") }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 8) {
-            if p.isRunning { p.terminate() }
-        }
+        Supervisor.armSpawnWatchdog(p)   // X-4 (аудит 05.12): SIGTERM->SIGKILL
         let data = out.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
         try? out.fileHandleForReading.close()
@@ -58,7 +56,14 @@ enum PFFirewall {
     @discardableResult
     static func loadTemp(_ block: String) -> Bool {
         ensureEnabled()
-        let base = (try? String(contentsOfFile: "/etc/pf.conf", encoding: .utf8)) ?? ""
+        // D-15 (аудит 05.12): сбой чтения /etc/pf.conf (EMFILE — задокументированный
+        // класс кодобазы) молча деградировал в пустую базу: грузился ruleset
+        // ТОЛЬКО из нашего блока — тихое уничтожение админской конфигурации,
+        // в loadTemp ещё и fail-open (чужие block-правила сняты). Отказ честнее.
+        guard let base = try? String(contentsOfFile: "/etc/pf.conf", encoding: .utf8) else {
+            NSLog("awgapprouterd: !! pf: /etc/pf.conf не читается — loadTemp ОТМЕНЁН")
+            return false
+        }
         var out = ""
         var inserted = false
         for line in base.split(separator: "\n", omittingEmptySubsequences: false) {
@@ -95,7 +100,12 @@ enum PFFirewall {
     /// проверить синтаксис и загрузить.
     @discardableResult
     static func activate(inserting block: String) -> Bool {
-        let base = (try? String(contentsOfFile: "/etc/pf.conf", encoding: .utf8)) ?? ""
+        // D-15 (аудит 05.12): см. loadTemp — пустая база при сбое чтения
+        // стирала админские правила; seal с отказом честно виден в логе
+        guard let base = try? String(contentsOfFile: "/etc/pf.conf", encoding: .utf8) else {
+            NSLog("awgapprouterd: !! pf: /etc/pf.conf не читается — activate ОТМЕНЁН")
+            return false
+        }
         var out = ""
         var inserted = false
         for line in base.split(separator: "\n", omittingEmptySubsequences: false) {

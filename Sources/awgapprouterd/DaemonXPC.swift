@@ -74,12 +74,19 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate {
         // клиентам=1», GUI не видел НИ ОДНОГО снимка: залипания и «двойная
         // синхронизация» — следствия. Проводка в Kit (PushChannel), оракул там же.
         PushChannel.enableObserver(newConnection)
-        newConnection.invalidationHandler = { [weak self] in
+        // D-12 (аудит 05.12): раньше замыкания держали newConnection сильно,
+        // а соединение хранит хендлеры — цикл, и после remove() объект
+        // conn+agent навсегда оставались недостижимым мусором (утечка на
+        // каждое соединение; mach-сервис открыт любому локальному процессу).
+        // Weak: пока соединение живо, его держит clients-массив
+        newConnection.invalidationHandler = { [weak self, weak newConnection] in
             // GUI умер — демон и не заметил: состояние живёт в /etc/awgapprouter
-            self?.remove(newConnection)
+            guard let c = newConnection else { return }
+            self?.remove(c)
         }
-        newConnection.interruptionHandler = { [weak self] in
-            self?.remove(newConnection)
+        newConnection.interruptionHandler = { [weak self, weak newConnection] in
+            guard let c = newConnection else { return }
+            self?.remove(c)
         }
         newConnection.resume()
         // регистрируем сразу, но broadcast фильтрует по agent.authenticated —
@@ -144,7 +151,10 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate {
             // следующий за handshake status() может выполниться раньше, чем
             // встанет authenticated, — GUI получит пустой снимок (гонка).
             let ok = Supervisor.shared.verifyControlToken(token)
-            authenticated = ok
+            // D-13 (аудит 05.12): повторный неудачный handshake НЕ снимает
+            // авторизацию уже авторизованного соединения (битый/назойливый
+            // клиент глушил бы сам себя до реконнекта); успех — подтверждает
+            if ok { authenticated = true }
             if ok { xlog("← handshake OK", force: true) } else { logWithinBudget("← handshake ОТКЛОНЁН (ключ не совпал)") }
             if ok, let conn = connection,
                let data = try? JSONEncoder().encode(Supervisor.shared.lastState),
