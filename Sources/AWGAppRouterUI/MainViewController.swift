@@ -1372,14 +1372,12 @@ public final class MainViewController: NSViewController {
                 if self.store.lists.enumerated().contains(where: {
                     $0.offset != i && $0.element.name == rule.name
                 }) {
-                    self.warnIfNeeded(false, NSLocalizedString(
-                        "список с таким именем уже есть — вставьте другое имя", comment: ""))
+                    self.warnIfNeeded(false, NSLocalizedString("список с таким именем уже есть — вставьте другое имя", comment: ""))
                     return
                 }
                 self.store.replaceList(at: i, rule)
             } else if !self.store.addListUnique(rule) {
-                self.warnIfNeeded(false, NSLocalizedString(
-                    "список с таким именем уже есть — вставьте другое имя", comment: ""))
+                self.warnIfNeeded(false, NSLocalizedString("список с таким именем уже есть — вставьте другое имя", comment: ""))
                 return
             }
             self.listsTable.reloadData()
