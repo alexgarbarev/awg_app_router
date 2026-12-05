@@ -5,6 +5,17 @@ import XCTest
 /// теперь по версии, а не по md5 бинаря).
 final class DaemonStateVersionTests: XCTestCase {
 
+    func testGarbageSnapshotLacksSignature() throws {
+        // U-2 (аудит 05.12): «{}» от неавторизованного XPC-фасада декодируется
+        // толерантным init как «валидный снимок пустого running-демона».
+        // Минимальная подпись живого снимка — непустой bootID (демон носит его
+        // всегда); клиент обязан отвергать мусор ДО зеркалов globalChoice
+        let s = try JSONDecoder().decode(DaemonState.self, from: Data("{}".utf8))
+        XCTAssertFalse(s.looksLikeRealSnapshot)
+        let real = DaemonState(generation: 1, bootID: "123-456")
+        XCTAssertTrue(real.looksLikeRealSnapshot)
+    }
+
     func testRoundTripCarriesVersion() throws {
         let s = DaemonState(bootID: "b", daemonVersion: "9.9.9")
         let data = try JSONEncoder().encode(s)

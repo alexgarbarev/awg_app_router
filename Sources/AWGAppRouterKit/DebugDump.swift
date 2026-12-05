@@ -19,7 +19,17 @@ public final class DebugDump {
 
     /// epoch-мс в дампах: единая шкала с независимыми наблюдателями (pf-watch)
     public static func stamp(_ date: Date = Date()) -> String {
-        String(format: "%.3f", date.timeIntervalSince1970)
+        // K-6 (аудит 05.12): String(format:) наследует локальную сессию
+        // (CFFormat с NULL locale = текущая локаль): в ru-сессии GUI даёт
+        // «…,250» и единая шкала с pf-watch ломается. Формируем вручную —
+        // целая часть + %03d (группировки у %d без флага ' нет ни в одной
+        // локали). Тест фиксирует формат ^\d{10}\.\d{3}$
+        let t = max(0, date.timeIntervalSince1970)
+        let sec = Int64(t)
+        var ms = Int64(((t - Double(sec)) * 1000).rounded())
+        var s = sec
+        if ms >= 1000 { ms -= 1000; s += 1 }
+        return "\(s).\(String(format: "%03d", ms))"
     }
 
     private let fd: Int32
@@ -42,8 +52,10 @@ public final class DebugDump {
         budget -= 1
         var bytes = Array(line.utf8)
         bytes.append(0x0a)
-        _ = bytes.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
-        return true
+        // K-7 (аудит 05.12): EIO/ENOSPC/короткая запись раньше возвращали true —
+        // документированный контракт лгал
+        let written = bytes.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+        return written == bytes.count
     }
 
     deinit { if fd >= 0 { Darwin.close(fd) } }

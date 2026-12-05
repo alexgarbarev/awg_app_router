@@ -74,22 +74,32 @@ final class BackoffTests: XCTestCase {
     // MARK: RestartGovernor — bounce с экспоненциальной паузой
 
     func testBounceBackoffDoublesAndResetsOnTunUp() {
+        // K-9 (аудит 05.12): пары *Allowed→*Fired заменены единым tryFire —
+        // check-then-act через два захвата лока позволял двум очередям
+        // (eventQ и applyQ-цепочка) добл-fire-нуть bounce дважды
         var g = RestartGovernor(coalesce: 2)
-        XCTAssertTrue(g.bounceAllowed(at: t(0)), "первый bounce не заблокирован")
-        g.bounceFired(at: t(0))
-        XCTAssertTrue(g.bounceAllowed(at: t(10)), "первое окно — база 10")
-        g.bounceFired(at: t(10))
-        XCTAssertFalse(g.bounceAllowed(at: t(29)))
-        XCTAssertTrue(g.bounceAllowed(at: t(30)))     // окно 20
-        g.bounceFired(at: t(30))
-        XCTAssertFalse(g.bounceAllowed(at: t(69)))
-        XCTAssertTrue(g.bounceAllowed(at: t(70)))     // окно 40
+        XCTAssertTrue(g.tryFireBounce(at: t(0)), "первый bounce не заблокирован")
+        XCTAssertFalse(g.tryFireBounce(at: t(0)),
+                       "повтор в ту же секунду обязан отказывать (атомарность tryFire)")
+        XCTAssertTrue(g.tryFireBounce(at: t(10)), "первое окно — база 10")
+        XCTAssertFalse(g.bounce.allowed(at: t(29)))
+        XCTAssertTrue(g.tryFireBounce(at: t(30)))     // окно 20
+        XCTAssertFalse(g.bounce.allowed(at: t(69)))
+        // проверка окна без сайд-эффекта (в прежней последовательности на t70
+        // именно не стреляли): read-only через bounce.allowed
+        XCTAssertTrue(g.bounce.allowed(at: t(70)))    // окно 40 истекло
         g.tunCameUp(at: t(71))                        // туннель ожил
-        XCTAssertTrue(g.bounceAllowed(at: t(71)),     // reset к базе
+        XCTAssertTrue(g.tryFireBounce(at: t(71)),     // reset к базе (последний огонь — t30)
                       "после восстановления tun backoff возвращается к базе")
-        g.bounceFired(at: t(71))
-        XCTAssertFalse(g.bounceAllowed(at: t(80)))
-        XCTAssertTrue(g.bounceAllowed(at: t(81)))     // снова 10, не 80
+        XCTAssertFalse(g.bounce.allowed(at: t(80)))   // 9 < 10
+        XCTAssertTrue(g.bounce.allowed(at: t(81)))    // снова 10, не 80
+    }
+
+    func testCrashTryFireAtomic() {
+        var g = RestartGovernor()
+        XCTAssertTrue(g.tryFireCrashRestart(at: t(0)))
+        XCTAssertFalse(g.tryFireCrashRestart(at: t(0)), "двойной вход — один рестарт")
+        XCTAssertTrue(g.tryFireCrashRestart(at: t(5)))
     }
 
     func testCrashBackoffSeparateInstance() {

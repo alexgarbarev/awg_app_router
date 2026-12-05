@@ -61,14 +61,16 @@ public final class RestartGovernor {
         lk.lock(); lastStructural = now; lk.unlock()
     }
 
-    /// bounce tun-несоответствия разрешён? (счётчик mismatch'ей у вызывает)
-    public func bounceAllowed(at now: Date) -> Bool {
+    /// bounce tun-несоответствия: проверить и взвести ОДНИМ захватом лока.
+    /// K-9 (аудит 05.12): прежде пары *Allowed→*Fired не атомарны, а bounce
+    /// зовётся и с eventQ (тик), и с applyQ (цепочка scheduleSelections) —
+    /// две очереди могли добл-fire-нуть ядро (двойной рестарт, ускоренное
+    /// удвоение backoff). Прежние два метода убраны, чтобы класс не вернулся.
+    public func tryFireBounce(at now: Date) -> Bool {
         lk.lock(); defer { lk.unlock() }
-        return bounce.allowed(at: now)
-    }
-
-    public func bounceFired(at now: Date) {
-        lk.lock(); bounce.fire(at: now); lk.unlock()
+        guard bounce.allowed(at: now) else { return false }
+        bounce.fire(at: now)
+        return true
     }
 
     /// туннель ожил — обратно к быстрой реакции
@@ -76,13 +78,11 @@ public final class RestartGovernor {
         lk.lock(); bounce.reset(); crash.reset(); lk.unlock()
     }
 
-    /// watchdog «box умер»: 5 с, при краш-петле — до 60 с
-    public func crashRestartAllowed(at now: Date) -> Bool {
+    /// watchdog «box умер»: 5 с, при краш-петле — до 60 с — см. tryFireBounce
+    public func tryFireCrashRestart(at now: Date) -> Bool {
         lk.lock(); defer { lk.unlock() }
-        return crash.allowed(at: now)
-    }
-
-    public func crashRestarted(at now: Date) {
-        lk.lock(); crash.fire(at: now); lk.unlock()
+        guard crash.allowed(at: now) else { return false }
+        crash.fire(at: now)
+        return true
     }
 }

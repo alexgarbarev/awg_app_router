@@ -117,6 +117,20 @@ final class LR43MatcherMaskTests: XCTestCase {
         XCTAssertEqual(r.routeRules(outbound: "app-0")[0]["process_name"] as? String, "curl")
     }
 
+    func testEmptyBundlePathDecodesToNil() throws {
+        // K-5 (аудит 05.12): bundlePath "" как non-nil давал matchesChildren
+        // и process_path_regex «^/.*» — правило угоняло ВЕСЬ трафик системы.
+        // Пустое значение = nil; самолечение бандла — только по реальному пути
+        let json = #"{"name":"Firefox","path":"/opt/firefox/firefox","bundlePath":""}"#
+        let r = try JSONDecoder().decode(AppRule.self, from: Data(json.utf8))
+        XCTAssertNil(r.bundlePath)
+        XCTAssertFalse(r.matchesChildren, "пустой bundlePath + небанловый путь — не «дети бандла»")
+        let rules = r.routeRules(outbound: "app-0")
+        let dump = String(data: (try? JSONSerialization.data(
+            withJSONObject: rules, options: [.sortedKeys])) ?? Data(), encoding: .utf8) ?? ""
+        XCTAssertFalse(dump.contains("^/.*"), "запрет all-path regex: \(dump)")
+    }
+
     func testDecodeLegacyStateWithoutPatternKey() throws {
         let legacy = #"{"name":"claude","path":"/usr/bin/claude","includeChildren":false,"isCLI":true}"#
         let r = try JSONDecoder().decode(AppRule.self, from: Data(legacy.utf8))

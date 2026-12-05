@@ -55,6 +55,29 @@ final class AddressRuleTests: XCTestCase {
 
     // MARK: генерация правил
 
+    func testMixedListEmitsTwoRules() {
+        // K-1 (аудит 05.12): поля одного rule в sing-box соединены AND —
+        // прежняя единая запись domain_suffix+ip_cidr срабатывала только при
+        // одновременном матче, смешанный список молчал. Теперь два правила,
+        // ключи только заполненные
+        let l = AddressRule(name: "Смешанный", domains: ["example.com"],
+                            cidrs: ["198.51.100.0/24"], serverID: "srv-1")
+        let rules = l.routeRules(outbound: "list-0")
+        XCTAssertEqual(rules.count, 2)
+        XCTAssertEqual(rules[0]["domain_suffix"] as? [String], ["example.com"])
+        XCTAssertNil(rules[0]["ip_cidr"])
+        XCTAssertEqual(rules[1]["ip_cidr"] as? [String], ["198.51.100.0/24"])
+        XCTAssertNil(rules[1]["domain_suffix"])
+        for r in rules {
+            XCTAssertEqual(r["action"] as? String, "route")
+            XCTAssertEqual(r["outbound"] as? String, "list-0")
+        }
+        // чисто доменный/чисто CIDR-списки — по одному правилу (без регресса)
+        XCTAssertEqual(AddressRule(name: "d", domains: ["a.com"]).routeRules(outbound: "x").count, 1)
+        XCTAssertEqual(AddressRule(name: "c", cidrs: ["10.0.0.0/8"]).routeRules(outbound: "x").count, 1)
+        XCTAssertEqual(AddressRule(name: "e").routeRules(outbound: "x").count, 0)
+    }
+
     func testRouteAndDNSRuleGeneration() throws {
         let l1 = AddressRule(name: "AI-список", domains: ["*.openai.com", "example.com"],
                              cidrs: [], serverID: "srv-1")
@@ -200,8 +223,9 @@ final class AddressRuleTests: XCTestCase {
                        ["92.124.130.126/32", "2001:db8::1/128", "198.51.100.0/24"])
         XCTAssertEqual(l.droppedCIDRs,
                        ["10.0.0", "01.2.3.4", "256.0.0.1", "::ffff:01.2.3.4"])
-        let r = l.routeRule(outbound: "direct")
-        XCTAssertEqual(r["ip_cidr"] as? [String],
+        let rules = l.routeRules(outbound: "direct")
+        let r = rules.first { $0["ip_cidr"] != nil }
+        XCTAssertEqual(r?["ip_cidr"] as? [String],
                        ["92.124.130.126/32", "2001:db8::1/128", "198.51.100.0/24"],
                        "ядро обязано получить явную маску")
         // список из одного голого IP больше не «пуст» (раньше_ok-кнопка умирала)

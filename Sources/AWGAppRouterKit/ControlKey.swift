@@ -50,9 +50,12 @@ public enum ControlKey {
     /// Ключ GUI: прочитать существующий, иначе создать (файл 0600, каталог 0700).
     public static func loadOrCreate(at url: URL) -> String? {
         let fm = FileManager.default
+        // dead#1 (аудит 05.12): matches(stored:t, offered:t) — самопроверка,
+        // всегда true при длине>=minLength: иллюзия валидации содержимого.
+        // Проверяем то, что реально обязаны: длина и алфавит генератора
         if let t = (try? String(contentsOf: url, encoding: .utf8))?
             .trimmingCharacters(in: .whitespacesAndNewlines),
-           t.count >= minLength, matches(stored: t, offered: t) {
+           t.count >= minLength, t.allSatisfy({ $0.isHexDigit }) {
             return t
         }
         let token = generate()

@@ -28,6 +28,69 @@ final class ConfValidationTests: XCTestCase {
         return s
     }
 
+    // K-2/K-3/K-4 (аудит 05.12): значения, доходящие до ядра как FATAL
+    // (тот же класс F-7, что закрыт для DNS/ip_cidr) или как «вводящий в
+    // заблуждение отказ резолва», отсекаются на входе парсера
+
+    func testEndpointPortRange() {
+        func withPort(_ port: String) -> Result<AWGProfile, Error> {
+            let text = conf(priv: goodPriv, pub: goodPub)
+                .replacingOccurrences(of: "192.0.2.10:31101", with: "192.0.2.10:\(port)")
+            return Result { try ConfParser.parse(text: text, name: "s") }
+        }
+        XCTAssertNoThrow(try withPort("31101").get())      // штатный
+        XCTAssertThrowsError(try withPort("0").get())
+        XCTAssertThrowsError(try withPort("70000").get())
+        XCTAssertThrowsError(try withPort("-1").get())
+        XCTAssertNoThrow(try withPort("65535").get())
+    }
+
+    func testMTURange() {
+        func withMTU(_ m: String) -> Result<AWGProfile, Error> {
+            let text = conf(priv: goodPriv, pub: goodPub)
+                .replacingOccurrences(of: "MTU = 1420", with: "MTU = \(m)")
+            return Result { try ConfParser.parse(text: text, name: "s") }
+        }
+        XCTAssertNoThrow(try withMTU("1420").get())
+        XCTAssertThrowsError(try withMTU("-5").get())
+        XCTAssertThrowsError(try withMTU("0").get())
+        XCTAssertThrowsError(try withMTU("70000").get())
+        // опциональность не сломана: без строки MTU — профиль валиден, nil
+        let noMtu = conf(priv: goodPriv, pub: goodPub)
+            .replacingOccurrences(of: "MTU = 1420\n", with: "")
+        XCTAssertNil(try ConfParser.parse(text: noMtu, name: "s").mtu)
+    }
+
+    func testAddressMustBePrefix() {
+        func withAddr(_ a: String) -> Result<AWGProfile, Error> {
+            let text = conf(priv: goodPriv, pub: goodPub)
+                .replacingOccurrences(of: "Address = 10.66.0.2/32", with: "Address = \(a)")
+            return Result { try ConfParser.parse(text: text, name: "s") }
+        }
+        XCTAssertThrowsError(try withAddr("x/y").get())          // проходил раньше (contains("/"))
+        XCTAssertThrowsError(try withAddr("10.0.0.5/33").get())  // netip FATAL
+        // голый литерал — канонизируется в хост-маску (LR-39, тот же
+        // канонизатор, что у списков), в ядро уходит с /32
+        XCTAssertEqual(try withAddr("10.66.0.2").get().address, "10.66.0.2/32")
+        XCTAssertEqual(try withAddr("10.66.0.2/24").get().address, "10.66.0.2/24")
+    }
+
+    func testIPv6EndpointBrackets() throws {
+        // K-4: прежний lastIndex(":") превращал «[::1]:51820» в host «[::1]»
+        let text = conf(priv: goodPriv, pub: goodPub)
+            .replacingOccurrences(of: "Endpoint = 192.0.2.10:31101",
+                                  with: "Endpoint = [2001:db8::1]:51820")
+        let p = try ConfParser.parse(text: text, name: "v6")
+        XCTAssertEqual(p.endpointHost, "2001:db8::1")
+        XCTAssertEqual(p.endpointPort, 51820)
+        // голый v6 без скобок неоднозначен с разделителем порта — явный отказ,
+        // не «endpoint не разрешился»
+        let bare = conf(priv: goodPriv, pub: goodPub)
+            .replacingOccurrences(of: "Endpoint = 192.0.2.10:31101",
+                                  with: "Endpoint = 2001:db8::1:51820")
+        XCTAssertThrowsError(try ConfParser.parse(text: bare, name: "s"))
+    }
+
     func testValidKeysParse() throws {
         _ = try ConfParser.parse(text: conf(priv: goodPriv, pub: goodPub, psk: goodPsk),
                                  name: "good")

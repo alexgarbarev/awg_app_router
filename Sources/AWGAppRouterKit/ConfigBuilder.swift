@@ -362,7 +362,7 @@ public struct ConfigBuilder {
         }
         // списки после приложений (важнее), до AI-страховки (план v2, шаг ④)
         for (i, list) in lists.enumerated() where !list.isEmpty && list.enabled {
-            routeRules.append(list.routeRule(outbound: Self.listSelectorTag(listIndex: i)))
+            routeRules.append(contentsOf: list.routeRules(outbound: Self.listSelectorTag(listIndex: i)))
         }
         // доменный запасной путь для AI-сервисов (если процесс не сматчился)
         routeRules.append(["action": "route", "outbound": Self.aiSelector,

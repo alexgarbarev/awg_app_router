@@ -39,6 +39,19 @@ final class TrayIconTests: XCTestCase {
                                                  servers: [])).app, .vpnBroken)
     }
 
+    func testDirectLaneKnowsAboutSeal() {
+        // K-8 (аудит 05.12): при мёртвом tun демон печатает WAN безусловно
+        // (Supervisor seal без учёта globalChoice) — «напрямую» физически
+        // невозможно, иконка обязана это показывать, а не здоровую линию
+        let sealed = DaemonState(mode: .running, tunUp: false, sealed: true,
+                                 servers: [offSrv], globalChoice: "direct")
+        XCTAssertEqual(TrayIcon.pick(sealed).global, .vpnBroken,
+                       "запечатанный WAN + выбранный direct = дорога мертва")
+        let healthy = DaemonState(mode: .running, tunUp: true, servers: [up],
+                                  globalChoice: "direct")
+        XCTAssertEqual(TrayIcon.pick(healthy).global, .direct)
+    }
+
     func testGlobalLane() {
         let d = DaemonState(mode: .running, tunUp: true, servers: [up])
         XCTAssertEqual(TrayIcon.pick(d).global, .direct)

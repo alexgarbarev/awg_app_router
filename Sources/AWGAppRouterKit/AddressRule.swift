@@ -174,14 +174,23 @@ public struct AddressRule: Codable, Equatable, Identifiable {
         cidrs.compactMap { Self.canonicalCIDR($0) }
     }
 
-    /// sing-box route rule на outbound маршрута списка. Ключи только
+    /// sing-box route rules на outbound маршрута списка. Ключи только
     /// заполненные (пустой массив доменов ядро отвергает как «match all»?).
-    public func routeRule(outbound: String) -> [String: Any] {
-        var r: [String: Any] = ["action": "route", "outbound": outbound]
+    /// K-1 (аудит 05.12): поля одного правила в sing-box соединяются AND —
+    /// прежняя единая запись domain_suffix+ip_cidr срабатывала только когда
+    /// и домен, и IP сматчились одновременно: смешанный список молчал.
+    /// Эмитим два независимых правила (доменное, затем CIDR-ное).
+    public func routeRules(outbound: String) -> [[String: Any]] {
+        var out: [[String: Any]] = []
         let ds = normalizedDomains, ic = normalizedCIDRs
-        if !ds.isEmpty { r["domain_suffix"] = ds }
-        if !ic.isEmpty { r["ip_cidr"] = ic }
-        return r
+        if !ds.isEmpty {
+            out.append(["action": "route", "outbound": outbound,
+                        "domain_suffix": ds])
+        }
+        if !ic.isEmpty {
+            out.append(["action": "route", "outbound": outbound, "ip_cidr": ic])
+        }
+        return out
     }
 
     /// DNS-правило списка («route = DNS», шаг ③): доменная часть — на роль

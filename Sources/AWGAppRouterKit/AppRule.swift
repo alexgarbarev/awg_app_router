@@ -102,6 +102,14 @@ public struct AppRule: Codable, Equatable, Identifiable {
         pattern.map { AWGProfileTools.wildcardToRegex($0) }
     }
 
+    /// K-5 (аудит 05.12): пустая строка в bundlePath — не бандл: как non-nil
+    /// она давала matchesChildren=true и process_path_regex «^/.*» (матчит
+    /// ЛЮБОЙ путь) — правило угоняло весь трафик системы. Пустое = nil.
+    static func nonEmpty(_ s: String?) -> String? {
+        guard let s, !s.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+        return s
+    }
+
     // старые state.json без serverID/processTree/enabled/pattern — decodeIfPresent
     private enum CodingKeys: String, CodingKey {
         case name, path, bundlePath, includeChildren, isCLI, serverID, processTree, enabled, pattern
@@ -110,7 +118,7 @@ public struct AppRule: Codable, Equatable, Identifiable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decode(String.self, forKey: .name)
         path = try c.decode(String.self, forKey: .path)
-        bundlePath = try c.decodeIfPresent(String.self, forKey: .bundlePath)
+        bundlePath = Self.nonEmpty(try c.decodeIfPresent(String.self, forKey: .bundlePath))
         includeChildren = try c.decodeIfPresent(Bool.self, forKey: .includeChildren) ?? true
         isCLI = try c.decodeIfPresent(Bool.self, forKey: .isCLI) ?? false
         serverID = try c.decodeIfPresent(String.self, forKey: .serverID) ?? ""

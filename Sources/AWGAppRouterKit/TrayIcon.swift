@@ -53,7 +53,10 @@ public enum TrayIcon {
         }
         let global: TrayLane
         if state.globalChoice == "direct" {
-            global = .direct
+            // K-8 (аудит 05.12): при мёртвом tun демон печатает WAN безусловно
+            // — «напрямую» физически невозможно, здоровая прямая линия врёт
+            // (тот класс честности, что LR-33 закрыл для статусной строки)
+            global = state.sealed ? .vpnBroken : .direct
         } else {
             let target = state.servers.first { $0.id == state.globalChoice }
             let applied = state.globalActual.isEmpty || state.globalActual == state.globalChoice

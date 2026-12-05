@@ -33,10 +33,15 @@ public enum ConfError: Error, CustomStringConvertible, LocalizedError {
     /// ключ есть, но это не 32-байтный base64 (инцидент 30.11: мусорные ключи
     /// проходили в store, ядро отвергало конфиг, туннель залип на старом)
     case invalidKey(String)
+    /// K-2/K-3 (аудит 05.12): значение есть, но недопустимое (порт за пределами,
+    /// mtu отрицательный, address не CIDR) — раньше уходило в конфиг ядра
+    /// и FATAL-ило его на старте (класс F-7)
+    case invalid(String)
     public var description: String {
         switch self {
         case .missing(let f):    return String(format: NSLocalizedString("в .conf отсутствует %1@", comment: ""), f)
         case .invalidKey(let f): return String(format: NSLocalizedString("%1@ — не валидный base64-ключ (32 байта)", comment: ""), f)
+        case .invalid(let f):    return String(format: NSLocalizedString("%1@ — недопустимое значение", comment: ""), f)
         }
     }
     public var errorDescription: String? { description }
@@ -71,6 +76,17 @@ public enum ConfParser {
         return v
     }
 
+    /// K-2 (аудит 05.12): mtu раньше принимал любое Int — «-5» доходил до
+    /// config.json (ядро FATAL). Диапазон: минимум IPv4 576, потолок 65535
+    /// (включая jumbo/экспериментальные туннели)
+    static func validMTU(_ s: String?) throws -> Int? {
+        guard let s = s, !s.isEmpty else { return nil }
+        guard let i = Int(s), (576...65535).contains(i) else {
+            throw ConfError.invalid("MTU")
+        }
+        return i
+    }
+
     /// Amnezia экспортирует интервалы («25-35») — берём середину (как spike/mkconf.sh).
     static func rangeOrInt(_ s: String?, fallback: Int) -> Int {
         guard let s = s, !s.isEmpty else { return fallback }
@@ -94,14 +110,45 @@ public enum ConfParser {
             guard let v = kv[k], !v.isEmpty else { throw ConfError.missing(k) }
             return v
         }
-        let ep = try req("endpoint")                       // host:port
-        guard let colon = ep.lastIndex(of: ":") else { throw ConfError.missing("endpoint port") }
-        let hostOnly = String(ep[..<colon])
-        guard let port = Int(ep[ep.index(after: colon)...]), port > 0 else {
-            throw ConfError.missing("endpoint port")
+        let ep = try req("endpoint")                       // host:port | [v6]:port
+        // K-4 (аудит 05.12): прежний lastIndex(":") разбирал "[::1]:51820"
+        // в host «[::1]» (со скобками), а «::1» — в хост «:»: валидный v6
+        // отклонялся с вводящим в заблуждение «не разрешился». Голый v6 без
+        // скобок неоднозначен с разделителем порта — отвергаем явно.
+        var hostOnly = ""
+        var port = 0
+        if ep.hasPrefix("[") {
+            guard let close = ep.firstIndex(of: "]"),
+                  ep.index(after: close) < ep.endIndex,
+                  ep[ep.index(after: close)] == ":" else {
+                throw ConfError.invalid("endpoint")
+            }
+            hostOnly = String(ep[ep.index(after: ep.startIndex)..<close])
+            // порт — после двоеточия (sam colon проверен гейтом выше)
+            guard let p = Int(ep[ep.index(after: ep.index(after: close))...]) else {
+                throw ConfError.invalid("endpoint port")
+            }
+            port = p
+        } else {
+            guard let colon = ep.lastIndex(of: ":") else { throw ConfError.missing("endpoint port") }
+            hostOnly = String(ep[..<colon])
+            guard let p = Int(ep[ep.index(after: colon)...]) else {
+                throw ConfError.invalid("endpoint port")
+            }
+            port = p
+            guard !hostOnly.contains(":") else { throw ConfError.invalid("endpoint") }
         }
-        let addr = try req("address").split(separator: ",").first.map(String.init) ?? ""
-        guard addr.contains("/") else { throw ConfError.missing("address (CIDR)") }
+        guard !hostOnly.isEmpty else { throw ConfError.invalid("endpoint") }
+        // K-2: 70000 и 0 проходили дальше — в config.json ядра и в pf-правила
+        // «port = N»; ядро FATAL, pfctl синтаксический отказ
+        guard (1...65535).contains(port) else { throw ConfError.invalid("endpoint port") }
+        let addrRaw = try req("address").split(separator: ",").first.map(String.init) ?? ""
+        // K-3: contains("/") не валидация: «x/y» и «10.0.0.5/33» доходили до
+        // netip.ParsePrefix (FATAL). Канонизатор тот же, что у списков (LR-39:
+        // голый литерал -> /32|/128)
+        guard let addr = AddressRule.canonicalCIDR(addrRaw) else {
+            throw ConfError.invalid("address (CIDR)")
+        }
         let dns = (kv["dns"] ?? "").split(separator: ",").first.map(String.init) ?? ""
 
         var junkInts: [String: Int] = [:]
@@ -123,7 +170,7 @@ public enum ConfParser {
             publicKey: try validKey("PublicKey", req("publickey")),
             presharedKey: try kv["presharedkey"].map { try validKey("PresharedKey", $0) },
             keepalive: Self.rangeOrInt(kv["persistentkeepaliveinterval"], fallback: 30),
-            mtu: Int(kv["mtu"] ?? ""),
+            mtu: try Self.validMTU(kv["mtu"]),
             junkInts: junkInts,
             junkStrings: junkStrings,
             randomTrailers: boolTrue.contains(normalized["randomtrailers"] ?? ""),

@@ -226,6 +226,11 @@ public struct DaemonState: Codable {
         verboseLogging = (try? c.decode(Bool.self, forKey: .verboseLogging)) ?? false
     }
 
+    /// U-2 (аудит 05.12): минимальная подпись подлинности снимка. Демон
+    /// всегда несёт bootID; литерал «{}» от неавторизованного фасада и
+    /// обломки будущего формата декодируются в bootID == "" — мусор, не снимок
+    public var looksLikeRealSnapshot: Bool { !bootID.isEmpty }
+
     /// стабильная строка для сравнения «изменилось ли что-нибудь видимое»
     public var fingerprint: String {
         servers.map { "\($0.id):\($0.phase.rawValue)" }.joined(separator: ",")
