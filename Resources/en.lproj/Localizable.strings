@@ -235,3 +235,5 @@
 "Не удалось: %1@" = "Failed: %1@";
 "в .conf отсутствует %1@" = "missing %1@ in .conf";
 "%1@ — не валидный base64-ключ (32 байта)" = "%1@ is not a valid base64 key (32 bytes)";
+"%1@ — недопустимое значение" = "%1@ has an invalid value";
+"список с таким именем уже есть — вставьте другое имя" = "a list with this name already exists — choose a different name";
