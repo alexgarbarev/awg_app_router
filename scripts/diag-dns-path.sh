@@ -4,10 +4,14 @@
 #
 # Только ЧИТАЕТ состояние; НИЧЕГО не меняет: не трогает ядро, маршруты, конфиг.
 # Смысл тестов:
-#   • не-LAN-резолвер (тот, что реально прописан в системе) обязан иметь
-#     host-route в tun (работа P-0/Keeper) — иначе его пакеты уходят через en*;
-#   • LAN-резолвер (роутер 192.168.x.x и т.п.) идёт мимо tun ПО ДИЗАЙНУ —
-#     это не баг; «nslookup github.com 192.168.1.1» вне туннеля — норма;
+#   • КАЖДЫЙ nameserver из системного списка обязан идти в tun — и не-LAN,
+#     и LAN-роутер: P-0 держит host-route каждого резолвера намеренно
+#     (без этого dns-роли ядра не видят запрос, а на сетях с fakeip-резолвером
+#     роутера приложения получают 198.18.x из чужого пула — кейс 1.5.0);
+#   • мимо tun по дизайну идут: WG-эндпоинты (петля рукопожатия), loopback/
+#     link-local и LAN-адреса, НЕ входящие в nameservers;
+#   • произвольный внешний адрес (пробный 8.8.8.8) попадает в tun и без P-0 —
+#     auto_route ядра поднимает дефолт через туннель; P-0 — про резолверы;
 #   • Keeper перечитывает план не чаще раза в 60 с, и пустой вывод scutil
 #     (сбой спавна/хэнг >8 с → вотчдог убивает) ОЗНАЧАЕТ ПРОПУСК цикла:
 #     залатать дыру он может не сразу — скрипт отличает «scutil живёт под
@@ -72,7 +76,11 @@ SRV4=$(echo "$SRV" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' || true)
 echo "nameservers: ${SRV4:-НЕТ НИ ОДНОГО}"
 for r in ${=SRV4}; do
     lan=no; is_lan "$r" && lan=LAN || lan=не-LAN
-    printf '  %-16s [%s] route → %s\n' "$r" "$lan" "${$(rt_if "$r"):-НЕТ_МАРШРУТА}"
+    R=$(rt_if "$r")
+    exp=В_TUN; case "$r" in 169.254.*|127.*) exp=мимо;; esac
+    ok="✘(P-0 не применён?)"
+    case "$R" in utun*) [ "$exp" = В_TUN ] && ok=✔;; *) [ "$exp" != В_TUN ] && ok=✔;; esac
+    printf '  %-16s [%-5s] route → %-9s ждём:%-6s %s\n' "$r" "$lan" "${R:-НЕТ}" "$exp" "$ok"
 done
 [ -f "$Etc/dns-routes.json" ] \
     && echo "applied-срез keeper: $(cat "$Etc/dns-routes.json")" \
@@ -111,7 +119,7 @@ else
     [ "$ROOT" = yes ] && echo "(файл-лога нет — смотрим os_log)"
 fi
 if [ "$ROOT" = yes ] && command -v log >/dev/null; then
-    N18=$(log show --predicate 'process == "awgapprouterd" && eventMessage CONTAINS "scutil --dns пуст"' --last 2h 2>/dev/null | grep -c awgapprouterd || echo "?")
+    N18=$(log show --predicate 'process == "awgapprouterd" && eventMessage CONTAINS "scutil --dns пуст"' --last 2h 2>/dev/null | grep -c awgapprouterd); N18=${N18:-0}
     echo "D-18 за 2 часа (os_log): $N18 шт"
 fi
 
@@ -152,52 +160,54 @@ probe() { # $1=target $2=label
     sleep 1
 }
 probe "$NL" "должен войти в tun"
-probe "$LT" "LAN — мимо tun по дизайну"
+probe "$LT" "LAN-резолвер — тоже обязан в tun (P-0)"
 first=$(echo "$SRV4" | head -1); [ "$first" != "$NL" ] && [ "$first" != "$LT" ] && probe "$first" "основной резолвер системы"
 sleep 1
 [ ${#CAP[@]} -gt 0 ] && kill "${CAP[@]}" 2>/dev/null
 
-if [ -n "$NL" ]; then
+for T in "$NL" "$LT"; do
+    [ -n "$T" ] || continue
     hit=""
     for f in "$OUT"/cap.*.txt(N); do
-        if grep -q " > $NL\.53" "$f" 2>/dev/null; then
-            i=$(basename "$f" .txt); i=${i#cap.}
-            hit="$hit $i"
-        fi
+        grep -q " > $T\.53" "$f" 2>/dev/null && { i=$(basename "$f" .txt); hit="$hit ${i#cap.}"; }
     done
+    inlist=no; for r in ${=SRV4}; do [ "$r" = "$T" ] && inlist=yes; done
+    note=""
+    if [ "$inlist" = no ] && [ "$T" = "$NL" ]; then
+        note=" (цель НЕ из nameservers — её путь определяет auto_route, не P-0)"
+    fi
     if [ -n "$hit" ]; then
         for i in ${(z)hit}; do
             case "$i" in
-                utun*) echo "ВЫВОД: запрос к $NL замечен на $i — в tun ПОПАДАЕТ ✔" ;;
-                en*)   echo "ВЫВОД: запрос к $NL уходит через $i — НАПРЯМУЮ ✘ (симптом воспроизведён)" ;;
+                utun*) echo "ВЫВОД: запрос к $T замечен на $i — в tun ПОПАДАЕТ ✔$note" ;;
+                en*)   echo "ВЫВОД: запрос к $T уходит через $i — НАПРЯМУЮ ✘$note" ;;
             esac
         done
     elif [ "$ROOT" = yes ]; then
-        echo "запросов к $NL вообще не видно (nslookup не дошёл до сети? смотри вывод выше)"
+        echo "запросов к $T не видно (nslookup не дошёл до сети? вывод пробы выше)"
     fi
-fi
+done
 for f in "$OUT"/cap.*.txt(N); do
-    n=$(grep -c 'udp' "$f" 2>/dev/null || echo 0)
-    [ "$n" != 0 ] && echo "$(basename "$f"): $n пакетов(строк) udp"
+    n=$(grep -c ' > ' "$f" 2>/dev/null)   # tcpdump-строки пакетов НЕ содержат 'udp'
+    [ "${n:-0}" -gt 0 ] && echo "$(basename "$f" .txt): $n пакетных строк"
 done
 [ -f "$BLOG" ] && { echo "--- awgapprouter-box.log, дельта прогона ---"; tail -c +$((BOFF+1)) "$BLOG" | grep -iE 'dns|query|github|error|warn' | tail -20; echo "(уровень ядра warning; с включённой «Диагностикой» видны сами DNS-запросы)"; }
 
 echo
 echo "=== 6. как читать ==="
 cat <<'EOF'
-• не-LAN резолвер на utun + route показывает utun  → DNS в туннеле, ок.
-• не-LAN резолвер на en0:
-    - host-route (-host <ip> -interface utun) НЕТ в applied-срезе keeper →
-      keeper не применил план. Рядом в логе D-18 («scutil пуст»)? смотри п.3:
-      scutil руками виснет → проблема системы (mDNSResponder), не демона;
-      scutil руками живой, а дескрипторов у демона ~лимит → EMFILE/спавн-голод.
-    - D-18 редки, план есть, но цель НЕ из nameservers (ручной 8.8.8.8) →
-      это не дефект: keeper роутит резолверы СИСТЕМЫ, проба «в лоб» идёт
-      своим Путём. Реальный путь приложений — системные DNS-настройки.
-• LAN резолвер на en0 — норма дизайна (роутер должен отвечать напрямую).
-• «dns-routes.json нет» + защита включена давно → либо план пуст (все
-  резолверы LAN), либо Keeper не дошёл до применения — смотри «dns-резолверы
-  в tun» в п.4.
+• Каждый nameserver системы (п.2) обязан иметь route → utun* — это P-0,
+  ВКЛЮЧАЯ LAN-роутер: запрос обязано видеть ядро (dns-роли/хайджек), иначе
+  на сетях с fakeip-резолвером роутера приложения получают 198.18.x из
+  чужого пула. Если резолвер на en* ✘ — applied-срез пуст? смотри п.4
+  (частота D-18, сбои спавна) и п.3 (хэнг scutil, fd-голод). До v1.5.2
+  хост-маршрутов не было ВООБЩЕ (битый путь scutil — D-19) — обнови сборку.
+• Мимо tun по дизайну: WG-эндпоинты (петля рукопожатия), loopback/link-local
+  и всё, чего нет в nameservers системы.
+• Проба «в лоб» к внешнему адресу вне списка идёт путём auto_route (дефолт
+  через туннель) — это проверка туннеля как такового, а не P-0.
+• Ответ 198.18.0.x + строки «dns: exchange» в дельте box-лога (п.5) —
+  главный доказательный след: запрос реально обработало ядро.
 EOF
 
 cd "$(dirname "$OUT")" && tar -czf "diag-dns-$TS.tar.gz" "diag-dns-$TS" && chown "$WHO" "diag-dns-$TS.tar.gz"
