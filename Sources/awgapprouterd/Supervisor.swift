@@ -1744,7 +1744,9 @@ final class Supervisor {
         do { try p.run() } catch {
             // D-19: ENOENT (утилиты нет по пути) теперь ВИДЕН в логе один
             // раз на путь, а не маскируется под «утилита выдала пусто»
-            Self.noteOnce("spawn:" + exe,
+            // RD15-05 (прогон №15): ключ — путь+код errno, иначе первая
+            // транзитная EAGAIN на exe навсегда глушит поздний честный ENOENT
+            Self.noteOnce("spawn:\(exe):\((error as NSError).code)",
                           "спавн \(exe) невозможен: \(error.localizedDescription) "
                           + "— проверьте путь (SystemTool-кандидаты)")
             return ""
@@ -2348,6 +2350,11 @@ final class Supervisor {
         // слой флеша). Селектор — по кандидатам, не по догадке.
         if let dsc = SystemTool.firstExecutable(SystemTool.dscacheutilCandidates) {
             _ = capture(dsc, ["-flushcache"])
+        } else {
+            // RD15-04 (прогон №15): тихий skip — тот же класс слепоты, что
+            // породил D-19: деградация честная (killall-слой жив), но невидимая
+            Self.noteOnce("dscacheutil-missing",
+                          "dscacheutil не найден (/usr/bin, /usr/sbin) — флеш кэша только слоем killall")
         }
         _ = capture("/usr/bin/killall", ["-HUP", "mDNSResponder"])
         NSLog("awgapprouterd: системный DNS-кэш сброшен (после окна тюн-дауна)")

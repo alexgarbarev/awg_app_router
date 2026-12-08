@@ -11,7 +11,7 @@
 #   • Keeper перечитывает план не чаще раза в 60 с, и пустой вывод scutil
 #     (сбой спавна/хэнг >8 с → вотчдог убивает) ОЗНАЧАЕТ ПРОПУСК цикла:
 #     залатать дыру он может не сразу — скрипт отличает «scutil живёт под
-#     sudo» от «скучил виснет даже руками» от «fd-голод демона» (EMFILE).
+#     sudo» от «scutil виснет даже руками» от «fd-голод демона» (EMFILE).
 #
 # Использование:  sudo zsh scripts/diag-dns-path.sh [NON_LAN [LAN_TARGET]]
 #   без аргументов цели берутся из scutil --dns (первый не-LAN / первый LAN);
@@ -28,7 +28,11 @@ WHO="${SUDO_USER:-$(id -un)}"
 HOME_DIR=$(dscl . -read "/Users/$WHO" NFSHomeDirectory 2>/dev/null | awk '{print $2}')
 [ -n "$HOME_DIR" ] || HOME_DIR="/Users/$WHO"
 TS=$(date +%Y%m%d-%H%M%S)
-OUT="${DIAG_OUT:-$HOME_DIR/Desktop}/diag-dns-$TS"
+# RD15-07 (прогон №15): mkdir -p под root на отсутствующем Desktop создал бы
+# «Рабочий стол» владельцем root — пользователь теряет запись. Фоллбэк в HOME.
+BASE="${DIAG_OUT:-$HOME_DIR/Desktop}"
+[ -d "$BASE" ] || BASE="$HOME_DIR"
+OUT="$BASE/diag-dns-$TS"
 mkdir -p "$OUT" && chown -R "$WHO" "$OUT"
 REP="$OUT/report.txt"
 Etc=/etc/awgapprouter
@@ -81,6 +85,8 @@ echo "=== 3. живость scutil (руками) + fd-голод демона =
 (scutil --dns >/dev/null 2>&1 & P=$!; i=0
  while [ $i -lt 20 ]; do kill -0 $P 2>/dev/null || break; sleep 0.5; i=$((i+1)); done
  kill -9 $P 2>/dev/null; wait $P 2>/dev/null; R=$?
+ # RD15-02 (прогон №15) — FALSE по замеру: zsh 5.9 репит детей по SIGCHLD,
+ # kill -0 на завершённом процессе НЕ зомби-врёт (/bin/true = 1 итерация)
  echo "scutil: $([ $R = 0 ] && echo "жив, ≤$i×0.5с" || echo "НЕ завершился за 10 с (хэнг! — вотчдог демона бьёт его на 8 с, capture даёт пустоту) rc=$R")") 2>/dev/null
 pgrep -x mDNSResponder >/dev/null && echo "mDNSResponder: жив" || echo "!! mDNSResponder НЕ найден"
 if [ -n "$DPID" ]; then
@@ -96,8 +102,11 @@ if [ -f "$DLOG" ]; then
     grep 'scutil --dns пуст' "$DLOG" | tail -3
     echo "dns-резолверы в tun (последние применения плана):"
     grep 'dns-резолверы' "$DLOG" | tail -4
-    echo "сбои спавна/EMFILE/Too many open files:"
-    grep -iE 'too many open files|spawn|fork' "$DLOG" | tail -4
+    # RD15-03 (прогон №15): фикс D-19 печатает КИРИЛЛИЦУ («спавн … невозможен»,
+    # «не найден») — прежний латиница-grep главное новое свидетельство не ловил
+    echo "сбои спавна/EMFILE/ENOENT (все формулировки лога):"
+    grep -iE 'too many open files|spawn|fork|спавн|невозможен|не найден' "$DLOG" \
+        | grep -v 'scutil --dns пуст' | tail -6
 else
     [ "$ROOT" = yes ] && echo "(файл-лога нет — смотрим os_log)"
 fi
@@ -119,6 +128,12 @@ echo "цели: не-LAN=$NL  LAN=${LT:-нет}"
 
 CAP=()
 ifaces=()
+# RD15-01 (прогон №15): tcpdump без trap — класс F-5 (выучен на verify-dns-swap):
+# Ctrl-C/kill оставляли root-снизёров писать на диск вечно. CAP объявлен выше.
+cleanup() { [ ${#CAP[@]} -gt 0 ] && kill "${CAP[@]}" 2>/dev/null; true; }
+trap 'exit 143' TERM
+trap 'exit 130' INT
+trap cleanup EXIT
 for i in ${(f)UTUNS} $(ifconfig | awk '/^en[0-9]+:/ {ifc=$1} /inet /{if (ifc!="") print ifc}' | sed 's/:$//'); do
     [ -n "$i" ] && ifaces+=("$i")
 done

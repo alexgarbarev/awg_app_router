@@ -4,7 +4,7 @@ import Foundation
 /// Демон (LaunchDaemon) не наследует PATH — вызовы идут абсолютными путями,
 /// а Apple переносит утилиты между /usr/bin и /usr/sbin когда хочет
 /// (macOS 27: scutil — в /usr/sbin, dscacheutil — в /usr/bin; одиночный
-/// хардкод «на глаз» молча даёт ENOENT наposix_spawn, capture возвращает "",
+/// хардкод «на глаз» молча даёт ENOENT на posix_spawn, capture возвращает "",
 /// и вызывающий отличит это от рабочего инструмента только здесь).
 /// Порядок кандидатов = приоритет (канонический placement первым).
 public enum SystemTool {
@@ -16,7 +16,7 @@ public enum SystemTool {
     /// Первый реально исполняемый путь; nil — инструмента нет ни в одной
     /// из известных локаций (вызывающий обязан деградировать ОСОЗНАННО,
     /// а не через пустой вывод спавна). Каталоги отсеиваются:
-    /// isExecutableFile на каталог с +x возвращает true (Darwin-сеаннс).
+    /// isExecutableFile возвращает true для каталога с +x (особенность Darwin).
     public static func firstExecutable(_ candidates: [String],
                                        fm: FileManager = .default) -> String? {
         candidates.first { path in
