@@ -1699,6 +1699,18 @@ final class Supervisor {
         return (host, port)
     }
 
+    /// D-19 (диагностика 08.12): сбой спавна раньше был невидим (capture
+    /// глушил throw в ""), и месяцы выглядел как «пустой вывод утилиты».
+    /// Лог один раз на причину — тик 1 Гц не должен печатать мусор.
+    private static let noteLock = NSLock()
+    private static var notedKeys = Set<String>()
+    static func noteOnce(_ key: String, _ msg: String) {
+        noteLock.lock(); defer { noteLock.unlock() }
+        guard !notedKeys.contains(key) else { return }
+        notedKeys.insert(key)
+        NSLog("awgapprouterd: %@", msg)
+    }
+
     /// X-4 (аудит 05.12) + F-01 (прогон №14): единая эскалация вотчдога
     /// всех спавнов (capture, pfctl, scutil, route, box check): SIGTERM
     /// через 8 с, SIGKILL ещё через 3 с. Прежний terminate() не лечил ребёнка,
@@ -1729,7 +1741,14 @@ final class Supervisor {
         let pipe = Pipe()
         p.standardOutput = pipe
         p.standardError = FileHandle.nullDevice
-        do { try p.run() } catch { return "" }
+        do { try p.run() } catch {
+            // D-19: ENOENT (утилиты нет по пути) теперь ВИДЕН в логе один
+            // раз на путь, а не маскируется под «утилита выдала пусто»
+            Self.noteOnce("spawn:" + exe,
+                          "спавн \(exe) невозможен: \(error.localizedDescription) "
+                          + "— проверьте путь (SystemTool-кандидаты)")
+            return ""
+        }
         Self.armSpawnWatchdog(p)
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
@@ -2305,8 +2324,17 @@ final class Supervisor {
     }
 
     /// P-0: текст scutil --dns лениво (Keeper сам решает, читать ли сейчас).
+    /// D-19: до 1.5.1 был хардкод "/usr/bin/scutil" — канон scutil это
+    /// /usr/sbin (и на 26, и на 27): спавн падал в ENOENT, capture молчал,
+    /// keeper (D-18) вечно «пропускал цикл» и host-route резолверов НЕ
+    /// применялись ни на одной машине. Путь — по кандидатам SystemTool.
     private func scutilDNSText() -> String {
-        capture("/usr/bin/scutil", ["--dns"])
+        guard let exe = SystemTool.firstExecutable(SystemTool.scutilCandidates) else {
+            Self.noteOnce("scutil-missing",
+                          "scutil не найден (/usr/sbin, /usr/bin) — план DNS (P-0) недоступен")
+            return ""
+        }
+        return capture(exe, ["--dns"])
     }
 
     /// P-7 (прогон №11): сброс системного DNS-кэша машины. Демон root,
@@ -2315,7 +2343,12 @@ final class Supervisor {
     /// приложения на закэшированных ответах, полученных мимо туннеля,
     /// на весь TTL — «перезапусти приложение» не лечило (кейш коллеги).
     private func flushSystemDNSCache() {
-        _ = capture("/usr/sbin/dscacheutil", ["-flushcache"])
+        // D-19: канон dscacheutil — /usr/bin; прежний /usr/sbin давал
+        // мгновенный ENOENT-в-пустоту (killall ниже — единственный рабочий
+        // слой флеша). Селектор — по кандидатам, не по догадке.
+        if let dsc = SystemTool.firstExecutable(SystemTool.dscacheutilCandidates) {
+            _ = capture(dsc, ["-flushcache"])
+        }
         _ = capture("/usr/bin/killall", ["-HUP", "mDNSResponder"])
         NSLog("awgapprouterd: системный DNS-кэш сброшен (после окна тюн-дауна)")
     }

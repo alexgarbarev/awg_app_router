@@ -1,0 +1,189 @@
+#!/bin/zsh
+# «Куда уходит DNS» — живой разбор симптома «DNS ходит напрямую» + сообщения
+# демона «scutil --dns пуст (сбой спавна?) — план DNS не пересматриваем» (D-18).
+#
+# Только ЧИТАЕТ состояние; НИЧЕГО не меняет: не трогает ядро, маршруты, конфиг.
+# Смысл тестов:
+#   • не-LAN-резолвер (тот, что реально прописан в системе) обязан иметь
+#     host-route в tun (работа P-0/Keeper) — иначе его пакеты уходят через en*;
+#   • LAN-резолвер (роутер 192.168.x.x и т.п.) идёт мимо tun ПО ДИЗАЙНУ —
+#     это не баг; «nslookup github.com 192.168.1.1» вне туннеля — норма;
+#   • Keeper перечитывает план не чаще раза в 60 с, и пустой вывод scutil
+#     (сбой спавна/хэнг >8 с → вотчдог убивает) ОЗНАЧАЕТ ПРОПУСК цикла:
+#     залатать дыру он может не сразу — скрипт отличает «scutil живёт под
+#     sudo» от «скучил виснет даже руками» от «fd-голод демона» (EMFILE).
+#
+# Использование:  sudo zsh scripts/diag-dns-path.sh [NON_LAN [LAN_TARGET]]
+#   без аргументов цели берутся из scutil --dns (первый не-LAN / первый LAN);
+#   NON_LAN вручную (напр. 8.8.8.8) — учти: если его НЕТ в nameservers системы,
+#   прямого пути для него может и не быть в природе (keeper роутит СВОИ).
+# Результат: консоль + tar.gz с отчётом на Рабочем столе (НЕ маскирует IP —
+# они и есть вывод; в публичные issues архив не выкладывать).
+set -u
+ROOT=yes; [ "${EUID:-$(id -u)}" = 0 ] || {
+    [ "${DIAG_SELFTEST:-}" = 1 ] || { echo "запусти через sudo: sudo zsh $0"; exit 1; }
+    ROOT=no; echo "САМОТЕСТ (без root): tcpdump/логи демона будут пропущены"
+}
+WHO="${SUDO_USER:-$(id -un)}"
+HOME_DIR=$(dscl . -read "/Users/$WHO" NFSHomeDirectory 2>/dev/null | awk '{print $2}')
+[ -n "$HOME_DIR" ] || HOME_DIR="/Users/$WHO"
+TS=$(date +%Y%m%d-%H%M%S)
+OUT="${DIAG_OUT:-$HOME_DIR/Desktop}/diag-dns-$TS"
+mkdir -p "$OUT" && chown -R "$WHO" "$OUT"
+REP="$OUT/report.txt"
+Etc=/etc/awgapprouter
+DLOG=/var/log/awgapprouter-daemon.log
+BLOG=/var/log/awgapprouter-box.log
+exec > >(tee "$REP") 2>&1
+
+is_lan() { case "$1" in
+    10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|127.*|169.254.*) return 0;;
+    *) return 1;; esac; }
+rt_if() { /sbin/route -n get "$1" 2>/dev/null | awk '/interface:/ {print $2; exit}'; }
+
+echo "=== 1. контекст ==="
+sw_vers -productVersion; echo "uptime: $(uptime)"
+DPID=$(pgrep -x awgapprouterd || true); BPID=$(pgrep -x awgapprouter-box || true)
+echo "awgapprouterd: pid ${DPID:-НЕТ}  bin $([ -n "$DPID" ] && ps -o comm= -p "$DPID")"
+echo "awgapprouter-box: pid ${BPID:-НЕТ}"
+[ -f "$Etc/mode" ] && echo "mode: $(cat "$Etc/mode")"
+DEFIF=$(rt_if default); echo "маршрут по умолчанию: default via ... ${DEFIF:-НЕТ}"
+
+# tun ядра — интерфейсы utun* с IPv4 (боевой туннель держит адрес ядра)
+UTUNS=$(ifconfig | awk '/^utun[0-9]+:/ {ifc=$1} /inet /{if (ifc!="") print ifc}' \
+        | sed 's/:$//' | sort -u)
+echo "utun с IPv4: ${UTUNS:-нет}"
+
+echo
+echo "=== 2. резолверы системы и что говорит маршрут (kernel) ==="
+# D-19: где вообще живёт scutil на этой macOS (демон <1.5.2 искал его в
+# /usr/bin и не находил -> host-маршруты не применялись никогда)
+for c in /usr/sbin/scutil /usr/bin/scutil; do
+    [ -x "$c" ] && echo "scutil: ЕСТЬ $c" || echo "scutil: нет $c"
+done
+SDNS=$(scutil --dns 2>/dev/null || true)
+[ -n "$SDNS" ] || echo "!! scutil --dns ПУСТ даже вручную под sudo — системная проблема (mDNSResponder?), не демона"
+SRV=$(echo "$SDNS" | awk '/nameserver\[0\]/ {print $3}' | awk '!seen[$0]++')
+SRV4=$(echo "$SRV" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' || true)
+echo "nameservers: ${SRV4:-НЕТ НИ ОДНОГО}"
+for r in ${=SRV4}; do
+    lan=no; is_lan "$r" && lan=LAN || lan=не-LAN
+    printf '  %-16s [%s] route → %s\n' "$r" "$lan" "${$(rt_if "$r"):-НЕТ_МАРШРУТА}"
+done
+[ -f "$Etc/dns-routes.json" ] \
+    && echo "applied-срез keeper: $(cat "$Etc/dns-routes.json")" \
+    || echo "applied-срез keeper: (dns-routes.json нет — ноль роутов)"
+
+echo
+echo "=== 3. живость scutil (руками) + fd-голод демона ==="
+# тайминг без `timeout` (его нет в macOS): фон + контроль; висящий scutil сам
+# объясняет D-18 (вотчдог демона убивает его на 8 с и получает "")
+(scutil --dns >/dev/null 2>&1 & P=$!; i=0
+ while [ $i -lt 20 ]; do kill -0 $P 2>/dev/null || break; sleep 0.5; i=$((i+1)); done
+ kill -9 $P 2>/dev/null; wait $P 2>/dev/null; R=$?
+ echo "scutil: $([ $R = 0 ] && echo "жив, ≤$i×0.5с" || echo "НЕ завершился за 10 с (хэнг! — вотчдог демона бьёт его на 8 с, capture даёт пустоту) rc=$R")") 2>/dev/null
+pgrep -x mDNSResponder >/dev/null && echo "mDNSResponder: жив" || echo "!! mDNSResponder НЕ найден"
+if [ -n "$DPID" ]; then
+    FD=$(lsof -p "$DPID" 2>/dev/null | wc -l | tr -d ' ')
+    echo "дескрипторы демона: $FD (ulimit-обычный порог 256 — близко? EMFILE ломает ВСЕ спавны, включая scutil)"
+    echo "лимит launchd: $(launchctl limit maxfiles)"
+fi
+
+echo
+echo "=== 4. прошлое демона: частота D-18 и соседи ==="
+if [ -f "$DLOG" ]; then
+    echo "scutil-пусто (файл-лог, последние): $(grep -c 'scutil --dns пуст' "$DLOG" 2>/dev/null || echo 0)"
+    grep 'scutil --dns пуст' "$DLOG" | tail -3
+    echo "dns-резолверы в tun (последние применения плана):"
+    grep 'dns-резолверы' "$DLOG" | tail -4
+    echo "сбои спавна/EMFILE/Too many open files:"
+    grep -iE 'too many open files|spawn|fork' "$DLOG" | tail -4
+else
+    [ "$ROOT" = yes ] && echo "(файл-лога нет — смотрим os_log)"
+fi
+if [ "$ROOT" = yes ] && command -v log >/dev/null; then
+    N18=$(log show --predicate 'process == "awgapprouterd" && eventMessage CONTAINS "scutil --dns пуст"' --last 2h 2>/dev/null | grep -c awgapprouterd || echo "?")
+    echo "D-18 за 2 часа (os_log): $N18 шт"
+fi
+
+echo
+echo "=== 5. живой эксперимент (tcpdump + nslookup) ==="
+NL="${1:-}"; LT="${2:-}"
+for r in ${=SRV4}; do
+    [ -n "$NL" ] || { is_lan "$r" || NL=$r; }
+    [ -n "$LT" ] || { is_lan "$r" && LT=$r; }
+done
+[ -n "$NL" ] || { NL=8.8.8.8; echo "!! в системе нет не-LAN резолвера — беру 8.8.8.8 КАК ПРОБУ (он может быть НЕ в плане keeper по определению)"; }
+[ -n "$LT" ] || LT=$(/sbin/route -n get default 2>/dev/null | awk '/gateway:/ {print $2; exit}')
+echo "цели: не-LAN=$NL  LAN=${LT:-нет}"
+
+CAP=()
+ifaces=()
+for i in ${(f)UTUNS} $(ifconfig | awk '/^en[0-9]+:/ {ifc=$1} /inet /{if (ifc!="") print ifc}' | sed 's/:$//'); do
+    [ -n "$i" ] && ifaces+=("$i")
+done
+if [ "$ROOT" = yes ] && [ ${#ifaces[@]} -gt 0 ]; then
+    for i in "${ifaces[@]}"; do
+        /usr/sbin/tcpdump -ni "$i" -nn -l 'udp port 53' > "$OUT/cap.$i.txt" 2>&1 &
+        CAP+=($!)
+    done
+    sleep 1
+fi
+BOFF=0; [ -f "$BLOG" ] && BOFF=$(wc -c < "$BLOG" | tr -d ' ')
+probe() { # $1=target $2=label
+    [ -n "$1" ] || return 0
+    echo "--- nslookup github.com $1 ($2) ---"
+    nslookup -timeout=4 -retry=1 github.com "$1" 2>&1 | sed 's/^/    /' | tail -6
+    sleep 1
+}
+probe "$NL" "должен войти в tun"
+probe "$LT" "LAN — мимо tun по дизайну"
+first=$(echo "$SRV4" | head -1); [ "$first" != "$NL" ] && [ "$first" != "$LT" ] && probe "$first" "основной резолвер системы"
+sleep 1
+[ ${#CAP[@]} -gt 0 ] && kill "${CAP[@]}" 2>/dev/null
+
+if [ -n "$NL" ]; then
+    hit=""
+    for f in "$OUT"/cap.*.txt(N); do
+        if grep -q " > $NL\.53" "$f" 2>/dev/null; then
+            i=$(basename "$f" .txt); i=${i#cap.}
+            hit="$hit $i"
+        fi
+    done
+    if [ -n "$hit" ]; then
+        for i in ${(z)hit}; do
+            case "$i" in
+                utun*) echo "ВЫВОД: запрос к $NL замечен на $i — в tun ПОПАДАЕТ ✔" ;;
+                en*)   echo "ВЫВОД: запрос к $NL уходит через $i — НАПРЯМУЮ ✘ (симптом воспроизведён)" ;;
+            esac
+        done
+    elif [ "$ROOT" = yes ]; then
+        echo "запросов к $NL вообще не видно (nslookup не дошёл до сети? смотри вывод выше)"
+    fi
+fi
+for f in "$OUT"/cap.*.txt(N); do
+    n=$(grep -c 'udp' "$f" 2>/dev/null || echo 0)
+    [ "$n" != 0 ] && echo "$(basename "$f"): $n пакетов(строк) udp"
+done
+[ -f "$BLOG" ] && { echo "--- awgapprouter-box.log, дельта прогона ---"; tail -c +$((BOFF+1)) "$BLOG" | grep -iE 'dns|query|github|error|warn' | tail -20; echo "(уровень ядра warning; с включённой «Диагностикой» видны сами DNS-запросы)"; }
+
+echo
+echo "=== 6. как читать ==="
+cat <<'EOF'
+• не-LAN резолвер на utun + route показывает utun  → DNS в туннеле, ок.
+• не-LAN резолвер на en0:
+    - host-route (-host <ip> -interface utun) НЕТ в applied-срезе keeper →
+      keeper не применил план. Рядом в логе D-18 («scutil пуст»)? смотри п.3:
+      scutil руками виснет → проблема системы (mDNSResponder), не демона;
+      scutil руками живой, а дескрипторов у демона ~лимит → EMFILE/спавн-голод.
+    - D-18 редки, план есть, но цель НЕ из nameservers (ручной 8.8.8.8) →
+      это не дефект: keeper роутит резолверы СИСТЕМЫ, проба «в лоб» идёт
+      своим Путём. Реальный путь приложений — системные DNS-настройки.
+• LAN резолвер на en0 — норма дизайна (роутер должен отвечать напрямую).
+• «dns-routes.json нет» + защита включена давно → либо план пуст (все
+  резолверы LAN), либо Keeper не дошёл до применения — смотри «dns-резолверы
+  в tun» в п.4.
+EOF
+
+cd "$(dirname "$OUT")" && tar -czf "diag-dns-$TS.tar.gz" "diag-dns-$TS" && chown "$WHO" "diag-dns-$TS.tar.gz"
+echo "архив: $(pwd)/diag-dns-$TS.tar.gz — пришли его целиком"
