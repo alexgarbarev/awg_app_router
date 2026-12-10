@@ -346,15 +346,25 @@ public final class DaemonClient {
     /// v19 (LR-32): гейт «демон знает селекторы LR-32». В отличие от
     /// blocksV17Sync здесь строже: неизвестный proto («0»/nil) тоже блок —
     /// unrecognized selector роняет процесс демона (урок L-1), а «версия
-    /// подходит» для до-протокольных демонов не доказательство.
-    static func supportsV19(proto: String?) -> Bool {
-        proto == appRouterProtocolVersion
+    /// подходит» для до-протокольных демонов не доказательство. Эволюция
+    /// протокола аддитивная (v20 добавил селектор, ничего не убрав), поэтому
+    /// селекторы v19 есть у любого демона с proto ≥ 19.
+    static func supportsV19(proto: String?) -> Bool { supports(proto: proto, from: 19) }
+
+    /// v20 (P-13): селектор resetFakeIPCache есть у демона с proto ≥ 20.
+    static func supportsV20(proto: String?) -> Bool { supports(proto: proto, from: 20) }
+
+    /// Числовой гейт селектора: неизвестный/нечисловой proto — блок
+    /// (урок L-1: не гадать).
+    private static func supports(proto: String?, from minimum: Int) -> Bool {
+        guard let p = proto, let n = Int(p) else { return false }
+        return n >= minimum
     }
 
-    /// G-14: два отказа выглядят по-разному: «старый демон» (протоколKnown,
-    /// ниже v19) vs «протокол ещё неизвестен» (до первого снимка) — второе
+    /// G-14: два отказа выглядят по-разному: «старый демон» (протокол известен,
+    /// ниже нужного) vs «протокол ещё неизвестен» (до первого снимка) — второе
     /// самолечится, как только ответ придёт, и пугать «обновить демон» там стыдно
-    private static func v19Refusal(proto: String?) -> String {
+    private static func protoRefusal(proto: String?) -> String {
         (proto == nil || proto == "0")
             ? NSLocalizedString("демон ещё не ответил ни разу — чуть позже повторите (или «⟳ Обновить демон»)", comment: "")
             : NSLocalizedString("демон не знает эту команду — «⟳ Обновить демон»", comment: "")
@@ -369,7 +379,7 @@ public final class DaemonClient {
             return
         }
         guard Self.supportsV19(proto: cachedDaemonProto) else {
-            let m = Self.v19Refusal(proto: cachedDaemonProto)
+            let m = Self.protoRefusal(proto: cachedDaemonProto)
             if cachedDaemonProto == nil { status(from: "v19-gate") { _ in } }  // снимок подтянет proto
             traceNo("setVerboseLogging: \(m)")
             completion(false, m)
@@ -399,7 +409,7 @@ public final class DaemonClient {
             return
         }
         guard Self.supportsV19(proto: cachedDaemonProto) else {
-            let m = Self.v19Refusal(proto: cachedDaemonProto)
+            let m = Self.protoRefusal(proto: cachedDaemonProto)
             if cachedDaemonProto == nil { status(from: "v19-gate") { _ in } }
             traceNo("exportDiagnostics: \(m)")
             completion(false, m)
@@ -414,6 +424,37 @@ public final class DaemonClient {
                 ?? settle((false, NSLocalizedString("демон недоступен", comment: "")))
         } completion: { [weak self] ok, msg in
             self?.traceGot("exportDiagnostics ok=\(ok)")
+            completion(ok, msg)
+        }
+    }
+
+    /// v20 (P-13): «Сбросить fake-IP DNS-кэш» (окно Диагностика). Демон
+    /// удаляет файл кэша ядра, при включённой защите перезапускает ядро с
+    /// пустым стором и сбрасывает системный DNS-кэш macOS. Рестарт ядра —
+    /// секунды без туннеля, поэтому ждём дольше дефолтных 4 с.
+    func resetFakeIPCache(completion: @escaping (Bool, String) -> Void) {
+        traceSend("resetFakeIPCache")
+        guard daemonInstalled() else {
+            traceNo("resetFakeIPCache: демон не установлен")
+            completion(false, NSLocalizedString("Демон не установлен", comment: ""))
+            return
+        }
+        guard Self.supportsV20(proto: cachedDaemonProto) else {
+            let m = Self.protoRefusal(proto: cachedDaemonProto)
+            if cachedDaemonProto == nil { status(from: "v20-gate") { _ in } }  // снимок подтянет proto
+            traceNo("resetFakeIPCache: \(m)")
+            completion(false, m)
+            return
+        }
+        guardXPC(timeout: 45, fallback: (false, NSLocalizedString("демон не отвечает — «⟳ Обновить демон»", comment: ""))) { settle in
+            let proxy = self.connect().remoteObjectProxyWithErrorHandler { [weak self] error in
+                self?.dropConnection()
+                settle((false, Self.xpcFailureText(error.localizedDescription)))
+            } as? AWGAppRouterDaemon
+            proxy?.resetFakeIPCache { ok, msg in settle((ok, msg)) }
+                ?? settle((false, NSLocalizedString("демон недоступен", comment: "")))
+        } completion: { [weak self] ok, msg in
+            self?.traceGot("resetFakeIPCache ok=\(ok) \(msg)")
             completion(ok, msg)
         }
     }

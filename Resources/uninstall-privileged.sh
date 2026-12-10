@@ -3,6 +3,11 @@
 set -euo pipefail
 launchctl bootout system/com.awgapprouter.daemon 2>/dev/null || true
 launchctl bootout system/com.approuter.daemon 2>/dev/null || true   # следы до ренойма
+# P-12 (DNS-перехват): живой демон при SIGTERM сам снимает pf-правила
+# перехвата DNS, но bootout не ждёт выхода, а мёртвый демон (crash/kill -9)
+# не снимает ничего. Дожидаемся выхода; оставшиеся правила снимает сброс pf
+# ниже (он же снимает аварийный блок).
+for i in {1..30}; do pgrep -x awgapprouterd >/dev/null 2>&1 || break; sleep 0.1; done
 rm -f /Library/LaunchDaemons/com.awgapprouter.daemon.plist
 rm -f /Library/LaunchDaemons/com.approuter.daemon.plist
 rm -rf /usr/local/lib/awgapprouter
@@ -10,10 +15,11 @@ rm -rf /usr/local/lib/approuter
 # tun может остаться до смерти процесса — убираем маршруты штатно
 pkill -x awgapprouter-box 2>/dev/null || true
 pkill -x approuter-box 2>/dev/null || true
-# если наш аварийный блок всё ещё активен — вернуть родной ruleset
-if pfctl -sr 2>/dev/null | grep -q "block drop out quick inet"; then
+# если наш аварийный блок или правила перехвата DNS (P-12) всё ещё
+# активны — вернуть родной ruleset
+if pfctl -sr 2>/dev/null | grep -qE "block drop out quick inet|route-to"; then
   pfctl -f /etc/pf.conf
-  echo "pf: снят аварийный блок, загружен родной /etc/pf.conf"
+  echo "pf: сняты наши правила, загружен родной /etc/pf.conf"
 fi
 rm -f /etc/awgapprouter/pf-active.rules /etc/awgapprouter/enabled
 # в profile.conf — приватный ключ: не оставлять нигде

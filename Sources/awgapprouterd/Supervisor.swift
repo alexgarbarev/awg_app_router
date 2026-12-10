@@ -257,6 +257,12 @@ final class Supervisor {
         // от прошлой жизни демона (crash/SIGTERM/stop launchd не дают процессу
         // убраться самому). ДО подъёма своего tun и до любого seal.
         ResolverRouteKeeper.adoptAndClear()
+        // P-12 (DNS-перехват): снять pf-правила перехвата, оставшиеся от прошлой
+        // жизни демона (crash/SIGTERM/stop launchd не дают процессу убраться
+        // самому), и привести в порядок кэш fakeip-стора (битый файл роняет
+        // старт ядра, права 0644 выдают историю доменов).
+        DNSRedirectKeeper.adoptAndClear()
+        FakeIPCache.prepare(allowDelete: true)
         // LR-40 слой 2 (G-3/G-4 ревью 02.12): daemon/box-логи — вечный append.
         // Здоровый прогон на warning/✗ почти молчит, а crash-loop launchd
         // крутит демона часто — старт и есть главный колпак (+часовой guard
@@ -442,6 +448,14 @@ final class Supervisor {
                 // очереди, без leaf-лока видимость чужой записи не контракт
                 lock.lock(); mode = newMode; lock.unlock()
                 writeMode(newMode)
+                // P-12: tun сейчас исчезнет — перехват DNS снимаем СРАЗУ (тик
+                // в .off уже не имеет права трогать ядро, а правило pf увело бы
+                // DNS машины в исчезнувший интерфейс) и сбрасываем системный
+                // DNS-кэш: в нём могли остаться fake-адреса нашего ядра
+                if DNSRedirectKeeper.sync(active: false, force: true, tunName: nil,
+                                          tunAddress: nil, scutil: { "" }) {
+                    flushSystemDNSCache()
+                }
                 terminateBox()
                 if PFFirewall.isSealed() { PFFirewall.unseal() }
                 sealed = false
@@ -647,6 +661,54 @@ final class Supervisor {
         return r.ok ? "ok" : r.msg
     }
 
+    /// P-13: ручной сброс fake-IP DNS-кэша (кнопка в «Диагностике»).
+    /// Шаги — FakeIPCacheReset.steps(coreRunning:) (Kit). При включённой
+    /// защите это плановый рестарт ядра: живой стор fake-адресов лежит в
+    /// памяти box'а, hot-API на его очистку нет. Файл удаляем ПОСЛЕ остановки
+    /// ядра — живой box держит его открытым и писал бы в отвязанный inode.
+    /// Явное действие пользователя: окно коалесинга структурных рестартов его
+    /// не откладывает, но рестарт регистрируется — отложенная заявка не
+    /// рестартнёт ядро следом. Ядро поднимается и при отказе удаления:
+    /// оставлять защиту лежащей из-за неудаляемого файла нельзя.
+    func resetFakeIPCache() -> ApplyResult {
+        applyQ.sync {
+            lock.lock(); let m = mode; lock.unlock()
+            let running = ApplyGate.mayTouchCore(m)
+            let steps = FakeIPCacheReset.steps(coreRunning: running)
+            if steps.contains(.stopCore) {
+                // как структурный рестарт: блок снимаем из ЯДРА, а не только
+                // флагом в памяти (иначе WAN остался бы заблокирован)
+                if PFFirewall.isSealed() { PFFirewall.unseal() }
+                sealed = false
+                // P-12: ядро снимаем ради сброса стора — перехват DNS убираем
+                // вместе с ним (вернёт тик после подъёма tun)
+                _ = DNSRedirectKeeper.sync(active: false, force: true, tunName: nil,
+                                           tunAddress: nil, scutil: { "" })
+                terminateBox()
+                killStaleBoxes()
+                // D-9: поздний GET /proxies не должен воскресить протухшие actual
+                clashLock.lock(); clashFetchGen += 1
+                clashNowStorage = [:]; clashOKStorage = false; clashLock.unlock()
+                governor.structuralRestarted(at: Date())
+            }
+            let del = FakeIPCache.delete()
+            if steps.contains(.startCore) {
+                startBoxIfDead()
+                clashLock.lock(); clashUrgentUntilStorage = Date().addingTimeInterval(15); clashLock.unlock()
+                scheduleSelections(attempt: 0)
+            }
+            flushSystemDNSCache()
+            publishNow()
+            tickNow()
+            if let err = del.error {
+                return .fail("не удалось удалить кэш fake-IP: \(err)")
+            }
+            let msg = FakeIPCacheReset.summary(coreRunning: running, fileExisted: del.existed)
+            NSLog("awgapprouterd: сброс fake-IP: %@", msg)
+            return .ok(msg)
+        }
+    }
+
     func status() -> DaemonState {
         // снимок: после команд — мгновенно (tickNow), иначе не старше
         // healthy-heartbeat 30 с. clash — из кэша тика; но сам снимок
@@ -806,6 +868,11 @@ final class Supervisor {
         // сброшен, а правила pf — остаться (иначе WAN заблокирован навсегда)
         if PFFirewall.isSealed() { PFFirewall.unseal() }
         sealed = false
+        // P-12: структурный рестарт — tun на миг исчезнет; перехват DNS
+        // снимаем ДО остановки ядра, иначе DNS машины ушёл бы в исчезнувший
+        // интерфейс. Вернёт его тик, когда tun поднимется снова.
+        _ = DNSRedirectKeeper.sync(active: false, force: true, tunName: nil,
+                                   tunAddress: nil, scutil: { "" })
         terminateBox()
         killStaleBoxes()
         // D-9 (аудит 05.12): очистка кэша без инкремента гена позволяла уже
@@ -1784,6 +1851,10 @@ final class Supervisor {
                 lastTunUp = false
                 ResolverRouteKeeper.sync(tunUp: false, force: true, tunName: nil,
                                          endpoints: [], scutil: { "" })
+                // P-12: защиту выключили — перехват DNS снимаем (сброс кэша,
+                // если правила реально ушли)
+                if DNSRedirectKeeper.sync(active: false, force: true, tunName: nil,
+                                          tunAddress: nil, scutil: { "" }) { flushSystemDNSCache() }
             }
             return
         }
@@ -1803,6 +1874,11 @@ final class Supervisor {
                                          tunName: tunName(),
                                          endpoints: endpointIPs(),
                                          scutil: scutilDNSText)
+                // P-12: tun поднялся — уводим DNS mDNSResponder в tun правилом pf
+                // (дальше идёт общий P-7-флеш: mDNSResponder перечитает конфиг)
+                DNSRedirectKeeper.sync(active: true, force: true,
+                                       tunName: tunName(), tunAddress: tunAddressIP(),
+                                       scutil: scutilDNSText)
                 // P-7: окно тюн-дауна могло напоить mDNSResponder отказами/
                 // отравой (hijack в это время не работает) — сбрасываем
                 // системный DNS-кэш, иначе приложения ещё TTL будут жить
@@ -1826,6 +1902,11 @@ final class Supervisor {
                                      tunName: tunName(),
                                      endpoints: endpointIPs(),
                                      scutil: scutilDNSText)
+            // P-12: смена сети/DHCP/интерфейса — освежаем правила перехвата;
+            // кэш сбрасываем только если состояние реально изменилось
+            if DNSRedirectKeeper.sync(active: true, force: false,
+                                      tunName: tunName(), tunAddress: tunAddressIP(),
+                                      scutil: scutilDNSText) { flushSystemDNSCache() }
         } else {
             // tun мёртв: индикаторы серверов больше не доверять
             if lastTunUp {
@@ -1834,6 +1915,10 @@ final class Supervisor {
                 ResolverRouteKeeper.sync(tunUp: false, force: true,
                                          tunName: nil, endpoints: [],
                                          scutil: { "" })
+                // P-12: tun умер — перехват DNS снимаем СРАЗУ, иначе DNS машины
+                // ушёл бы в исчезнувший интерфейс
+                if DNSRedirectKeeper.sync(active: false, force: true, tunName: nil,
+                                          tunAddress: nil, scutil: { "" }) { flushSystemDNSCache() }
             }
             lastTunUp = false
             // D-9 (аудит 05.12): см. рестарт-ветку — инвалидация обязана
@@ -1861,6 +1946,8 @@ final class Supervisor {
                     lastTunUp = false
                     ResolverRouteKeeper.sync(tunUp: false, force: true, tunName: nil,
                                              endpoints: [], scutil: { "" })
+                    if DNSRedirectKeeper.sync(active: false, force: true, tunName: nil,
+                                              tunAddress: nil, scutil: { "" }) { flushSystemDNSCache() }
                 }
                 publishIfChanged()
                 return
@@ -2122,6 +2209,9 @@ final class Supervisor {
     }
 
     private func launchBoxLocked() {
+        // P-12: кэш fakeip-стора проверяем ПЕРЕД стартом ядра (битый файл =
+        // FATAL на старте). Три сисколла — не тяжёлая гигиена, под lock можно.
+        FakeIPCache.prepare(allowDelete: true)
         // LR-40: box crash-loop (FATAL на плохом конфиге) крутит этот путь
         // без перезапуска демона — колпак на каждом старте. R2-6 (прогон №2):
         // НЕ делать I/O под lock — scheduleHygiene только бросает задачу на
@@ -2318,6 +2408,14 @@ final class Supervisor {
             if ok, String(cString: host) == want { return String(cString: name) }
         }
         return nil
+    }
+
+    /// P-12: адрес нашего tun без префикса — шлюз для pf route-to.
+    /// Тот же expectedAddr, по которому tunUp()/tunName() опознают интерфейс.
+    private func tunAddressIP() -> String? {
+        guard let want = expectedAddr else { return nil }
+        let ip = want.split(separator: "/").first.map(String.init) ?? ""
+        return ip.isEmpty ? nil : ip
     }
 
     /// P-0: снимок IP эндпоинтов WG (host-route на эндпоинт = петля рукопожатия).

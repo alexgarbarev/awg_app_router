@@ -237,3 +237,9 @@
 "%1@ — не валидный base64-ключ (32 байта)" = "%1@ is not a valid base64 key (32 bytes)";
 "%1@ — недопустимое значение" = "%1@ has an invalid value";
 "список с таким именем уже есть — вставьте другое имя" = "a list with this name already exists — choose a different name";
+/* --- P-13: reset fake-IP DNS cache (Diagnostics window) --- */
+"🧹 Сбросить fake-IP DNS-кэш" = "🧹 Reset fake-IP DNS cache";
+"Сбрасываю…" = "Resetting…";
+"Сбросить" = "Reset";
+"Сбросить fake-IP DNS-кэш?" = "Reset fake-IP DNS cache?";
+"Будет удалён кэш ядра (fake-адреса и DNS-кэш) и сброшен системный DNS-кэш macOS, а при включённой защите — перезапущено ядро: несколько секунд без туннеля. Соединения на уже выданные fake-адреса оборвутся; приложениям с собственным кэшем может понадобиться перезапуск." = "The kernel cache (fake addresses and DNS cache) will be deleted and the macOS system DNS cache flushed; if protection is on, the kernel will be restarted — a few seconds without tunnel. Connections to already issued fake addresses will break; apps with their own cache may need a restart.";

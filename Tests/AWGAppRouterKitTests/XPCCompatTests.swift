@@ -36,4 +36,12 @@ final class XPCCompatTests: XCTestCase {
             XCTAssertTrue(hasRequiredMethod(sel), "протокол потерял \(sel)")
         }
     }
+
+    /// v20 (P-13): селектор сброса fake-IP кэша. Демон экспортирует интерфейс
+    /// целиком — потеря селектора означала бы «unrecognized selector» у GUI
+    /// (урок L-1), поэтому фиксируем фактическое имя.
+    func testV20ResetFakeIPCacheSelector() {
+        XCTAssertTrue(hasRequiredMethod("resetFakeIPCache:"),
+                      "протокол потерял селектор сброса fake-IP кэша")
+    }
 }

@@ -22,8 +22,22 @@ final class LR32DiagnosticsUITests: XCTestCase {
         XCTAssertFalse(DaemonClient.supportsV19(proto: "0"),
                        "неизвестный proto — тоже блок (урок L-1: не гадать)")
         XCTAssertFalse(DaemonClient.supportsV19(proto: nil), "протокол неизвестен — блок")
-        XCTAssertEqual(appRouterProtocolVersion, "19",
-                       "протокол поднят ради LR-32 — если упало, номер сдвинули без плана")
+        XCTAssertEqual(appRouterProtocolVersion, "20",
+                       "протокол поднят ради P-13 (resetFakeIPCache) — если упало, "
+                       + "номер сдвинули без плана")
+    }
+
+    // MARK: гейт v20 (P-13)
+
+    func testSupportsV20() {
+        XCTAssertTrue(DaemonClient.supportsV20(proto: appRouterProtocolVersion))
+        XCTAssertTrue(DaemonClient.supportsV20(proto: "21"),
+                      "эволюция аддитивная: демон новее knows-не-меньше")
+        XCTAssertFalse(DaemonClient.supportsV20(proto: "19"),
+                       "v19-демон селектора сброса не знает — слать нельзя (урок L-1)")
+        XCTAssertFalse(DaemonClient.supportsV20(proto: "0"), "неизвестный proto — блок")
+        XCTAssertFalse(DaemonClient.supportsV20(proto: nil), "протокол неизвестен — блок")
+        XCTAssertFalse(DaemonClient.supportsV20(proto: "abc"), "нечисловой proto — блок, не гадать")
     }
 
     // MARK: команды без демона — быстрый честный отказ (никаких 120-с ожиданий)
@@ -72,6 +86,25 @@ final class LR32DiagnosticsUITests: XCTestCase {
         let tv = content.descendantMarked("diag-text") as? NSTextView
         let shown = tv?.string ?? ""
         XCTAssertTrue(shown.contains("НЕ сохранено"),
+                      "отказ не попал в окно: «\(shown.suffix(200))»")
+    }
+
+    // MARK: P-13 — кнопка сброса fake-IP DNS-кэша
+
+    func testDiagnosticsWindowResetButtonFailsCleanly() {
+        _ = NSApplication.shared
+        DiagnosticsWindow.shared.build()
+        let content = DiagnosticsWindow.shared.window.contentView!
+        let btn = content.descendantMarked("diag-reset-fakeip") as? NSButton
+        XCTAssertNotNil(btn, "кнопка «Сбросить fake-IP DNS-кэш» не собрана")
+        DiagnosticsWindow.shared.performFakeIPReset()
+        // AWG_NO_DAEMON: отказ приходит на том же вызове — кнопка ожила,
+        // в журнале окна — строка «НЕ сброшено» (не фантомный успех)
+        XCTAssertTrue(btn!.isEnabled, "кнопка залипла выключенной после отказа")
+        XCTAssertEqual(btn!.title, "🧹 Сбросить fake-IP DNS-кэш")
+        let tv = content.descendantMarked("diag-text") as? NSTextView
+        let shown = tv?.string ?? ""
+        XCTAssertTrue(shown.contains("НЕ сброшено"),
                       "отказ не попал в окно: «\(shown.suffix(200))»")
     }
 }

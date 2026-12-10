@@ -16,6 +16,11 @@ import Network
 ///    direct → роутер, мёртвый пин → block); переключение роли — PUT /dns/swap
 ///    (наш патч ядра), рестарт не нужен; independent_cache, чтобы кэш одного
 ///    резолвера не врал другому;
+///  • DNS-перехват (P-12): пока жив tun, демон снимает привязку глобального
+///    резолвера к интерфейсу, и запросы mDNSResponder (getaddrinfo-путь) входят
+///    в ядро; dns.rules отдают ему СВОЙ fakeip на A и пустой ответ на
+///    AAAA/HTTPS, а route-правила `resolve` резолвят домен из fakeip-стора
+///    ролью приложения — «закреплённое приложение не ходит в роутер за DNS»;
 ///  • ни одного валидного сервера — prison: tun на 198.18.0.1;
 ///  • рестарт ядра нужен только при смене СОСТАВА (добавить/убрать сервер
 ///    или приложение, смена IP/конфа) — structuralHash это и ловит;
@@ -59,6 +64,20 @@ public struct ConfigBuilder {
     public static func dnsRoleApp(appIndex: Int) -> String { "role-app-\(appIndex)" }
     /// DNS-роля списка (шаг ④): presence от membership (структура), тело hot
     public static func dnsRoleList(listIndex: Int) -> String { "role-list-\(listIndex)" }
+    /// P-12 DNS-перехват: пул fakeip ЯДРА — карту адрес→домен читает тот, кто
+    /// обрабатывает соединение (ядро), свой пул в демоне потребовал бы патча.
+    /// Диапазон не пересекается ни с адресом нашего tun (профиль или 198.18.0.1),
+    /// ни с fakeip роутера (198.20.0.0/16).
+    public static let fakeipTag = "fakeip"
+    public static let fakeipV4Range = "198.19.0.0/16"
+    /// процесс, который резолвит getaddrinfo-приложения (общий системный
+    /// резолвер macOS)
+    public static let systemResolverProcess = "mDNSResponder"
+    /// типы, на которые системному резолверу отвечаем пусто: наш tun без
+    /// IPv6-адреса и v6-маршрута в него нет (отдать v6-адрес = увести трафик
+    /// мимо туннеля), а роутер на AAAA/HTTPS отвечает своим fakeip-адресом
+    public static let systemResolverEmptyTypes = ["AAAA", "HTTPS"]
+    public static let emptyAnswerRcode = "NOERROR"
 
     /// сервер в конфиге: id + профиль + желаемое состояние (для default)
     public struct Endpoint {
@@ -302,6 +321,11 @@ public struct ConfigBuilder {
         // ответ чужого резолвера — нарушил бы «route = DNS».
         var dnsServers: [[String: Any]] = [
             ["type": "udp", "tag": "router-dns", "server": gateway],
+            // P-12: пул fakeip ядра — A-запросы системного резолвера получают
+            // адрес из нашего пула, ядро знает карту адрес→домен (персист —
+            // experimental.cache_file) и заменяет назначение на домен
+            ["type": "fakeip", "tag": Self.fakeipTag,
+             "inet4_range": Self.fakeipV4Range],
         ]
         for ep in servers {
             var body = serverDNSBody(ep)
@@ -350,6 +374,16 @@ public struct ConfigBuilder {
         }
         dnsRules.append(["action": "route", "server": Self.dnsRoleAI,
                          "domain_keyword": Self.aiDNSKeywords])
+        // P-12 DNS-перехват системного резолвера — ПОСЛЕДНИМИ: всё, что не
+        // сматчили правила приложений, списков и AI-страховка, отвечаем сами:
+        // A → наш fakeip (дальше route-правила `resolve` резолвят домен ролью
+        // приложения), AAAA/HTTPS → пустой ответ (v6 в наш tun не входит).
+        dnsRules.append(["action": "route", "server": Self.fakeipTag,
+                         "process_name": [Self.systemResolverProcess],
+                         "query_type": ["A"]])
+        dnsRules.append(["action": "predefined", "rcode": Self.emptyAnswerRcode,
+                         "process_name": [Self.systemResolverProcess],
+                         "query_type": Self.systemResolverEmptyTypes])
 
         var routeRules: [[String: Any]] = [
             ["action": "sniff"],
@@ -358,6 +392,10 @@ public struct ConfigBuilder {
             ["action": "route", "outbound": "direct", "ip_cidr": Self.lanCIDRs],
         ]
         for (i, app) in apps.enumerated() where app.enabled {
+            // P-12: resolve ДО route — route терминален, а resolve обязан успеть
+            // резолвить домен (назначение из fakeip-стора ядро заменяет на домен)
+            // ролью приложения, а не общим default_domain_resolver
+            routeRules.append(contentsOf: app.resolveRules(server: Self.dnsRoleApp(appIndex: i)))
             routeRules.append(contentsOf: app.routeRules(outbound: Self.selectorTag(appIndex: i)))
         }
         // списки после приложений (важнее), до AI-страховки (план v2, шаг ④)
@@ -397,6 +435,13 @@ public struct ConfigBuilder {
             "experimental": [
                 "clash_api": ["external_controller": Self.clashAPI,
                               "secret": apiSecret],
+                // P-12: персист fakeip-стора. Без него рестарт ядра стирает карту
+                // адрес→домен: соединение на уже выданный fake-адрес умирает
+                // («missing fakeip record»), а новый стор раздал бы те же адреса
+                // чужим доменам (живой прогон: 302 → после рестарта с кэшем 302,
+                // без кэша ошибка соединения)
+                "cache_file": ["enabled": true, "path": Paths.fakeipCache,
+                               "store_fakeip": true],
             ],
         ]
         let data = try JSONSerialization.data(withJSONObject: root,

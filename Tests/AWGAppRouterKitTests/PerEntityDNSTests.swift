@@ -8,8 +8,9 @@ import XCTest
 /// процессными условиями, что и route-правило.
 /// ОГРАНИЧЕНИЕ (ревью ③, F-2): матчинг по владельцу UDP-сокета запроса —
 /// закрывает утечку для приложений со своим резолвером (Chromium/Electron, Go,
-/// dig); getaddrinfo-приложения резолвит общий mDNSResponder, их DNS идёт в
-/// role-final (тест ниже документирует ожидание, а не баг).
+/// dig). getaddrinfo-приложения резолвит общий mDNSResponder: этим правилом его
+/// запросы не матчатся, но с P-12 (DNS-перехват, FakeIPDNSTests) они получают
+/// fakeip ядра, а домен резолвит route-правило `resolve` той же ролью.
 final class PerEntityDNSTests: XCTestCase {
 
     private func conf(host: String, dns: Bool) -> String {
@@ -85,8 +86,8 @@ final class PerEntityDNSTests: XCTestCase {
             apps: [AppRule(name: "Chrome", path: "/A/Chrome.app/Contents/MacOS/Chrome",
                            bundlePath: "/A/Chrome.app")], gateway: "192.168.1.1")
         let order = rules(try dnsPart(b)).compactMap { $0["server"] as? String }
-        XCTAssertEqual(order, ["role-app-0", "role-ai"],
-                       "порядок dns.rules: сущности, затем AI-страховка")
+        XCTAssertEqual(order, ["role-app-0", "role-ai", ConfigBuilder.fakeipTag],
+                       "порядок dns.rules: сущности, затем AI-страховка, затем перехват системного резолвера")
     }
 
     /// Матрица хэшей: пин/перетык/вкл-выкл сервера — тела ролей (hot, ⑥);

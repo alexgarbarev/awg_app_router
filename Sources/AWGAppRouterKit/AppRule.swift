@@ -184,10 +184,10 @@ public struct AppRule: Codable, Equatable, Identifiable {
     /// маршрутом приложения).
     /// ОГРАНИЧЕНИЕ (ревью ③, F-2/F-3): матчинг — по ВЛАДЕЛЬЦУ UDP-сокета
     /// запроса. Работает для приложений со своим резолвером (Chromium/Electron,
-    /// Go, dig); приложения на getaddrinfo резолвит общий mDNSResponder — его
-    /// запросы идут в role-final (и кэшируются системно), per-app DNS для них
-    /// принципиально недостижим на TUN-архитектуре. Трафик при этом пинится
-    /// всегда (route-пакеты принадлежат самому процессу).
+    /// Go, dig). Приложения на getaddrinfo резолвит общий mDNSResponder — этим
+    /// правилом его запросы не матчатся; с P-12 (DNS-перехват) они получают
+    /// fakeip ядра, а домен резолвит resolveRules(server:) — см. ниже.
+    /// Трафик при этом пинится всегда (route-пакеты принадлежат самому процессу).
     public func dnsRules(server: String) -> [[String: Any]] {
         var base = processConditions()
         base["action"] = "route"
@@ -195,6 +195,24 @@ public struct AppRule: Codable, Equatable, Identifiable {
         guard let chain = chainConditions() else { return [base] }
         var c = chain
         c["action"] = "route"
+        c["server"] = server
+        return [base, c]
+    }
+
+    /// Правила `resolve` (P-12, DNS-перехват): те же процессные условия, что у
+    /// routeRules, но действие — резолв домена через DNS-роль приложения.
+    /// Нужны для пути «fakeip → домен»: назначение из fakeip-стора ядро
+    /// заменяет на домен (route.go: «found fakeip domain»), и resolve по
+    /// процессу резолвит его РОЛЬЮ ПРИЛОЖЕНИЯ (его DNS через его туннель), а не
+    /// общим default_domain_resolver. Действие нетерминальное — следом
+    /// срабатывает обычное route-правило, поэтому resolve обязан стоять ДО него.
+    public func resolveRules(server: String) -> [[String: Any]] {
+        var base = processConditions()
+        base["action"] = "resolve"
+        base["server"] = server
+        guard let chain = chainConditions() else { return [base] }
+        var c = chain
+        c["action"] = "resolve"
         c["server"] = server
         return [base, c]
     }

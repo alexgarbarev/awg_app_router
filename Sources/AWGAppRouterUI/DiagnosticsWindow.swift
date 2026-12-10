@@ -32,6 +32,11 @@ public final class DiagnosticsWindow: NSObject {
     /// LR-32: «Сохранить диагностику» (обезвреженный архив → Рабочий стол)
     private let saveBtn = NSButton(title: NSLocalizedString("💾 Сохранить диагностику", comment: ""), target: nil, action: nil)
     private var exporting = false
+    /// P-13: «Сбросить fake-IP DNS-кэш» — файл кэша ядра + живой стор (рестарт
+    /// ядра при включённой защите) + системный DNS-кэш macOS
+    private let resetBtn = NSButton(title: NSLocalizedString("🧹 Сбросить fake-IP DNS-кэш", comment: ""),
+                                   target: nil, action: nil)
+    private var resetting = false
     private var tails: [(proc: Process, pipe: Pipe)] = []
     private var statusTimer: Timer?
     private let q = DispatchQueue(label: "awgapprouter.diag", qos: .utility)
@@ -130,6 +135,17 @@ public final class DiagnosticsWindow: NSObject {
         row.spacing = 8
         row.translatesAutoresizingMaskIntoConstraints = false
 
+        // P-13: сброс fake-IP кэша — отдельной строкой над аварийными
+        // кнопками (в общий ряд не влезает по ширине, окно resizable)
+        resetBtn.target = self
+        resetBtn.action = #selector(resetFakeIPTapped)
+        resetBtn.bezelStyle = .rounded
+        resetBtn.identifier = NSUserInterfaceItemIdentifier("diag-reset-fakeip")
+        let resetRow = NSStackView(views: [resetBtn, NSView()])
+        resetRow.orientation = .horizontal
+        resetRow.spacing = 8
+        resetRow.translatesAutoresizingMaskIntoConstraints = false
+
         // FillTextScroll: клик по пустой области лога обязан фокусить текст
         // (иначе ⌘A/⌘C недоступны, пока не попадёшь в полосу текста — LR-15)
         let scroll = FillTextScroll()
@@ -152,6 +168,7 @@ public final class DiagnosticsWindow: NSObject {
         content.addSubview(stateLabel)
         content.addSubview(errorLabel)
         content.addSubview(scroll)
+        content.addSubview(resetRow)
         content.addSubview(row)
         NSLayoutConstraint.activate([
             stateLabel.topAnchor.constraint(equalTo: content.topAnchor, constant: 12),
@@ -167,7 +184,11 @@ public final class DiagnosticsWindow: NSObject {
             scroll.topAnchor.constraint(equalTo: errorLabel.bottomAnchor, constant: 8),
             scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
             scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
-            scroll.bottomAnchor.constraint(equalTo: row.topAnchor, constant: -8),
+            scroll.bottomAnchor.constraint(equalTo: resetRow.topAnchor, constant: -8),
+
+            resetRow.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            resetRow.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+            resetRow.bottomAnchor.constraint(equalTo: row.topAnchor, constant: -6),
 
             row.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
             row.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
@@ -195,6 +216,48 @@ public final class DiagnosticsWindow: NSObject {
             self.saveBtn.isEnabled = true
             self.append(ok ? "—— сохранено: \(msg) — пришли этот файл целиком ——\n"
                            : "—— НЕ сохранено: \(msg) ——\n")
+        }
+    }
+
+    // MARK: - сброс fake-IP DNS-кэша (P-13)
+
+    /// Подтверждение: при включённой защите сброс перезапускает ядро
+    /// (несколько секунд без туннеля) и рвёт соединения на уже выданные
+    /// fake-адреса — приложениям с собственным кэшем может понадобиться
+    /// перезапуск.
+    @objc func resetFakeIPTapped() {
+        guard !resetting else { return }
+        let alert = NSAlert()
+        alert.messageText = NSLocalizedString("Сбросить fake-IP DNS-кэш?", comment: "")
+        alert.informativeText = NSLocalizedString("""
+        Будет удалён кэш ядра (fake-адреса и DNS-кэш) и сброшен системный \
+        DNS-кэш macOS, а при включённой защите — перезапущено ядро: несколько \
+        секунд без туннеля. Соединения на уже выданные fake-адреса оборвутся; \
+        приложениям с собственным кэшем может понадобиться перезапуск.
+        """, comment: "")
+        alert.addButton(withTitle: NSLocalizedString("Сбросить", comment: ""))
+        alert.addButton(withTitle: NSLocalizedString("Отмена", comment: ""))
+        alert.alertStyle = .warning
+        alert.beginSheetModal(for: window) { [weak self] resp in
+            guard resp == .alertFirstButtonReturn else { return }
+            self?.performFakeIPReset()
+        }
+    }
+
+    /// Сама команда демону (без диалога — её зовёт и тест: отказ без демона
+    /// обязан быть быстрым и не залипать кнопку).
+    func performFakeIPReset() {
+        guard !resetting else { return }
+        resetting = true
+        resetBtn.isEnabled = false
+        resetBtn.title = NSLocalizedString("Сбрасываю…", comment: "")
+        append("—— сбрасываю fake-IP DNS-кэш ——\n")
+        DaemonClient.shared.resetFakeIPCache { [weak self] ok, msg in
+            guard let self else { return }
+            self.resetting = false
+            self.resetBtn.title = NSLocalizedString("🧹 Сбросить fake-IP DNS-кэш", comment: "")
+            self.resetBtn.isEnabled = true
+            self.append(ok ? "—— сброшено: \(msg) ——\n" : "—— НЕ сброшено: \(msg) ——\n")
         }
     }
 

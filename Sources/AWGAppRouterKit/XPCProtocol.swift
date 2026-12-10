@@ -23,7 +23,11 @@ public enum TunnelMode: String, Codable {
 ///      поле verboseLogging. Новые селекторы: GUI обязан НЕ слать их демону
 ///      с чужим/неизвестным proto (unrecognized selector роняет демона —
 ///      урок L-1), гейт supportsV19 на стороне GUI.
-public let appRouterProtocolVersion = "19"
+/// v20: P-13 — resetFakeIPCache (кнопка «Сбросить fake-IP DNS-кэш» в
+///      «Диагностике»: файл кэша ядра + живой стор + системный DNS-кэш).
+///      Селектор новый, гейт supportsV20 на стороне GUI; селекторы v19 у
+///      демона с proto ≥ 19 остаются доступными (эволюция аддитивная).
+public let appRouterProtocolVersion = "20"
 
 /// Пуш-канал демон → GUI. Клиент экспортирует этот интерфейс при подключении;
 /// демон дергает stateChanged при каждом изменении снимка (generation растёт).
@@ -102,4 +106,10 @@ public enum PushChannel {
     /// пользователя. reply(true, путь) | reply(false, причина). Долго (раунд
     /// зондов ~десятки секунд) — GUI ждёт удлинённым guardXPC.
     func exportDiagnostics(_ reply: @escaping (Bool, String) -> Void)
+    /// v20 (P-13): сброс fake-IP DNS-кэша. Демон удаляет файл кэша ядра
+    /// (стор fake-адресов + DNS-кэш), при включённой защите перезапускает
+    /// ядро с пустым стором (живой стор в памяти иначе не очистить) и
+    /// сбрасывает системный DNS-кэш macOS. Порядок шагов и текст итога —
+    /// FakeIPCacheReset (Kit). reply(true, что сделано) | reply(false, причина).
+    func resetFakeIPCache(_ reply: @escaping (Bool, String) -> Void)
 }

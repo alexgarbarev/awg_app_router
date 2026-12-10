@@ -60,8 +60,24 @@ final class ProcessTreeTests: XCTestCase {
                           bundlePath: "/Applications/Claude.app",
                           processTree: true)
         let r = try rules(builder(apps: [app]))
-        let base = try XCTUnwrap(firstIndex(r.route, "process_path_regex"))
+        // P-12: у приложения теперь ДВА зеркала — resolve (перед route) и route;
+        // в каждом chain-правило стоит сразу за базой
+        let resolveBase = try XCTUnwrap(r.route.firstIndex {
+            ($0["action"] as? String) == "resolve" && $0["process_path_regex"] != nil
+        })
+        let resolveNext = r.route[resolveBase + 1]
+        XCTAssertEqual(resolveNext["action"] as? String, "resolve")
+        XCTAssertEqual(resolveNext["server"] as? String,
+                       r.route[resolveBase]["server"] as? String,
+                       "цепочка резолвится ТОЙ ЖЕ ролью, что база")
+        XCTAssertNotNil(resolveNext["process_chain_regex"])
+        let base = try XCTUnwrap(r.route.firstIndex {
+            ($0["action"] as? String) == "route" && $0["process_path_regex"] != nil
+        })
         let next = r.route[base + 1]
+        XCTAssertEqual(resolveNext["process_chain_regex"] as? [String],
+                       next["process_chain_regex"] as? [String],
+                       "resolve и route — одно и то же условие цепочки")
         XCTAssertEqual(next["process_chain_regex"] as? [String],
                        ["^/Applications/Claude\\.app/.*"])
         XCTAssertEqual(next["outbound"] as? String,
@@ -83,9 +99,14 @@ final class ProcessTreeTests: XCTestCase {
                           bundlePath: nil, includeChildren: false,
                           processTree: true)
         let r = try rules(builder(apps: [app]))
-        let base = try XCTUnwrap(firstIndex(r.route, "process_path"))
-        XCTAssertEqual(r.route[base + 1]["process_chain_regex"] as? [String],
-                       ["^/opt/tool/bin/tool$"])
+        // P-12: resolve-пара идёт первой, route-пара — следом; цепочка в обеих
+        for action in ["resolve", "route"] {
+            let base = try XCTUnwrap(r.route.firstIndex {
+                ($0["action"] as? String) == action && $0["process_path"] != nil
+            })
+            XCTAssertEqual(r.route[base + 1]["process_chain_regex"] as? [String],
+                           ["^/opt/tool/bin/tool$"], "action=\(action)")
+        }
     }
 
     // MARK: выключено / CLI
@@ -112,7 +133,7 @@ final class ProcessTreeTests: XCTestCase {
                           includeChildren: false, isCLI: true, processTree: true)
         let r = try rules(builder(apps: [cli]))
         let chains = (r.route + r.dns).compactMap { $0["process_chain_regex"] as? [String] }
-        XCTAssertEqual(chains.count, 2, "одно chain-правило в route и зеркало в dns")
+        XCTAssertEqual(chains.count, 3, "chain-правило в resolve, в route и зеркало в dns (P-12)")
         XCTAssertTrue(chains.allSatisfy { $0 == ["(^|/)curl$"] },
                       "per-element basename regex, got \(chains)")
         XCTAssertTrue((r.route + r.dns).contains { ($0["process_name"] as? String) == "curl" },

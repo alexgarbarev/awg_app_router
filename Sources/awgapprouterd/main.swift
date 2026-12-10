@@ -41,6 +41,7 @@ for sig in [SIGTERM, SIGINT] {
     let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
     src.setEventHandler {
         ResolverRouteKeeper.removeAll()
+        DNSRedirectKeeper.removeAll()
         exit(0)
     }
     src.resume()

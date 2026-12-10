@@ -15,7 +15,6 @@ public enum Paths {
     public static let configJSON = "/etc/awgapprouter/config.json"
     public static let pfEmergency = "/etc/awgapprouter/pf-emergency.rules"
     public static let pfActive = "/etc/awgapprouter/pf-active.rules"
-    public static let pfReset = "/etc/awgapprouter/pf-reset.rules"
     public static let enabledFlag = "/etc/awgapprouter/enabled"
     public static let appsJSON = "/etc/awgapprouter/apps.json"
     /// списки-сущности (шаг v17): [AddressRule]
@@ -51,6 +50,11 @@ public enum Paths {
     /// crash/SIGTERM не дают процессу убрать маршруты, следующий старт усыновляет
     /// и снимает их сам. 0600 root, как остальные state-файлы.
     public static let dnsRoutesState = "/etc/awgapprouter/dns-routes.json"
+    /// P-12: кэш ядра с персистом fakeip-стора (`experimental.cache_file`).
+    /// Без него рестарт ядра стирает карту адрес→домен: соединение на уже
+    /// выданный fake-адрес умирает («missing fakeip record»), а новый стор
+    /// раздал бы те же адреса чужим доменам. 0600 root — это история доменов.
+    public static let fakeipCache = "/etc/awgapprouter/fakeip-cache.db"
     /// секрет clash_api (MAJ-2): генерируется демоном при первом boot, 0600 root.
     /// Захардкоженный секрет позволял любому локальному процессу крутить
     /// селекторы трафика через TCP-петлю 127.0.0.1:39080.

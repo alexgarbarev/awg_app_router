@@ -9,12 +9,16 @@ import XCTest
 final class ConfigCoreCheckTests: XCTestCase {
 
     private var boxPath: String? {
-        let root = URL(fileURLWithPath: #filePath)
+        let repo = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()   // Tests/AWGAppRouterKitTests/
             .deletingLastPathComponent()   // Tests/
             .deletingLastPathComponent()   // repo root
-            .appendingPathComponent("bin/awgapprouter-box")
-        return FileManager.default.isExecutableFile(atPath: root.path) ? root.path : nil
+        // сначала собранное ядро репозитория (scripts/build-core.sh), затем
+        // установленное: golden-валидация не должна молчать на машине, где ядро
+        // уже стоит в /usr/local/lib/awgapprouter (check сокетов не открывает)
+        let candidates = [repo.appendingPathComponent("bin/awgapprouter-box").path,
+                          Paths.boxBinary]
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
     private func conf(priv: String, host: String, dns: Bool) -> String {
@@ -35,7 +39,7 @@ final class ConfigCoreCheckTests: XCTestCase {
 
     private func check(_ json: String) throws -> String? {
         guard let box = boxPath else {
-            throw XCTSkip("нет bin/awgapprouter-box (собери scripts/build-core.sh) — golden-валидация ядром пропущена")
+            throw XCTSkip("нет ядра: ни bin/awgapprouter-box, ни установленного в /usr/local/lib/awgapprouter — golden-валидация ядром пропущена")
         }
         let dir = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("awg-conf-check-\(UUID().uuidString)")
