@@ -42,6 +42,16 @@ final class FakeIPCacheResetTests: XCTestCase {
         }
     }
 
+    /// P-14: стор переживает только чистое снятие ядра — иначе указатель
+    /// пула на диске отстаёт и занятые адреса разойдутся чужим доменам.
+    func testStoreSurvivesOnlyGracefulStop() {
+        XCTAssertFalse(FakeIPCacheReset.mustResetStore(.graceful))
+        XCTAssertTrue(FakeIPCacheReset.mustResetStore(.killed))
+        XCTAssertTrue(FakeIPCacheReset.mustResetStore(.crashed))
+        XCTAssertTrue(FakeIPCacheReset.storeResetNote(.killed).contains("сигналом"))
+        XCTAssertTrue(FakeIPCacheReset.storeResetNote(.crashed).contains("упало"))
+    }
+
     func testSummaryTellsWhatHappened() {
         let on = FakeIPCacheReset.summary(coreRunning: true, fileExisted: true)
         XCTAssertTrue(on.contains("удалён"), on)

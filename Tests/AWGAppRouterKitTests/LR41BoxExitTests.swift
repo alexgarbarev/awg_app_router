@@ -23,4 +23,14 @@ final class LR41BoxExitTests: XCTestCase {
         let d = BoxExit.describe(rc: 15, planned: false)
         XCTAssertTrue(d.isFailure)
     }
+
+    /// P-14: вид снятия ядра — от него зависит судьба fakeip-стора.
+    /// Foundation отдаёт номер сигнала в terminationStatus только при
+    /// terminationReason == .uncaughtSignal.
+    func testClassifyGracefulKilledCrashed() {
+        XCTAssertEqual(BoxExit.classify(uncaughtSignal: false, status: 0), .graceful)
+        XCTAssertEqual(BoxExit.classify(uncaughtSignal: true, status: 9), .killed)
+        XCTAssertEqual(BoxExit.classify(uncaughtSignal: true, status: 15), .killed)
+        XCTAssertEqual(BoxExit.classify(uncaughtSignal: false, status: 1), .crashed)
+    }
 }

@@ -31,6 +31,29 @@ public enum FakeIPCacheReset {
             : [.deleteCacheFile, .flushSystemDNS]
     }
 
+    /// P-14: стор fake-адресов переживает только ЧИСТОЕ снятие ядра.
+    ///
+    /// Ядро пишет указатель пула в файл кэша только в Close() (и при
+    /// резервировании блока). Если ядро сняли по SIGKILL или оно упало,
+    /// указатель на диске отстаёт от выданных адресов: после старта пул
+    /// откатится и раздаст занятые адреса чужим доменам, а клиенты ещё
+    /// TTL (600 с) ходят по старым. Сброс стора + сброс системного
+    /// DNS-кэша (он и так делается на подъёме tun) дают честный отказ
+    /// «missing fakeip record» на несколько секунд вместо тихого ухода
+    /// не на тот сайт на десять минут.
+    public static func mustResetStore(_ kind: BoxExit.Kind) -> Bool {
+        kind != .graceful
+    }
+
+    /// Строка в лог демона: почему стор сбрасывается (вид снятия ядра).
+    public static func storeResetNote(_ kind: BoxExit.Kind) -> String {
+        switch kind {
+        case .graceful: return "ядро снято чисто"
+        case .killed: return "ядро снято сигналом без обработки"
+        case .crashed: return "ядро упало"
+        }
+    }
+
     /// Итог для GUI и лога: что именно сделали.
     public static func summary(coreRunning: Bool, fileExisted: Bool) -> String {
         let file = fileExisted ? "кэш fake-IP удалён" : "кэша fake-IP на диске не было"

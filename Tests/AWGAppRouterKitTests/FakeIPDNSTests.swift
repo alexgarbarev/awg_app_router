@@ -120,6 +120,67 @@ final class FakeIPDNSTests: XCTestCase {
         XCTAssertFalse(rules.contains { ($0["action"] as? String) == "resolve" })
     }
 
+    /// P-14: назначение соединения — по SNI/Host. В этой сборке ядра
+    /// sniff_override_destination действует только в паре с legacy-полем
+    /// sniff (живая проба 10.12: без него назначение остаётся fake-адресом).
+    func testTunInboundSniffsAndOverridesDestination() throws {
+        let inbounds = try root(try builder())["inbounds"] as! [[String: Any]]
+        let tun = inbounds.first { ($0["type"] as? String) == "tun" }
+        XCTAssertEqual(tun?["sniff"] as? Bool, true)
+        XCTAssertEqual(tun?["sniff_override_destination"] as? Bool, true)
+    }
+
+    /// P-14: fake-IP роутера — напрямую и ДО правил приложений: адрес знает
+    /// только роутер, в туннеле он не маршрутизируется
+    func testRouterFakeIPGoesDirectBeforeAppRules() throws {
+        XCTAssertEqual(ConfigBuilder.routerFakeIPCIDR, "198.18.0.0/16")
+        XCTAssertNotEqual(ConfigBuilder.routerFakeIPCIDR, ConfigBuilder.fakeipV4Range)
+        let rules = routeRules(try root(try builder(apps: [chrome()])))
+        let idx = rules.firstIndex {
+            ($0["action"] as? String) == "route"
+                && ($0["outbound"] as? String) == "direct"
+                && ($0["ip_cidr"] as? [String]) == [ConfigBuilder.routerFakeIPCIDR]
+        }
+        let resolveIdx = rules.firstIndex { ($0["action"] as? String) == "resolve" }
+        let appIdx = rules.firstIndex { ($0["outbound"] as? String) == "app-0" }
+        guard let idx, let resolveIdx, let appIdx else {
+            return XCTFail("нет правила роутерного fake-IP или правил приложения")
+        }
+        XCTAssertLessThan(idx, resolveIdx)
+        XCTAssertLessThan(idx, appIdx)
+    }
+
+    /// P-14: адрес tun в тюрьме не должен попадать ни в наш fakeip-пул, ни в
+    /// fake-IP роутера — иначе чужой fake-адрес упрётся в наш собственный tun
+    func testPrisonTUNOutsideFakePools() {
+        let prison = ConfigBuilder.prisonTUN.split(separator: "/").first.map(String.init) ?? ""
+        for cidr in [ConfigBuilder.routerFakeIPCIDR, ConfigBuilder.fakeipV4Range] {
+            let net = cidr.split(separator: "/").first.map(String.init) ?? ""
+            let prefix = net.split(separator: ".").prefix(2).joined(separator: ".")
+            XCTAssertFalse(prison.hasPrefix(prefix + "."),
+                           "\(prison) попадает в \(cidr)")
+        }
+    }
+
+    /// P-14: локальные имена — напрямую и до правил приложений: с
+    /// sniff_override_destination назначение становится доменом, и ip_cidr
+    /// LAN на него не матчится
+    func testLocalDomainNamesGoDirectBeforeAppRules() throws {
+        let rules = routeRules(try root(try builder(apps: [chrome()])))
+        let idx = rules.firstIndex {
+            ($0["action"] as? String) == "route"
+                && ($0["outbound"] as? String) == "direct"
+                && ($0["domain_suffix"] as? [String]) == ConfigBuilder.lanDomainSuffixes
+        }
+        let appIdx = rules.firstIndex { ($0["outbound"] as? String) == "app-0" }
+        guard let idx, let appIdx else {
+            return XCTFail("нет правила локальных имён или правила приложения")
+        }
+        XCTAssertLessThan(idx, appIdx)
+        XCTAssertTrue(ConfigBuilder.lanDomainSuffixes.contains("local"))
+        XCTAssertTrue(ConfigBuilder.lanDomainSuffixes.contains("lan"))
+    }
+
     /// Стор fakeip переживает рестарт ядра (иначе «missing fakeip record»)
     func testFakeIPStorePersistedInCacheFile() throws {
         let exp = try root(try builder())["experimental"] as! [String: Any]

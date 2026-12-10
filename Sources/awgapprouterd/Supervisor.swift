@@ -117,6 +117,27 @@ final class Supervisor {
     private var rejectArmed = false
     private var rejectGen = 0
     private var lastTunUp = false        // ребра tun up/down для pf state flush (только eventQ)
+    // P-14: отпечаток основной сети машины (интерфейс/адрес), в которой
+    // запущено ядро; смена → рестарт ядра. Только eventQ.
+    private var networkFP = ""
+    private var lastNetworkCheck = Date.distantPast
+    private var lastNetworkWake = Date.distantPast
+    /// P-14: зонд связности ядра — решение только на eventQ (сам зонд едет
+    /// на probeQ, чтобы тик не стоял на сетевых таймаутах)
+    private var connWatch = ConnectivityWatch()
+    private var nextConnProbe = Date.distantPast
+    private var probeInFlight = false
+    private let probeQ = DispatchQueue(label: "awgapprouter.probe", qos: .utility)
+    /// P-14: предшественник снят нечисто — стор fake-IP сбросить перед стартом.
+    /// Пишут terminationHandler и terminateBox, читает launchBoxLocked — под
+    /// основным lock (как sealed).
+    private var storeDirty: BoxExit.Kind?
+    /// P-14: поколение ядра — счётчик запусков. Хендлер предшественника может
+    /// приехать с опозданием (боевой лог 03.12 18:26: ~21 мс после нового
+    /// запуска; D-state — минутами): его отчёт о выходе уже не наш — стор
+    /// fake-IP пачкать нельзя. Пишет launchBoxLocked (под основным lock),
+    /// читают terminateBox/noteBoxStop.
+    private var boxGen = 0
     private var connCounts: [String: (direct: Int, tun: Int)] = [:]  // tag → сокеты; connLock
     private var lastConnCheck = Date.distantPast   // connLock: refresh дерётся из publish-путей (computeState) с eventQ/глобальной/XPC
     private var connLock = NSLock()     // leaf: lsof выполняется ВНЕ лока, закрывается только сверка троттла и итог
@@ -685,7 +706,9 @@ final class Supervisor {
                 _ = DNSRedirectKeeper.sync(active: false, force: true, tunName: nil,
                                            tunAddress: nil, scutil: { "" })
                 terminateBox()
-                killStaleBoxes()
+                // P-14: снято чужое ядро — его код выхода демону неизвестен,
+                // стор считаем нечистым (файл всё равно удаляется ниже)
+                if killStaleBoxes() { noteBoxStop(.killed) }
                 // D-9: поздний GET /proxies не должен воскресить протухшие actual
                 clashLock.lock(); clashFetchGen += 1
                 clashNowStorage = [:]; clashOKStorage = false; clashLock.unlock()
@@ -779,9 +802,10 @@ final class Supervisor {
     /// трогается: стереть её = вернуть ложное «всё хорошо» (NEW-D, раунд 4).
     /// Признак «в этом же» — счётчик записей, не текст: повторный отказ пишет
     /// идентичный текст, и строковое сравнение стирало его как протухший.
-    private func applyIntentLocked(_ reason: String) -> ApplyResult {
+    private func applyIntentLocked(_ reason: String,
+                                   forceRestart: Bool = false) -> ApplyResult {
         let bumps = lastErrorBumps
-        let r = applyIntentInnerLocked(reason)
+        let r = applyIntentInnerLocked(reason, forceRestart: forceRestart)
         if r.ok {
             // одним захватом (ревью C-10): text+счётчик читаются вместе —
             // между двумя отдельными захватами termination-handler мог вписать
@@ -813,7 +837,8 @@ final class Supervisor {
     /// v13: перегенерировали конфиг → сравнили СТРУКТУРУ (без selector default):
     ///  • структура та же и ядро живо → только clash PUT (мгновенно, без разрывов);
     ///  • иначе → рестарт ядра с последующей доводкой выбора через PUT.
-    private func applyIntentInnerLocked(_ reason: String) -> ApplyResult {
+    private func applyIntentInnerLocked(_ reason: String,
+                                         forceRestart: Bool = false) -> ApplyResult {
         // B-2 (аудит 05.12): «Выключить полностью» не преодолимо НИ ЧЕМ
         // (:517 политика, гейт — Kit/ApplyGate). Коалесинг (:727), hotRetry (:871) и bounce-цепочки
         // входят сюда из asyncAfter с задержкой: если на огне mode уже .off,
@@ -845,7 +870,9 @@ final class Supervisor {
         }
         let running = runningBoxPid() != 0
         let booting = running && Date().timeIntervalSince(lastStart) < 8
-        if newStruct == appliedStruct, running, tunUp() || booting,
+        // P-14: forceRestart — ядро обязано перезапуститься, даже если структура
+        // конфига та же (сменилась сеть машины / ядро потеряло связность)
+        if !forceRestart, newStruct == appliedStruct, running, tunUp() || booting,
            let hot = hotApplyLocked(json: json, reason: reason, booting: booting) {
             return hot
         }
@@ -853,7 +880,7 @@ final class Supervisor {
         // заявка переносится на конец окна (конфиг перегенерится и соберёт
         // все команды). Раньше каждый sync/добавление = terminate+spawn.
         let nowD = Date()
-        if !governor.structuralRestartAllowed(at: nowD) {
+        if !forceRestart, !governor.structuralRestartAllowed(at: nowD) {
             applyQ.asyncAfter(deadline: .now() + governor.coalesce) { [weak self] in
                 _ = self?.applyIntentLocked("коалесинг")
             }
@@ -874,7 +901,9 @@ final class Supervisor {
         _ = DNSRedirectKeeper.sync(active: false, force: true, tunName: nil,
                                    tunAddress: nil, scutil: { "" })
         terminateBox()
-        killStaleBoxes()
+        // P-14: снято чужое ядро — его код выхода демону неизвестен, стор
+        // fake-IP считаем нечистым
+        if killStaleBoxes() { noteBoxStop(.killed) }
         // D-9 (аудит 05.12): очистка кэша без инкремента гена позволяла уже
         // идущему GET /proxies пройти ген-проверку (:1821) и воскресить
         // протухшие actual — инвариант «поздний ответ выбрасывается» ломался
@@ -1578,13 +1607,27 @@ final class Supervisor {
                              + DebugDump.hex(data))
         }
         let want = expectedAddr
-        for ev in RouteMessage.parse(data) where ev.matchesTun(expectedAddr: want) {
+        let events = RouteMessage.parse(data)
+        if events.contains(where: { $0.matchesTun(expectedAddr: want) }) {
             // событие только УСКОРЯЕТ решение (лаг tun-перехода 1 с → доли
             // секунды); само решение — по-прежнему за tick()/tunUp().
             // force: и в off настоящее событие будит честный снимок (G-18)
             tickNow(force: true)
-            break
+            return
         }
+        // P-14: адрес любого интерфейса появился/исчез (кабель выдернули →
+        // Wi-Fi) — повод пересмотреть отпечаток основной сети. Полный тик на
+        // чужом адресном событии не поднимаем: он дорог (pfctl, lsof), а
+        // DHCP-шторм гонял бы его без конца — пересчитываем только отпечаток
+        // (один спавн route + getifaddrs). Троттл 2 с.
+        guard events.contains(where: { $0.addresses != nil }) else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastNetworkWake) >= 2 else { return }
+        lastNetworkWake = now
+        // те же гарды, что в ветке tunUp() тика: без ядра и без tun отпечаток
+        // ничего не решает (в .off ядро не трогаем вовсе)
+        guard mode != .off, runningBoxPid() != 0, tunUp() else { return }
+        evaluateNetworkFingerprint()
     }
 
     // MARK: - залипшие сокеты (kernel route cache)
@@ -1878,7 +1921,10 @@ final class Supervisor {
                 // (дальше идёт общий P-7-флеш: mDNSResponder перечитает конфиг)
                 DNSRedirectKeeper.sync(active: true, force: true,
                                        tunName: tunName(), tunAddress: tunAddressIP(),
-                                       scutil: scutilDNSText)
+                                       scutil: scutilDNSText,
+                                       routeInterface: { [weak self] in
+                                           self?.defaultRouteInterface()
+                                       })
                 // P-7: окно тюн-дауна могло напоить mDNSResponder отказами/
                 // отравой (hijack в это время не работает) — сбрасываем
                 // системный DNS-кэш, иначе приложения ещё TTL будут жить
@@ -1896,6 +1942,11 @@ final class Supervisor {
                 flushSystemDNSCache()   // P-7: под seal туннельные роли молчали
             }
             recheckEndpointDNS()
+            // P-14: ядро держит сокеты на прежней сети — смена основного
+            // интерфейса/адреса машины требует рестарта ядра; кроме того,
+            // tun может стоять при мёртвом прямом трафике ядра
+            checkNetworkChange()
+            checkCoreConnectivity()
             // P-0: резолверы меняются с DHCP/сетью — освежаем план с троттлом
             // 60 с внутри Keeper'а (scutil спавнится только после троттла)
             ResolverRouteKeeper.sync(tunUp: true, force: false,
@@ -1904,9 +1955,12 @@ final class Supervisor {
                                      scutil: scutilDNSText)
             // P-12: смена сети/DHCP/интерфейса — освежаем правила перехвата;
             // кэш сбрасываем только если состояние реально изменилось
-            if DNSRedirectKeeper.sync(active: true, force: false,
-                                      tunName: tunName(), tunAddress: tunAddressIP(),
-                                      scutil: scutilDNSText) { flushSystemDNSCache() }
+            let redirected = DNSRedirectKeeper.sync(
+                active: true, force: false,
+                tunName: tunName(), tunAddress: tunAddressIP(),
+                scutil: scutilDNSText,
+                routeInterface: { [weak self] in self?.defaultRouteInterface() })
+            if redirected { flushSystemDNSCache() }
         } else {
             // tun мёртв: индикаторы серверов больше не доверять
             if lastTunUp {
@@ -2209,6 +2263,19 @@ final class Supervisor {
     }
 
     private func launchBoxLocked() {
+        // P-14: поколение ядра — всё, что приедет от предшественника с
+        // опозданием, уже не наш отчёт (см. noteBoxStop).
+        boxGen += 1
+        let gen = boxGen
+        // P-14: нечистое снятие предшественника — стор сбрасываем ДО старта
+        // (иначе пул откатится и раздаст занятые адреса чужим доменам).
+        if let kind = storeDirty {
+            storeDirty = nil
+            let r = FakeIPCache.delete()
+            NSLog("awgapprouterd: P-14: %@ — стор fake-IP сброшен перед стартом ядра (%@)",
+                  FakeIPCacheReset.storeResetNote(kind),
+                  r.existed ? "файл удалён" : "файла не было")
+        }
         // P-12: кэш fakeip-стора проверяем ПЕРЕД стартом ядра (битый файл =
         // FATAL на старте). Три сисколла — не тяжёлая гигиена, под lock можно.
         FakeIPCache.prepare(allowDelete: true)
@@ -2238,6 +2305,13 @@ final class Supervisor {
             self.pidLock.lock()
             if self.trackedBoxPid == Int(proc.processIdentifier) { self.trackedBoxPid = 0 }
             self.pidLock.unlock()
+            // P-14: нечистый выход — стор fake-IP сбросить перед следующим
+            // стартом. Поколение: хендлер предшественника, приехавший с
+            // опозданием, стор не пачкает — его выход уже классифицирован
+            // в terminateBox.
+            self.noteBoxStop(BoxExit.classify(
+                uncaughtSignal: proc.terminationReason == .uncaughtSignal,
+                status: proc.terminationStatus), generation: gen)
             NSLog("awgapprouterd: %@", note.log)
             // LR-27: смерть ядра — событие; тик не ждут секунду (реанимация
             // внутри тика тот же, дедуплицированный). force — снимок обязан
@@ -2259,6 +2333,9 @@ final class Supervisor {
             }
             clashGateLock.unlock()
             NSLog("awgapprouterd: box запущен pid=%d", p.processIdentifier)
+            // P-14: отпечаток сети, в которой ядро стартовало (спавн под
+            // lock нельзя — снимок едет на eventQ)
+            eventQ.async { [weak self] in self?.sampleNetworkBaseline() }
         } catch {
             lastError = "spawn box: \(error)"
             NSLog("awgapprouterd: !! %@", lastError)
@@ -2268,28 +2345,99 @@ final class Supervisor {
     private func terminateBox() {
         lock.lock()
         let p = box
+        let gen = boxGen
         box = nil
         lock.unlock()
         p?.terminationHandler = nil
-        if let p { markPlannedKill(Int(p.processIdentifier)) }   // LR-41
-        p?.terminate() // SIGTERM — ядро корректно снимает маршруты
+        var ownPid: Int32 = 0
+        if let p {
+            ownPid = p.processIdentifier
+            markPlannedKill(Int(ownPid))   // LR-41
+            p.terminate() // SIGTERM — ядро корректно снимает маршруты
+        }
         // осиротевшие box от прежних запусков демона (launchd bootout не убивает
-        // детей) — снимаем маршруты и tun у них тоже, иначе вечный mismatch
-        killOrphans()
+        // детей) — снимаем маршруты и tun у них тоже, иначе вечный mismatch.
+        // Своё ядро повторным SIGTERM не трогаем: оно уже снято выше.
+        let report = killOrphans(excluding: ownPid)
+        // P-14: чем закончил наш box — от этого зависит судьба fakeip-стора.
+        // Ждём не дольше секунды: процесс уже мёртв (pgrep пуст), Foundation
+        // обычно уже знает об этом.
+        if let p {
+            var waited = 0
+            while p.isRunning, waited < 10 { usleep(100_000); waited += 1 }
+            if p.isRunning {
+                // выхода не дождались — считаем нечистым
+                noteBoxStop(.killed, generation: gen)
+            } else {
+                p.waitUntilExit()      // уже мёртв — мгновенно, статус готов
+                noteBoxStop(BoxExit.classify(
+                    uncaughtSignal: p.terminationReason == .uncaughtSignal,
+                    status: p.terminationStatus), generation: gen)
+            }
+        }
+        // P-14: чужие ядра (осиротевшие/усыновлённые) — их код выхода демону не
+        // принадлежит: ни terminationHandler, ни waitUntilExit. Консервативно
+        // считаем нечистыми; SIGKILL — нечистое снятие по определению.
+        if !report.termed.isEmpty || !report.killed.isEmpty { noteBoxStop(.killed) }
+    }
+
+    /// P-14: ядро закончило работу нечисто — стор fake-IP сбросить перед
+    /// следующим стартом (см. FakeIPCacheReset.mustResetStore). Лог — один раз
+    /// на серию, флаг под основным lock.
+    /// `generation` — поколение ядра, о котором отчёт: отчёт предшественника,
+    /// приехавший с опозданием (после нового запуска), игнорируется. nil —
+    /// чужое ядро, чьим поколением демон не владеет: пачкаем стор.
+    private func noteBoxStop(_ kind: BoxExit.Kind, generation: Int? = nil) {
+        guard FakeIPCacheReset.mustResetStore(kind) else { return }
+        lock.lock()
+        if let generation, generation != boxGen {
+            lock.unlock()
+            return   // отчёт предшественника — не наш
+        }
+        let already = storeDirty != nil
+        storeDirty = kind
+        lock.unlock()
+        if !already {
+            NSLog("awgapprouterd: P-14: %@ — стор fake-IP будет сброшен перед следующим стартом ядра",
+                  FakeIPCacheReset.storeResetNote(kind))
+        }
+    }
+
+    /// P-14: отчёт о снятии ядер: кому ушёл SIGTERM, кого пришлось добить.
+    private struct BoxKillReport {
+        var termed: [Int32] = []
+        var killed: [Int32] = []
     }
 
     /// убить все awgapprouter-box (осиротевших от прежних демонов тоже).
-    /// R2-13 (прогон №2) честно: путь синхронный и живёт до resume() XPC-ворот
-    /// — худший случай (зависшие в pf box-и) ≈ 4×pgrep + 2 с ожидания ≈ единицы
-    /// секунд, GUI в это время offline. Полный перенос в фон меняет порядок
-    /// boot (сироты должны быть сняты ДО первого применения) — в 1.2.0 не трогаем
-    private func killOrphans() {
-        for pid in Self.pgrepBox() { markPlannedKill(Int(pid)); kill(pid, SIGTERM) }
-        for _ in 0..<10 {
-            if Self.pgrepBox().isEmpty { break }
+    /// `excluding` — pid нашего ядра: оно уже получило SIGTERM в terminateBox,
+    /// второй раз не шлём.
+    /// R2-13 (прогон №2) честно: путь синхронный и живёт до resume() XPC-ворот.
+    /// Худший случай (ядро зависло в pf): до 8 с ожидания + спавны pgrep ≈ 9 с,
+    /// GUI в это время offline. Полный перенос в фон меняет порядок boot (сироты
+    /// должны быть сняты ДО первого применения) — в 1.2.0 не трогаем.
+    private func killOrphans(excluding ownPid: Int32 = 0) -> BoxKillReport {
+        var report = BoxKillReport()
+        report.termed = Self.pgrepBox().filter { $0 != ownPid }
+        for pid in report.termed { markPlannedKill(Int(pid)); kill(pid, SIGTERM) }
+        // P-14: ждём ЧИСТОГО выхода до 8 с (было 2 с): в Close() ядро
+        // дописывает указатель fakeip-пула в файл кэша, а 10.12 дважды
+        // сняли ядро по SIGKILL — стор после этого откатывался. Обычный
+        // выход занимает доли секунды; длинный хвост ждём только у
+        // зависшего ядра. Дедлайн — по часам, а не по числу итераций:
+        // зависший pgrep (3 с на вызов) не должен растянуть путь до минут.
+        let deadline = Date().addingTimeInterval(8)
+        while Date() < deadline {
+            if Self.pgrepBox().isEmpty { return report }
             usleep(200_000)
         }
-        for pid in Self.pgrepBox() { markPlannedKill(Int(pid)); kill(pid, SIGKILL) }
+        report.killed = Self.pgrepBox()
+        for pid in report.killed { markPlannedKill(Int(pid)); kill(pid, SIGKILL) }
+        if !report.killed.isEmpty {
+            NSLog("awgapprouterd: !! ядро не вышло по SIGTERM за 8 с — снято по SIGKILL (%@)",
+                  report.killed.map(String.init).joined(separator: ","))
+        }
+        return report
     }
 
     /// Убить box-и, порождённые не нами (после смены конфига).
@@ -2302,9 +2450,15 @@ final class Supervisor {
     /// waitUntilExit БЕЗ дедлайна (класс hang'а 28.11), а живой stale-box
     /// всё равно утопит новый box на bind (EADDRINUSE) и governor закрутит
     /// backoff — тот же killOrphans ниже на том же pgrep.
-    private func killStaleBoxes() {
-        for pid in Self.pgrepBox() { markPlannedKill(Int(pid)); kill(pid, SIGTERM) }
+    /// P-14: true — кого-то сняли. Код выхода чужого ядра демону неизвестен,
+    /// поэтому вызывающий помечает стор нечистым (консервативно).
+    @discardableResult
+    private func killStaleBoxes() -> Bool {
+        let pids = Self.pgrepBox()
+        guard !pids.isEmpty else { return false }
+        for pid in pids { markPlannedKill(Int(pid)); kill(pid, SIGTERM) }
         usleep(500_000)
+        return true
     }
 
     /// LR-41: отметка «этого box-а мы снимаем сами». TTL 5 мин (не 30 с):
@@ -2418,6 +2572,213 @@ final class Supervisor {
         return ip.isEmpty ? nil : ip
     }
 
+    // MARK: - P-14: основная сеть машины и связность ядра
+
+    /// Интерфейс основного маршрута (route -n get default); спавн — как у
+    /// остальных утилит, с вотчдогом внутри capture.
+    private func defaultRouteInterface() -> String? {
+        defaultRoute().interface
+    }
+
+    /// Один спавн route -n get default — шлюз и интерфейс сразу.
+    private func defaultRoute() -> (gateway: String?, interface: String?) {
+        DefaultRoute.parse(capture("/sbin/route", ["-n", "get", "default"]))
+    }
+
+    /// IPv4-адреса интерфейса без префикса, отсортированные — вторая половина
+    /// отпечатка сети. Берём ВСЕ, а не первый: на интерфейсе может висеть
+    /// несколько адресов, и смена второго для ядра так же важна.
+    private func ipv4Addresses(of interface: String) -> [String] {
+        var ifaddrsPtr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddrsPtr) == 0 else { return [] }
+        defer { freeifaddrs(ifaddrsPtr) }
+        var out: [String] = []
+        var p = ifaddrsPtr
+        while let cur = p {
+            defer { p = cur.pointee.ifa_next }
+            guard let sa = cur.pointee.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET),
+                  let name = cur.pointee.ifa_name, String(cString: name) == interface
+            else { continue }
+            var host = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            let ok = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { sin in
+                inet_ntop(AF_INET, &sin.pointee.sin_addr, &host,
+                          socklen_t(INET_ADDRSTRLEN)) != nil
+            }
+            if ok { out.append(String(cString: host)) }
+        }
+        return out.sorted()
+    }
+
+    /// Отпечаток основной сети: интерфейс + его IPv4-адреса + шлюз. Шлюз тоже
+    /// часть отпечатка: та же подсеть на том же интерфейсе через другой роутер
+    /// для ядра — тоже новая сеть. nil — маршрута нет или на интерфейсе нет
+    /// IPv4 (сеть в переходе): решение откладываем до следующего тика.
+    private func currentNetworkFingerprint() -> String? {
+        let route = defaultRoute()
+        guard let iface = route.interface else { return nil }
+        let addrs = ipv4Addresses(of: iface)
+        guard !addrs.isEmpty else { return nil }
+        return "\(iface)/\(addrs.joined(separator: ","))/\(route.gateway ?? "-")"
+    }
+
+    private func sampleNetworkBaseline() {
+        if let fp = currentNetworkFingerprint() { networkFP = fp }
+    }
+
+    /// P-14: ядро держит сокеты на сети, в которой стартовало. 10.12 после
+    /// перехода с кабеля на Wi-Fi (en8 → en0, 192.168.1.46 → .52) адрес tun
+    /// остался на месте, а весь прямой трафик ядра падал с network is
+    /// unreachable — до перезапуска ядра. Смена отпечатка → рестарт.
+    /// Общая точка и для тика (троттл 2 с), и для чужого адресного события
+    /// PF_ROUTE (полный тик на нём не поднимаем).
+    private func checkNetworkChange() {
+        let now = Date()
+        guard now.timeIntervalSince(lastNetworkCheck) >= 2 else { return }
+        lastNetworkCheck = now
+        evaluateNetworkFingerprint()
+    }
+
+    private func evaluateNetworkFingerprint() {
+        let now = Date()
+        guard let fp = currentNetworkFingerprint() else { return }
+        if networkFP.isEmpty { networkFP = fp; return }
+        guard fp != networkFP else {
+            // сеть не менялась дольше потолка backoff-а — вернуть его к базе
+            governor.networkStable(at: now)
+            return
+        }
+        guard governor.tryFireNetworkRestart(at: now) else {
+            Self.noteOnce("net-change-backoff",
+                          "P-14: основная сеть сменилась, но рестарт ядра на паузе backoff")
+            return
+        }
+        NSLog("awgapprouterd: P-14: основная сеть сменилась (%@ → %@) — перезапускаю ядро",
+              networkFP, fp)
+        networkFP = fp
+        applyQ.async { [weak self] in
+            _ = self?.applyIntentLocked("смена основной сети", forceRestart: true)
+        }
+    }
+
+    /// P-14: tun может стоять при мёртвом прямом трафике ядра (см.
+    /// checkNetworkChange). Зонд связности через direct — страховка на случай,
+    /// когда отпечаток сети не менялся. Сам зонд едет на probeQ: сетевые
+    /// таймауты не должны задерживать тик.
+    private func checkCoreConnectivity() {
+        let now = Date()
+        guard now >= nextConnProbe, !probeInFlight else { return }
+        // ядро только поднимается — зонд не показатель
+        guard runningBoxPid() != 0, now.timeIntervalSince(lastStart) >= 15 else {
+            nextConnProbe = now.addingTimeInterval(15)
+            return
+        }
+        probeInFlight = true
+        let iface = defaultRouteInterface()
+        probeQ.async { [weak self] in
+            guard let self else { return }
+            let coreOK = self.coreReachesInternet()
+            let hostOK = coreOK ? false : self.hostReachesInternet(via: iface)
+            self.eventQ.async { self.applyConnectivity(coreOK: coreOK, hostOK: hostOK) }
+        }
+    }
+
+    /// Зонд связности ядра: delay-тест через direct — тот самый прямой путь
+    /// ядра, который отдавал network is unreachable. Ответ ядра с delay
+    /// означает, что ядро достучалось до интернета. В этой сборке параметр
+    /// url игнорируется: тест всегда ходит на www.gstatic.com:443 через DNS
+    /// роутера (живая проверка 10.12: {"delay":238}) — важно лишь, что прямой
+    /// исходящий путь ядра жив.
+    private func coreReachesInternet() -> Bool {
+        let path = "/proxies/direct/delay"
+            + "?url=http%3A%2F%2Fclients3.google.com%2Fgenerate_204&timeout=4000"
+        guard let body = clashAPIGet(path, recvTimeout: 6) else { return false }
+        return DiagnosticsBundle.parseDelay(json: body) != nil
+    }
+
+    /// Может ли МАШИНА (в обход нашего tun) достучаться до интернета: TCP до
+    /// IP-литералов с привязкой сокета к физическому интерфейсу. DNS не
+    /// используется — при активном перехвате он шёл бы через ядро.
+    private func hostReachesInternet(via interface: String?) -> Bool {
+        guard let interface, !interface.isEmpty else { return false }
+        let idx = if_nametoindex(interface)
+        guard idx != 0 else { return false }
+        for target in Self.hostProbeTargets
+        where tcpConnect(host: target.host, port: target.port, ifIndex: idx, timeout: 1.5) {
+            return true
+        }
+        return false
+    }
+
+    private static let hostProbeTargets: [(host: String, port: UInt16)] = [
+        ("1.1.1.1", 443), ("8.8.8.8", 443),
+    ]
+
+    /// Неблокирующий connect с дедлайном; сокет привязан к интерфейсу
+    /// (IP_BOUND_IF), поэтому трафик идёт мимо нашего tun.
+    private func tcpConnect(host: String, port: UInt16, ifIndex: UInt32,
+                            timeout: TimeInterval) -> Bool {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var ifidx = ifIndex
+        _ = setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &ifidx,
+                       socklen_t(MemoryLayout<UInt32>.size))
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = in_port_t(port).bigEndian
+        guard inet_pton(AF_INET, host, &addr.sin_addr) == 1 else { return false }
+        let flags = fcntl(fd, F_GETFL, 0)
+        _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        let rc = withUnsafePointer(to: &addr) { p in
+            p.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        if rc == 0 { return true }
+        guard errno == EINPROGRESS else { return false }
+        var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+        guard poll(&pfd, 1, Int32(timeout * 1000)) > 0 else { return false }
+        var err: Int32 = 0
+        var len = socklen_t(MemoryLayout<Int32>.size)
+        guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 else { return false }
+        return err == 0
+    }
+
+    /// Решение по зонду связности (eventQ): чистая политика ConnectivityWatch
+    /// плюс governor — рестарт не чаще, чем раз в 30…300 с.
+    private func applyConnectivity(coreOK: Bool, hostOK: Bool) {
+        probeInFlight = false
+        let now = Date()
+        switch connWatch.observe(coreOK: coreOK, hostOK: hostOK) {
+        case .healthy:
+            nextConnProbe = now.addingTimeInterval(30)
+            governor.connectivityConfirmed(at: now)
+        case .networkDown:
+            nextConnProbe = now.addingTimeInterval(30)
+            Self.noteOnce("conn-network-down",
+                          "P-14: ядро не видит сеть, но и машина без сети — рестарт ядра не поможет")
+        case .suspect:
+            nextConnProbe = now.addingTimeInterval(8)
+            NSLog("awgapprouterd: P-14: ядро не видит сеть при живой сети машины (%d/%d) — подтверждаю",
+                  connWatch.failures, connWatch.required)
+            // контрольный тик через 10 с: три подтверждения быстрее, чем
+            // ждать healthy-heartbeat 30 с
+            eventQ.asyncAfter(deadline: .now() + 10) { [weak self] in self?.tickNow() }
+        case .restartCore:
+            nextConnProbe = now.addingTimeInterval(30)
+            connWatch.reset()
+            guard governor.tryFireConnectivityRestart(at: now) else {
+                Self.noteOnce("conn-restart-backoff",
+                              "P-14: ядро не видит сеть, но рестарт на паузе backoff")
+                return
+            }
+            lastError = "ядро не видит сеть — перезапускаю"
+            NSLog("awgapprouterd: P-14: ядро не видит сеть при живой сети машины — перезапускаю ядро")
+            applyQ.async { [weak self] in
+                _ = self?.applyIntentLocked("ядро не видит сеть", forceRestart: true)
+            }
+        }
+    }
     /// P-0: снимок IP эндпоинтов WG (host-route на эндпоинт = петля рукопожатия).
     private func endpointIPs() -> [String] {
         usedLock.withLock { Array(usedIPs.values) }
@@ -2504,13 +2865,7 @@ public enum Gateway {
         p.waitUntilExit()
         try? out.fileHandleForReading.close()
         try? out.fileHandleForWriting.close()
-        for line in txt.split(separator: "\n") {
-            let parts = line.split(separator: ":", maxSplits: 1).map {
-                $0.trimmingCharacters(in: .whitespaces)
-            }
-            if parts.count == 2 && parts[0] == "gateway" { return parts[1] }
-        }
-        return nil
+        return DefaultRoute.parse(txt).gateway
     }
 }
 

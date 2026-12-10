@@ -20,6 +20,7 @@ enum DNSRedirectKeeper {
     private static var applied: [String] = []
     private static var lastSync = Date.distantPast
     private static var notedNoInterface = false
+    private static var notedFallback = false
 
     /// Бут: снять правила перехвата, оставшиеся от прошлой жизни демона
     /// (crash/SIGTERM/stop launchd не дают процессу убраться самому).
@@ -39,7 +40,8 @@ enum DNSRedirectKeeper {
     /// (mDNSResponder перечитает конфигурацию).
     @discardableResult
     static func sync(active: Bool, force: Bool = false, tunName: String?,
-                     tunAddress: String?, scutil: () -> String) -> Bool {
+                     tunAddress: String?, scutil: () -> String,
+                     routeInterface: () -> String? = { nil }) -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard active, let tun = tunName, let addr = tunAddress,
               !tun.isEmpty, !addr.isEmpty else {
@@ -55,7 +57,20 @@ enum DNSRedirectKeeper {
         }
         lastSync = Date()
         let g = DNSRedirectPlan.globalResolver(scutilText: text)
-        guard let primary = g.interface else {
+        // P-14: без if_index сокет резолвера не привязан к известному
+        // интерфейсу — берём интерфейс основного маршрута: пакеты к
+        // резолверу всё равно уходят через него (10.12 на en0 после перехода
+        // с кабеля перехват не применялся вовсе — DNS машины шёл мимо ядра).
+        var primary = g.interface
+        if primary == nil, let fallback = routeInterface(), !fallback.isEmpty {
+            primary = fallback
+            if !notedFallback {
+                notedFallback = true
+                NSLog("awgapprouterd: в scutil --dns нет if_index — перехват DNS строим "
+                      + "на интерфейсе маршрута по умолчанию (%@)", fallback)
+            }
+        }
+        guard let primary else {
             if !notedNoInterface {
                 notedNoInterface = true
                 NSLog("awgapprouterd: !! в scutil --dns нет if_index глобального резолвера — перехват DNS не применяем")

@@ -102,6 +102,68 @@ final class BackoffTests: XCTestCase {
         XCTAssertTrue(g.tryFireCrashRestart(at: t(5)))
     }
 
+    // MARK: RestartGovernor — P-14 (смена сети, потеря связности)
+
+    func testNetworkRestartBackoff() {
+        var g = RestartGovernor()
+        XCTAssertTrue(g.tryFireNetworkRestart(at: t(0)))
+        XCTAssertFalse(g.tryFireNetworkRestart(at: t(1)), "флап сети — один рестарт на окно")
+        XCTAssertTrue(g.tryFireNetworkRestart(at: t(5)))      // база 5
+        XCTAssertFalse(g.tryFireNetworkRestart(at: t(14)))
+        XCTAssertTrue(g.tryFireNetworkRestart(at: t(15)))     // окно 10
+    }
+
+    func testConnectivityRestartBackoffAndConfirmReset() {
+        // связность: база 30, после второго огня окно 60
+        var g = RestartGovernor()
+        XCTAssertTrue(g.tryFireConnectivityRestart(at: t(0)))
+        XCTAssertFalse(g.tryFireConnectivityRestart(at: t(29)))
+        XCTAssertTrue(g.tryFireConnectivityRestart(at: t(30)))
+        XCTAssertFalse(g.tryFireConnectivityRestart(at: t(89)))
+        // связность подтверждена зондом — backoff связности возвращается к базе
+        g.connectivityConfirmed(at: t(90))
+        XCTAssertTrue(g.tryFireConnectivityRestart(at: t(90)))
+        XCTAssertFalse(g.tryFireConnectivityRestart(at: t(119)))
+        XCTAssertTrue(g.tryFireConnectivityRestart(at: t(120)), "снова база 30, не 120")
+        // и НЕ трогает сетевой: два огня дали окно 10 с (последний — t(5));
+        // при сбросе к базе 5 с оно истекло бы уже на 7-й секунде
+        var n = RestartGovernor()
+        XCTAssertTrue(n.tryFireNetworkRestart(at: t(0)))           // окно 5
+        XCTAssertTrue(n.tryFireNetworkRestart(at: t(5)))           // окно 10
+        n.connectivityConfirmed(at: t(12))
+        XCTAssertFalse(n.tryFireNetworkRestart(at: t(12)),
+                       "подтверждение связности НЕ сбрасывает сетевой backoff: "
+                       + "иначе флап сети с периодом 10–30 с не дошёл бы до потолка")
+        XCTAssertTrue(n.tryFireNetworkRestart(at: t(15)))          // окно 10 истекло
+    }
+
+    /// P-14: сетевой backoff возвращается к базе только после тишины дольше
+    /// потолка (60 с); флап чаще потолка продолжает удваивать окно
+    func testNetworkBackoffResetsOnlyAfterQuietWindow() {
+        var g = RestartGovernor()
+        XCTAssertTrue(g.tryFireNetworkRestart(at: t(0)))      // окно 5
+        XCTAssertTrue(g.tryFireNetworkRestart(at: t(5)))      // окно 10
+        g.networkStable(at: t(20))                            // 15 с тишины < 60
+        XCTAssertTrue(g.tryFireNetworkRestart(at: t(20)))     // окно 10 истекло
+        XCTAssertFalse(g.tryFireNetworkRestart(at: t(39)),
+                       "тишина короче потолка не сбрасывает backoff: окно удвоилось до 20")
+        XCTAssertTrue(g.tryFireNetworkRestart(at: t(40)))     // окно 20
+        g.networkStable(at: t(105))                           // 65 с тишины > 60
+        XCTAssertTrue(g.tryFireNetworkRestart(at: t(105)),
+                      "после тишины дольше потолка — снова база 5")
+        XCTAssertFalse(g.tryFireNetworkRestart(at: t(109)))   // 4 < 5
+        XCTAssertTrue(g.tryFireNetworkRestart(at: t(110)))    // база 5, не 40
+    }
+
+    func testNetworkAndConnectivityAreIndependent() {
+        var g = RestartGovernor()
+        XCTAssertTrue(g.tryFireNetworkRestart(at: t(0)))
+        XCTAssertTrue(g.tryFireConnectivityRestart(at: t(0)),
+                      "разные причины рестарта не блокируют друг друга")
+        XCTAssertFalse(g.tryFireNetworkRestart(at: t(1)))
+        XCTAssertFalse(g.tryFireConnectivityRestart(at: t(1)))
+    }
+
     func testCrashBackoffSeparateInstance() {
         // watchdog «box мёртв»: база 5, окна 5 → 10 → 20 → 40 → 60 (потолок)
         var b = Backoff(base: 5, ceiling: 60)

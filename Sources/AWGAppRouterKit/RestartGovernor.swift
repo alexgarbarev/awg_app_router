@@ -43,6 +43,12 @@ public final class RestartGovernor {
     public private(set) var bounce = Backoff(base: 10, ceiling: 300)
     /// watchdog «box умер»: первая реакция через 5 с (как было), краш-петля — до 60 с
     public private(set) var crash = Backoff(base: 5, ceiling: 60)
+    /// P-14: рестарт по смене основного интерфейса/адреса машины (ядро
+    /// держит сокеты на прежнем): 5 → 10 → … 60 с
+    public private(set) var network = Backoff(base: 5, ceiling: 60)
+    /// P-14: рестарт по потере связности ядра при живой сети машины:
+    /// 30 → 60 → … 300 с (реже — сбой может быть не в ядре)
+    public private(set) var connectivity = Backoff(base: 30, ceiling: 300)
     private let lk = NSLock()
     private var lastStructural = Date.distantPast
 
@@ -84,5 +90,38 @@ public final class RestartGovernor {
         guard crash.allowed(at: now) else { return false }
         crash.fire(at: now)
         return true
+    }
+
+    /// P-14: сменилась основная сеть машины — один рестарт ядра на окно
+    /// backoff'а (флап Wi-Fi ↔ кабель не должен крутить ядро без конца).
+    public func tryFireNetworkRestart(at now: Date) -> Bool {
+        lk.lock(); defer { lk.unlock() }
+        guard network.allowed(at: now) else { return false }
+        network.fire(at: now)
+        return true
+    }
+
+    /// P-14: ядро не видит сеть при живой сети машины — см. tryFireBounce
+    public func tryFireConnectivityRestart(at now: Date) -> Bool {
+        lk.lock(); defer { lk.unlock() }
+        guard connectivity.allowed(at: now) else { return false }
+        connectivity.fire(at: now)
+        return true
+    }
+
+    /// P-14: связность ядра подтверждена зондом — backoff связности к базе.
+    /// Сетевой НЕ трогаем: иначе флап Wi-Fi ↔ кабель с периодом 10–30 с
+    /// никогда не дошёл бы до потолка (зонд между флопами подтверждал бы
+    /// связность и сбрасывал окно) — см. networkStable(at:).
+    public func connectivityConfirmed(at now: Date) {
+        lk.lock(); connectivity.reset(); lk.unlock()
+    }
+
+    /// P-14: сеть не менялась дольше потолка backoff'а — вернуть его к базе.
+    /// Пока флап чаще потолка, окно продолжает удваиваться (5 → 10 → … 60 с).
+    public func networkStable(at now: Date) {
+        lk.lock()
+        if now.timeIntervalSince(network.last) >= network.ceiling { network.reset() }
+        lk.unlock()
     }
 }
