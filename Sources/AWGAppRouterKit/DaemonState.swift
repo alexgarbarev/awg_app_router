@@ -256,7 +256,7 @@ public struct DaemonState: Codable {
             + "|" + listRoutes.map { "\($0.selector)>\($0.actual)" }.joined(separator: ",")
             + "|\(mode.rawValue)|tun=\(tunUp)|sealed=\(sealed)|err=\(lastError)"
             + "|glob=\(globalChoice)>\(globalActual)|verbose=\(verboseLogging)"
-            + "|dnsint=\(dnsIntercept)|fakeip=\(routerFakeIP)"
+            + "|dnsint=\(dnsIntercept)|fakeip=\(routerFakeIP)|faked=\(routerFakeIPDetail)"
     }
 
     public func server(_ id: String) -> ServerState? {

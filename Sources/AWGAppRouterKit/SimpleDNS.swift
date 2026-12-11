@@ -25,13 +25,19 @@ public enum SimpleDNS {
     }
 
     private static func isAllowedLabelChar(_ c: Character) -> Bool {
-        c.isLetter || c.isNumber || c == "-" || c == "_"
+        // ТОЛЬКО ASCII: длина метки считается по символам, а в пакет идёт UTF-8 —
+        // не-ASCII буква (isLetter пропускает кириллицу) родила бы packet с
+        // length-байтом меньше тела (ревью V21-07)
+        c.isASCII && (c.isLetter || c.isNumber || c == "-" || c == "_")
     }
 
     /// Адреса A-записей из ANSWER. RCODE≠0 или битые заголовки → []. Уже
     /// разобранные записи сохранются, если хвост сообщения обрезан.
-    public static func parseARecords(_ msg: [UInt8]) -> [String] {
+    /// expectedID — TXID нашего запроса: чужой/запоздалый пакет (V21-08) не
+    /// должен кормить вердикт; nil — не сверять (только для чистых тестов).
+    public static func parseARecords(_ msg: [UInt8], expectedID: UInt16? = nil) -> [String] {
         guard msg.count > 12 else { return [] }
+        if let id = expectedID, (Int(msg[0]) << 8 | Int(msg[1])) != Int(id) { return [] }
         let flags = (Int(msg[2]) << 8) | Int(msg[3])
         guard flags & 0x000F == 0, flags & 0x8000 != 0 else { return [] }   // ответ, rcode=0
         let qd = (Int(msg[4]) << 8) | Int(msg[5])

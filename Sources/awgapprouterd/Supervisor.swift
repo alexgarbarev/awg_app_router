@@ -159,6 +159,10 @@ final class Supervisor {
     /// не может подменить то, что не резолвит; имена же (dns.google) сами
     /// прошли бы через лгуна
     static let routerHonestResolvers = ["8.8.8.8", "1.1.1.1"]
+    /// V21-05 (ревью 11.12): своя сериальная очередь — худший случай детектора
+    /// (4 резолвера × 3 с таймаут + два getaddrinfo) не должен затыкать
+    /// коннективити-зонды P-14/15/16 на probeQ
+    private let routerProbeQ = DispatchQueue(label: "awgapprouter.routerprobe", qos: .utility)
     /// P-14: предшественник снят нечисто — стор fake-IP сбросить перед стартом.
     /// Пишут terminationHandler и terminateBox, читает launchBoxLocked — под
     /// основным lock (как sealed).
@@ -979,8 +983,14 @@ final class Supervisor {
         // P-12: структурный рестарт — tun на миг исчезнет; перехват DNS
         // снимаем ДО остановки ядра, иначе DNS машины ушёл бы в исчезнувший
         // интерфейс. Вернёт его тик, когда tun поднимется снова.
-        _ = DNSRedirectKeeper.sync(active: false, force: true, tunName: nil,
-                                   tunAddress: nil, scutil: { "" })
+        // V21-10 (ревью 11.12): неудачу пишем в журнал — тик с флагом OFF
+        // повторит снятие (keeper держит applied при отказе, F-2), но без
+        // строки в логе «правило пережило рестарт» было бы невидимо
+        if !DNSRedirectKeeper.sync(active: false, force: true, tunName: nil,
+                                   tunAddress: nil, scutil: { "" }) {
+            NSLog("awgapprouterd: v21: снятие DNS-перехвата перед реструктуризацией "
+                  + "не прошло — повторит тик")
+        }
         terminateBox()
         // P-14: снято чужое ядро — его код выхода демону неизвестен, стор
         // fake-IP считаем нечистым
@@ -2914,14 +2924,22 @@ final class Supervisor {
         lock.lock(); let epoch = probeEpoch; lock.unlock()
         let hosts = Self.routerProbeHosts
         let resolvers = Self.routerHonestResolvers
-        probeQ.async { [weak self] in
+        // V21-04 (ревью 11.12): «честный» UDP/53 привязываем к интерфейсу
+        // маршрута по умолчанию (не utun): иначе при гонке (маршрут уехал в
+        // tun между проверкой и пробой) запрос уйдёт через туннель — и
+        // подтвердит сам себя. На utun-маршруте не привязываем: проба на
+        // «direct»-сценарии всё равно идёт мимо туннеля, а связывание с tun
+        // убило бы зонд вовсе
+        let iface = defaultRouteInterface()
+        routerProbeQ.async { [weak self] in
             guard let self else { return }
             // «честный» ответ резолвера — один на все домены (первый, что
             // ответил; оба литерала идут мимо роутерского резолвера)
             var honest: [String: [String]] = [:]
             for name in hosts {
                 for r in resolvers {
-                    if let ips = self.dnsQueryA(resolver: r, name: name), !ips.isEmpty {
+                    if let ips = self.dnsQueryA(resolver: r, name: name, bindInterface: iface),
+                       !ips.isEmpty {
                         honest[name] = ips
                         break
                     }
@@ -2944,11 +2962,15 @@ final class Supervisor {
                 self.routerProbeBusy = false
                 // смена ядра в полёте — вердикт относился к прежней сети/ядру
                 self.lock.lock(); let sameCore = (self.probeEpoch == epoch); self.lock.unlock()
-                self.nextRouterProbe = Date().addingTimeInterval(Self.routerProbeInterval)
                 guard sameCore else {
+                    // V21-06 (ревью 11.12): выброшенную пробу НЕ заносим в
+                    // десяти-minute мораторий — после рестарта ядра данные
+                    // протухли, повтор нужен скоро (15 с — антишторм)
+                    self.nextRouterProbe = Date().addingTimeInterval(15)
                     NSLog("awgapprouterd: v21: проба роутера прилетела после смены ядра — отброшена")
                     return
                 }
+                self.nextRouterProbe = Date().addingTimeInterval(Self.routerProbeInterval)
                 self.routerProbeLock.lock()
                 let changed = self.routerFakeIPHitStorage != hit
                     || self.routerFakeIPDetailStorage != detail
@@ -2974,11 +2996,12 @@ final class Supervisor {
 
     /// DNS/UDP A-запрос к резолверу-литералу с дедлайном; nil/пусто — неудача.
     /// Никакого системного резолва: адрес цели — литерал, цикл «логин через
-    /// лжеца» исключён конструкцией.
-    private func dnsQueryA(resolver: String, name: String) -> [String]? {
-        let payload = SimpleDNS.query(id: UInt16(truncatingIfNeeded:
-                                                     Int(Date().timeIntervalSince1970 * 1000)),
-                                      name: name)
+    /// лжеца» исключён конструкцией. bindInterface — IP_BOUND_IF для обхода
+    /// нашего tun (V21-04); TXID случаен и сверяется в ответе (V21-08).
+    private func dnsQueryA(resolver: String, name: String,
+                           bindInterface: String?) -> [String]? {
+        let id = UInt16.random(in: .min ... .max)
+        let payload = SimpleDNS.query(id: id, name: name)
         guard !payload.isEmpty else { return nil }
         let fd = socket(AF_INET, SOCK_DGRAM, 0)
         guard fd >= 0 else { return nil }
@@ -2986,6 +3009,14 @@ final class Supervisor {
         var tv = timeval(tv_sec: 3, tv_usec: 0)
         _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        if let iface = bindInterface, !iface.hasPrefix("utun"), !iface.hasPrefix("ipsec"),
+           !iface.hasPrefix("tun") {
+            var idx = UInt32(if_nametoindex(iface))
+            if idx > 0 {
+                _ = setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &idx,
+                               socklen_t(MemoryLayout<UInt32>.size))
+            }
+        }
         var addr = sockaddr_in()
         addr.sin_family = sa_family_t(AF_INET)
         addr.sin_port = in_port_t(53).bigEndian
@@ -3002,7 +3033,7 @@ final class Supervisor {
         var reply = [UInt8](repeating: 0, count: 1500)
         let n = recv(fd, &reply, reply.count, 0)
         guard n > 12 else { return nil }
-        return SimpleDNS.parseARecords(Array(reply[0..<n]))
+        return SimpleDNS.parseARecords(Array(reply[0..<n]), expectedID: id)
     }
 
     /// Неблокирующий connect с дедлайном; сокет привязан к интерфейсу

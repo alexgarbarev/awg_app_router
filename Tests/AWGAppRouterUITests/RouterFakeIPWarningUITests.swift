@@ -71,6 +71,23 @@ final class RouterFakeIPWarningUITests: XCTestCase {
         XCTAssertNotNil(GlobalHint.routerFakeIPWarning(dnsIntercept: false, routerFakeIP: true))
     }
 
+    /// V21-02/03 (ревью 11.12): смена только детали вердикта обязана доходить
+    /// до GUI и перекрашивать тултип (сигнатура перерисовки ряда не слепа к detail)
+    func testTooltipRefreshOnDetailOnlyChange() {
+        let (win, vc) = makeWindow()
+        defer { win.close() }
+        func snap(_ g: Int, _ d: String) -> DaemonState {
+            DaemonState(generation: g, bootID: "test", boxRunning: true, tunUp: true,
+                        globalChoice: "direct", globalActual: "direct",
+                        routerFakeIP: true, routerFakeIPDetail: d)
+        }
+        vc.applyStatus(snap(1, "github.com: 198.18.0.7"))
+        XCTAssertEqual(vc.routerFakeRowProbe.tooltip, "Проверка: github.com: 198.18.0.7")
+        vc.applyStatus(snap(2, "cloudflare.com: 198.19.0.4"))
+        XCTAssertEqual(vc.routerFakeRowProbe.tooltip, "Проверка: cloudflare.com: 198.19.0.4",
+                       "сигнатура ряда не видит detail — тултип протух")
+    }
+
     func testSettingsCheckboxWired() {
         _ = NSApplication.shared
         SettingsWindow.shared.build()

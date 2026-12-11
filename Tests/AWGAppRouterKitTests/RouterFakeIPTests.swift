@@ -36,6 +36,12 @@ final class RouterFakeIPTests: XCTestCase {
         XCTAssertNotEqual(DaemonState(routerFakeIP: true).fingerprint,
                           DaemonState(routerFakeIP: false).fingerprint,
                           "предупреждение обязано перепубликовывать снимок")
+        // V21-02 (ревью 11.12): смена ОДНОЙ детали вердикта — видимое событие
+        // (тултип ворнинга), fingerprint обязан его пропустить наружу
+        XCTAssertNotEqual(
+            DaemonState(routerFakeIP: true, routerFakeIPDetail: "github.com: 198.18.0.7").fingerprint,
+            DaemonState(routerFakeIP: true, routerFakeIPDetail: "cloudflare.com: 198.19.0.4").fingerprint,
+            "detail не в fingerprint — publishIfChanged глотает обновление тултипа")
     }
 
     // ---- селектор XPC v21 ----
@@ -115,6 +121,22 @@ final class RouterFakeIPTests: XCTestCase {
         XCTAssertTrue(SimpleDNS.query(id: 1, name: String(repeating: "a", count: 64)).isEmpty,
                       "метка >63 — не строим вовсе")
         XCTAssertTrue(SimpleDNS.query(id: 1, name: "a..b").isEmpty, "пустая метка")
+        // V21-07 (ревью 11.12): метку считаем по Character, а в_wire_ идёт
+        // UTF-8 — не-ASCII буквы (isLetter true для кириллицы) родили бы
+        // packet с length-байтом меньше тела
+        XCTAssertTrue(SimpleDNS.query(id: 1, name: "мск.example").isEmpty,
+                      "не-ASCII имя — не строим вовсе")
+    }
+
+    func testParseRejectsForeignTransactionID() {
+        var m = SimpleDNS.query(id: 0x1234, name: "github.com")
+        m[2] |= 0x80
+        m[6] = 0; m[7] = 1
+        m += [0xC0, 0x0C, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 198, 18, 0, 7]
+        XCTAssertEqual(SimpleDNS.parseARecords(m, expectedID: 0x1234), ["198.18.0.7"])
+        // V21-08 (ревью 11.12): чужой TXID — пакет не наш (спуфинг/опоздание)
+        XCTAssertEqual(SimpleDNS.parseARecords(m, expectedID: 0x9999), [],
+                       "TXID не сверялся — вердикт мог строиться на чужом ответе")
     }
 
     func testParseASkipsCNameAndBadData() {

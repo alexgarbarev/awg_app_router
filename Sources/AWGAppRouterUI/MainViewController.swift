@@ -1443,14 +1443,19 @@ public final class MainViewController: NSViewController {
         let actual = status?.globalActual ?? ""
         // LR-33: pending — часть сигнатуры: вход/выход из окна ожидания сам
         // по себе обязан перекрашивать подсказку (снимок может не меняться)
+        // фаза/включённость из СНИМКА: без них «сервер не отвечает» залипало
+        // при зелёном статусе (рассинхрон ручного теста 30.11, шаг down→up).
+        // Вынесено в отдельное let: единое выражение сигнатуры разрасталось
+        // и упиралось в лимит тайп-чекера («unable to type-check»)
+        let srvSig = (status?.servers.map { "\($0.id):\($0.phase):\($0.enabled)" }
+            .joined(separator: ",") ?? "")
         let sig = "\(choice)|\(actual)|\(status?.mode.rawValue ?? "")|\(pending ? "⏳" : "")|"
             + store.servers.map { "\($0.id):\($0.name)" }.joined(separator: ",")
-            // фаза/включённость из СНИМКА: без них «сервер не отвечает» залипало
-            // при зелёном статусе (рассинхрон ручного теста 30.11, шаг down→up)
-            + "|" + (status?.servers.map { "\($0.id):\($0.phase):\($0.enabled)" }
-                .joined(separator: ",") ?? "")
-            // v21: флаги детектора/галочки — смена только их обязана перекрасить ряд
+            + "|" + srvSig
+            // v21: флаги детектора/галочки — смена только их обязана перекрасить
+            // ряд (V21-03: detail тоже в сигнатуре, иначе тултип протухает)
             + "|dnsint=\(status?.dnsIntercept ?? false)fake=\(status?.routerFakeIP ?? false)"
+            + "|fdet=\(status?.routerFakeIPDetail ?? "")"
         if !force, sig == globalSig { return }
         globalSig = sig
         globalPopup.removeAllItems()
