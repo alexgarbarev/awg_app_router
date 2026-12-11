@@ -5,10 +5,9 @@ import AWGAppRouterKit
 
 /// LR-25/LR-26 (GUI): первый столбец «включена» в таблицах «Приложения» и
 /// «Списки» + перетаскивание строк местами. Выключенная строка — полупрозрачная,
-/// все кликабельные поля строки (попап сервера, «Хелперы», «Дерево», «Куда»)
-/// неактивны, пока строку не включат: disabled-правило не должно выглядеть
-/// редактируемым. Drag-машина NSTableView тонкая, поэтому контракт проверяем
-/// на трёх честных уровнях: колонка+чекбокс (viewFor), дизейбл строки
+/// у приложения поля строки («Куда», «Дерево») остаются доступными: правило
+/// настраивают ДО включения (в ядро выключенное правило не попадает). Drag-машина NSTableView тонкая, поэтому контракт проверяем
+/// на трёх честных уровнях: колонка+чекбокс (viewFor), вид строки
 /// (didAdd rowView + isEnabled контролов), и логика перестановки (pasteboard
 /// провайдер + moveRow — тот же путь, по которому идёт acceptDrop).
 final class RuleToggleOrderUITests: XCTestCase {
@@ -91,9 +90,9 @@ final class RuleToggleOrderUITests: XCTestCase {
         XCTAssertTrue(Store.shared.lists[1].enabled)
     }
 
-    // MARK: выключенная строка — disabled целиком
+    // MARK: выключенная строка — полупрозрачная, поля приложения доступны
 
-    func testDisabledRowDimsAndDisablesControls() throws {
+    func testDisabledRowDimsButKeepsControlsEditable() throws {
         let t = try table(withColumn: "on")
         let onRow = NSTableRowView()
         let offRow = NSTableRowView()
@@ -102,9 +101,9 @@ final class RuleToggleOrderUITests: XCTestCase {
         XCTAssertEqual(onRow.alphaValue, 1.0, accuracy: 0.01)
         XCTAssertLessThan(offRow.alphaValue, 0.6, "выключенная строка — полупрозрачная")
         let popup = try XCTUnwrap(firstControl(NSPopUpButton.self, in: try cellFor("server", row: 1)))
-        XCTAssertFalse(popup.isEnabled, "выключенное правило недоступно для правок")
+        XCTAssertTrue(popup.isEnabled, "выключенное правило настраивают ДО включения")
         let tree = try XCTUnwrap(firstControl(NSButton.self, in: try cellFor("tree", row: 1)))
-        XCTAssertFalse(tree.isEnabled)
+        XCTAssertTrue(tree.isEnabled, "«Дерево» у выключенной строки тоже доступно")
         let livePopup = try XCTUnwrap(firstControl(NSPopUpButton.self, in: try cellFor("server", row: 0)))
         XCTAssertTrue(livePopup.isEnabled)
     }

@@ -81,8 +81,8 @@ final class GlobalRowTests: XCTestCase {
         }
         win.contentView?.layoutSubtreeIfNeeded()
         let seg = findSegment(win.contentView!)!
-        // по label: порядок вкладок менялся (LR-22), «Серверы» — последний
-        seg.selectedSegment = (0..<seg.segmentCount).first { seg.label(forSegment: $0) == "Серверы" } ?? -1
+        // по label: порядок вкладок менялся (LR-22), «Туннели» — последний
+        seg.selectedSegment = (0..<seg.segmentCount).first { seg.label(forSegment: $0) == "Туннели" } ?? -1
         _ = seg.target!.perform(seg.action!)
         win.contentView?.layoutSubtreeIfNeeded()
         return (win, vc)

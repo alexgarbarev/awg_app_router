@@ -128,7 +128,7 @@ final class WindowGeometryTests: XCTestCase {
         assertOuterInsets(win, "fresh large")
     }
 
-    /// вкладка «Серверы» (строка «Остальной трафик» + подсказка) — геометрия
+    /// вкладка «Туннели» (строка «Остальной трафик» + подсказка) — геометрия
     /// тоже никогда глазами не виделась
     func testServersTabGeometry() {
         let win = makeWindow()
@@ -144,12 +144,12 @@ final class WindowGeometryTests: XCTestCase {
             return XCTFail("сегмент вкладок не найден")
         }
         // по label, а не индексом: порядок вкладок менялся (LR-22), тест
-        // обязан переключить ИМЕННО «Серверы»
-        seg.selectedSegment = (0..<seg.segmentCount).first { seg.label(forSegment: $0) == "Серверы" } ?? -1
+        // обязан переключить ИМЕННО «Туннели»
+        seg.selectedSegment = (0..<seg.segmentCount).first { seg.label(forSegment: $0) == "Туннели" } ?? -1
         target.perform(action)
         win.contentView?.layoutSubtreeIfNeeded()
-        assertInsideContent(win, "вкладка Серверы")
-        assertOuterInsets(win, "вкладка Серверы")
+        assertInsideContent(win, "вкладка Туннели")
+        assertOuterInsets(win, "вкладка Туннели")
     }
 
     // MARK: golden кадров

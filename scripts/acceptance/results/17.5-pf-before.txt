@@ -1,0 +1,2 @@
+5:pass out quick on en8 route-to (lo0 127.0.0.1) inet proto udp from any to 192.0.2.1 port = 53 user = 65 keep state
+6:pass out quick on en8 route-to (lo0 127.0.0.1) inet proto tcp from any to 192.0.2.1 port = 53 user = 65 flags S/SA keep state

@@ -305,5 +305,19 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate {
                 reply(r.ok, r.msg)
             }
         }
+
+        // MARK: - P-13 (v20): сброс fake-IP DNS-кэша
+
+        func resetFakeIPCache(_ reply: @escaping (Bool, String) -> Void) {
+            guard authenticated else { deny(reply); return }
+            xlog("→ resetFakeIPCache")
+            // при включённой защите внутри плановый рестарт ядра (секунды) —
+            // своя очередь, userInitiated: тики и пуши не задерживаем
+            DispatchQueue.global(qos: .userInitiated).async {
+                let r = Supervisor.shared.resetFakeIPCache()
+                self.xlog("← resetFakeIPCache ok=\(r.ok) \(r.msg)")
+                reply(r.ok, r.msg)
+            }
+        }
     }
 }

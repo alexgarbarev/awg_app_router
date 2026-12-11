@@ -130,6 +130,15 @@ final class ConfigReferenceTests: XCTestCase {
                                   "\(name): route rule outbound=\(o) висячий")
                 }
             }
+            // 6. route.rules: resolve (P-12) обязан ссылаться на существующий DNS-тег
+            for r in ((obj["route"] as? [String: Any])?["rules"] as? [[String: Any]]) ?? [] {
+                if (r["action"] as? String) == "resolve" {
+                    let s = r["server"] as? String
+                    XCTAssertNotNil(s, "\(name): resolve-правило без server")
+                    XCTAssertTrue(dnsTags.contains(s ?? ""),
+                                  "\(name): resolve server=\(s ?? "?") висячий")
+                }
+            }
         }
     }
 

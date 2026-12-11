@@ -97,7 +97,7 @@ final class RuleEnableOrderTests: XCTestCase {
                 String(data: try JSONSerialization.data(withJSONObject: $0), encoding: .utf8)!
                     .contains(sub) }.count
         }
-        XCTAssertEqual(try hits(r, "A\\\\.app"), 1, "включённое правило на месте")
+        XCTAssertEqual(try hits(r, "A\\\\.app"), 2, "включённое правило на месте (resolve + route, P-12)")
         XCTAssertEqual(try hits(r, "B\\\\.app"), 0, "выключенное приложение не даёт route-правил")
         XCTAssertEqual(try hits(d, "B\\\\.app"), 0, "и dns-правил (зеркало)")
     }

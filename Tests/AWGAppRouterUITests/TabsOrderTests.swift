@@ -3,7 +3,7 @@ import XCTest
 import AWGAppRouterKit
 @testable import AWGAppRouterUI
 
-/// LR-22 (живое UX-замечание): порядок вкладок «Приложения · Списки · Серверы»
+/// LR-22 (живое UX-замечание): порядок вкладок «Приложения · Списки · Туннели»
 /// — рабочие сущности первыми, редкое управление серверами последним.
 final class TabsOrderTests: XCTestCase {
     override class func setUp() {
@@ -25,7 +25,7 @@ final class TabsOrderTests: XCTestCase {
             return XCTFail("сегмент вкладок не найден")
         }
         let labels = (0..<seg.segmentCount).map { seg.label(forSegment: $0) ?? "?" }
-        XCTAssertEqual(labels, ["Приложения", "Списки", "Серверы"],
+        XCTAssertEqual(labels, ["Приложения", "Списки", "Туннели"],
             "порядок вкладок: списки — рабочая вкладка, серверы (редкое управление) последними")
     }
 
@@ -41,7 +41,7 @@ final class TabsOrderTests: XCTestCase {
         let serversVisible = try visibleTable(withColumn: "endpoint", in: win)
         XCTAssertNotNil(serversVisible, "на последнем сегменте обязана быть таблица серверов (колонка endpoint)")
         let listsVisible = try visibleTable(withColumn: "lroute", in: win)
-        XCTAssertNil(listsVisible, "таблица списков на сегменте «Серверы» обязана быть скрыта")
+        XCTAssertNil(listsVisible, "таблица списков на сегменте «Туннели» обязана быть скрыта")
     }
 
     private func findSegment(_ v: NSView) -> NSSegmentedControl? {

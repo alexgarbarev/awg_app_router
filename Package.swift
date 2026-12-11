@@ -13,6 +13,9 @@ let package = Package(
         .executableTarget(name: "AWGAppRouter", dependencies: ["AWGAppRouterUI"]),
         .executableTarget(name: "awgapprouterd", dependencies: ["AWGAppRouterKit"]),
         .testTarget(name: "AWGAppRouterKitTests", dependencies: ["AWGAppRouterKit"]),
+        // F-2 (ревью PR #1): повтор неудачного снятия перехвата DNS — логика
+        // демона; тесты идут через швы DNSRedirectKeeper, pfctl не трогается
+        .testTarget(name: "awgapprouterdTests", dependencies: ["awgapprouterd"]),
         .testTarget(name: "AWGAppRouterUITests", dependencies: ["AWGAppRouterUI"],
                     exclude: ["Goldens"]),
     ]
