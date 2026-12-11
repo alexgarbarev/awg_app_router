@@ -85,6 +85,35 @@ public struct ConfigBuilder {
     public static let lanDomainSuffixes = ["local", "lan", "home.arpa",
                                            "localdomain", "internal",
                                            "home", "loc", "localhost"]
+    /// IPv4-литерал попадает в CIDR (свой разбор — без Foundation-Netz, чтобы
+    /// мусор и IPv6 давали false, а не исключение). Нужен детектору лживого
+    /// роутера (диапазон сверяется с routerFakeIPCIDR — общим источником).
+    public static func isRouterFakeIP(_ ip: String) -> Bool {
+        cidr4Contains(routerFakeIPCIDR, ip)
+    }
+
+    static func cidr4Contains(_ cidr: String, _ ip: String) -> Bool {
+        let c = cidr.split(separator: "/")
+        guard c.count == 2, let bits = Int(c[1]), bits >= 0, bits <= 32,
+              let addr = ipv4ToUInt32(String(c[0])),
+              let target = ipv4ToUInt32(ip) else { return false }
+        let mask: UInt32 = bits == 0 ? 0 : ~(UInt32.max >> UInt32(bits))
+        return addr & mask == target & mask
+    }
+
+    static func ipv4ToUInt32(_ s: Substring) -> UInt32? { ipv4ToUInt32(String(s)) }
+
+    static func ipv4ToUInt32(_ s: String) -> UInt32? {
+        let p = s.split(separator: ".", omittingEmptySubsequences: false)
+        guard p.count == 4, p.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isNumber) })
+        else { return nil }
+        var out: UInt32 = 0
+        for part in p {
+            guard let n = UInt32(part), n <= 255 else { return nil }
+            out = (out << 8) | n
+        }
+        return out
+    }
     /// публичный fallback, если у сервера нет внутреннего DNS (резолвится через
     /// urltest ЭТОГО сервера — «route = DNS»)
     static let publicFallbackDNS = "1.1.1.1"

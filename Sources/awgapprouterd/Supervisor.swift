@@ -142,6 +142,23 @@ final class Supervisor {
     /// до смены ядра, отбрасывается (см. probeEpoch).
     private var endpointHealth: [String: Bool] = [:]
     private let endpointLock = NSLock()
+    /// v21 детектор fake-IP роутера (фича 1): вердикт последней пробы.
+    /// Пишет продолжение пробы на eventQ, читает computeState — под
+    /// routerProbeLock (leaf). Задержку повтора и «проба в полёте» трогает
+    /// только eventQ (как connWatch), поэтому без лока.
+    private var routerFakeIPHitStorage = false
+    private var routerFakeIPDetailStorage = ""
+    private let routerProbeLock = NSLock()   // leaf: пишет eventQ, читает publish
+    private var routerProbeBusy = false      // только eventQ
+    private var nextRouterProbe = Date.distantPast   // только eventQ
+    /// период зонда: смена лжи роутера — событие редкое, 10 мин достаточно
+    static let routerProbeInterval: TimeInterval = 600
+    /// домены пробы: публичные, стабильные A-записи, живут на любом рынке
+    static let routerProbeHosts = ["github.com", "cloudflare.com"]
+    /// «честные» резолверы probes: IP-литералы (не имена!) — fake-IP роутер
+    /// не может подменить то, что не резолвит; имена же (dns.google) сами
+    /// прошли бы через лгуна
+    static let routerHonestResolvers = ["8.8.8.8", "1.1.1.1"]
     /// P-14: предшественник снят нечисто — стор fake-IP сбросить перед стартом.
     /// Пишут terminationHandler и terminateBox, читает launchBoxLocked — под
     /// основным lock (как sealed).
@@ -599,6 +616,38 @@ final class Supervisor {
         publishNow()
         return on ? "включено: после перезагрузки подключит нужные серверы сам"
                   : "выключено: после перезагрузки будет тюрьма"
+    }
+
+    /// Истина галочки «перехват системного DNS» — файл-гейт (как verbose/
+    /// автоподключение): GUI узнаёт её только из снимка.
+    var dnsInterceptOn: Bool { FileManager.default.fileExists(atPath: Paths.dnsIntercept) }
+
+    /// v21 (решение хостки 11.12): включить/выключить перехват системного DNS
+    /// (P-12 целиком). Флаг меняет конфиг СТРУКТУРНО (fakeip-сервер, правила
+    /// перехвата, resolve, cache_file) → applyIntentLocked сам перезапускает
+    /// ядро; pf-перехват поднимет/снимет ближайший тик (keeper активен только
+    /// при флаге). В тюрьме файл пишем сразу, применится при включении.
+    func setDNSIntercept(on: Bool) -> ApplyResult {
+        let fm = FileManager.default
+        if on {
+            try? Data("1".utf8).write(to: URL(fileURLWithPath: Paths.dnsIntercept))
+        } else {
+            try? fm.removeItem(atPath: Paths.dnsIntercept)
+        }
+        NSLog("awgapprouterd: перехват системного DNS: %@", on ? "ВКЛЮЧЁН" : "выключен")
+        // отказ записи (диск/права) честен через повторное чтение файла в
+        // DaemonXPC (applied = файл в запрошенном состоянии), как setAutoConnect
+        let r = applyQ.sync { [weak self] () -> ApplyResult in
+            guard let self else { return .fail("нет надзирателя") }
+            return self.applyIntentLocked("перехват DNS → \(on ? "вкл" : "выкл")")
+        }
+        // детектор больше не нужен, пока перехват включён; после выключения
+        // переспрашиваем без ожидания периода (поле трогает только eventQ)
+        if on { routerFakeIPClear() } else {
+            eventQ.async { [weak self] in self?.nextRouterProbe = .distantPast }
+            tickNow()
+        }
+        return r
     }
 
     /// «Остальной трафик» (глобальный туннель): "direct" | id сервера.
@@ -1293,7 +1342,9 @@ final class Supervisor {
                                     // structuralHash секцию log выбрасывает — флаг сам
                                     // по себе рестарт не вызывает, уровень доживёт
                                     // до ближайшей плановой перегенерации+перезапуска
-                                    boxLogDebug: FileManager.default.fileExists(atPath: Paths.diagnosticsGate))
+                                    boxLogDebug: FileManager.default.fileExists(atPath: Paths.diagnosticsGate),
+                                    // v21: галочка перехвата — истина в гейт-файле
+                                    dnsIntercept: FileManager.default.fileExists(atPath: Paths.dnsIntercept))
         computeDesiredLocked(builder: builder, apps: apps, lists: lists)
         let json = try builder.buildJSON()
         // валидация ядром во УНИКАЛЬНОМ tmp (параллельные генерации не дерутся),
@@ -1421,7 +1472,10 @@ final class Supervisor {
                            globalActual: clash.ok
                                ? (clash.now[ConfigBuilder.globalSelector] ?? "") : "",
                            verboseLogging: FileManager.default
-                               .fileExists(atPath: Paths.diagnosticsGate))
+                               .fileExists(atPath: Paths.diagnosticsGate),
+                           dnsIntercept: dnsInterceptOn,
+                           routerFakeIP: routerProbeLock.withLock { routerFakeIPHitStorage },
+                           routerFakeIPDetail: routerProbeLock.withLock { routerFakeIPDetailStorage })
     }
 
     private func publishNow() {
@@ -1997,7 +2051,7 @@ final class Supervisor {
                                          scutil: scutilDNSText)
                 // P-12: tun поднялся — уводим DNS mDNSResponder в tun правилом pf
                 // (дальше идёт общий P-7-флеш: mDNSResponder перечитает конфиг)
-                DNSRedirectKeeper.sync(active: true, force: true,
+                DNSRedirectKeeper.sync(active: dnsInterceptOn, force: true,
                                        tunName: tunName(), tunAddress: tunAddressIP(),
                                        scutil: scutilDNSText,
                                        routeInterface: { [weak self] in
@@ -2025,6 +2079,9 @@ final class Supervisor {
             // tun может стоять при мёртвом прямом трафике ядра
             checkNetworkChange()
             checkCoreConnectivity()
+            // v21: детектор fake-IP роутера (фича 1) — рядом с зондами P-14/15,
+            // решение пишется в снимок (предупреждение у «Остальной трафик»)
+            checkRouterFakeIP()
             // P-0: резолверы меняются с DHCP/сетью — освежаем план с троттлом
             // 60 с внутри Keeper'а (scutil спавнится только после троттла)
             ResolverRouteKeeper.sync(tunUp: true, force: false,
@@ -2032,9 +2089,11 @@ final class Supervisor {
                                      endpoints: endpointIPs(),
                                      scutil: scutilDNSText)
             // P-12: смена сети/DHCP/интерфейса — освежаем правила перехвата;
-            // кэш сбрасываем только если состояние реально изменилось
+            // кэш сбрасываем только если состояние реально изменилось.
+            // v21: под галочкой перехвата — при выключенном флаге sync(active:false)
+            // снимает остатки правил (no-op, когда применять нечего)
             let redirected = DNSRedirectKeeper.sync(
-                active: true, force: false,
+                active: dnsInterceptOn, force: false,
                 tunName: tunName(), tunAddress: tunAddressIP(),
                 scutil: scutilDNSText,
                 routeInterface: { [weak self] in self?.defaultRouteInterface() })
@@ -2354,6 +2413,7 @@ final class Supervisor {
         // Q-5 (ревью PR #1): здоровье эндпоинтов прежнего поколения ядра
         // сбрасываем — до первой пробы нового иконка показывала бы чужое.
         endpointLock.lock(); endpointHealth = [:]; endpointLock.unlock()
+        routerFakeIPClear()   // v21: вердикт детектора относится к прежнему ядру
         // P-14: поколение ядра — всё, что приедет от предшественника с
         // опозданием, уже не наш отчёт (см. noteBoxStop).
         boxGen += 1
@@ -2439,6 +2499,7 @@ final class Supervisor {
         // до следующей пробы иконка сервера показывала бы чужой результат
         // (тот же класс, что чинил P-15). Пишем под endpointLock, как проба.
         endpointLock.lock(); endpointHealth = [:]; endpointLock.unlock()
+        routerFakeIPClear()   // v21: вердикт детектора относится к прежнему ядру
         lock.lock()
         let p = box
         let gen = boxGen
@@ -2832,6 +2893,117 @@ final class Supervisor {
     private static let hostProbeTargets: [(host: String, port: UInt16)] = [
         ("1.1.1.1", 443), ("8.8.8.8", 443),
     ]
+
+    /// v21 (фича 1): детектор fake-IP роутера. Запускается только при
+    /// выключенном перехвате и other=direct — именно там lives кейс коллеги:
+    /// приложение резолвит через роутер, роутер даёт адрес из своего fake-пула,
+    /// SYN уходит «как раньше» к роутеру, а галочка перехвата это чинит.
+    /// Система-ответ берём getaddrinfo (то же видят приложения), «честный» —
+    /// DNS/UDP на публичные резолверы-литералы (имена резолверов не берём: их
+    /// разрешил бы тот же лгун). Пробы едут на probeQ (DNS-таймауты не держат
+    /// тик), результат относится к текущему ядру (probeEpoch, как R-2).
+    private func checkRouterFakeIP() {
+        let now = Date()
+        guard !dnsInterceptOn, !routerProbeBusy, now >= nextRouterProbe else { return }
+        // other=direct — условие хостки: при сервере в глобальном выборе
+        // fake-IP роутера всё равно уходят в туннель по SNI (P-14)
+        guard globalChoice == "direct" else { return }
+        // проба осмысленна живому ядру: без туннеля советовать галочку рано
+        guard runningBoxPid() != 0, tunUp(), now.timeIntervalSince(lastStart) >= 15 else { return }
+        routerProbeBusy = true
+        lock.lock(); let epoch = probeEpoch; lock.unlock()
+        let hosts = Self.routerProbeHosts
+        let resolvers = Self.routerHonestResolvers
+        probeQ.async { [weak self] in
+            guard let self else { return }
+            // «честный» ответ резолвера — один на все домены (первый, что
+            // ответил; оба литерала идут мимо роутерского резолвера)
+            var honest: [String: [String]] = [:]
+            for name in hosts {
+                for r in resolvers {
+                    if let ips = self.dnsQueryA(resolver: r, name: name), !ips.isEmpty {
+                        honest[name] = ips
+                        break
+                    }
+                }
+            }
+            var hit = false
+            var detail = ""
+            for name in hosts {
+                let system = EndpointResolver.allIPv4(for: name)
+                switch RouterFakeIPCheck.verdict(system: system, honest: honest[name]) {
+                case .lying(let fake, let real):
+                    hit = true
+                    if detail.isEmpty { detail = RouterFakeIPCheck.detail(domain: name,
+                                                                         system: fake, real: real) }
+                case .honest, .noData:
+                    break
+                }
+            }
+            self.eventQ.async {
+                self.routerProbeBusy = false
+                // смена ядра в полёте — вердикт относился к прежней сети/ядру
+                self.lock.lock(); let sameCore = (self.probeEpoch == epoch); self.lock.unlock()
+                self.nextRouterProbe = Date().addingTimeInterval(Self.routerProbeInterval)
+                guard sameCore else {
+                    NSLog("awgapprouterd: v21: проба роутера прилетела после смены ядра — отброшена")
+                    return
+                }
+                self.routerProbeLock.lock()
+                let changed = self.routerFakeIPHitStorage != hit
+                    || self.routerFakeIPDetailStorage != detail
+                self.routerFakeIPHitStorage = hit
+                self.routerFakeIPDetailStorage = detail
+                self.routerProbeLock.unlock()
+                if changed {
+                    NSLog("awgapprouterd: v21: детектор роутера: %@",
+                          hit ? "fake-IP замечен (\(detail))" : "чисто")
+                    self.publishIfChanged()
+                }
+            }
+        }
+    }
+
+    /// Сброс вердикта детектора (смена ядра: старт/снятие — как endpointHealth).
+    private func routerFakeIPClear() {
+        routerProbeLock.lock()
+        routerFakeIPHitStorage = false
+        routerFakeIPDetailStorage = ""
+        routerProbeLock.unlock()
+    }
+
+    /// DNS/UDP A-запрос к резолверу-литералу с дедлайном; nil/пусто — неудача.
+    /// Никакого системного резолва: адрес цели — литерал, цикл «логин через
+    /// лжеца» исключён конструкцией.
+    private func dnsQueryA(resolver: String, name: String) -> [String]? {
+        let payload = SimpleDNS.query(id: UInt16(truncatingIfNeeded:
+                                                     Int(Date().timeIntervalSince1970 * 1000)),
+                                      name: name)
+        guard !payload.isEmpty else { return nil }
+        let fd = socket(AF_INET, SOCK_DGRAM, 0)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var tv = timeval(tv_sec: 3, tv_usec: 0)
+        _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = in_port_t(53).bigEndian
+        guard inet_pton(AF_INET, resolver, &addr.sin_addr) == 1 else { return nil }
+        let sent = withUnsafePointer(to: &addr) { p in
+            p.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                payload.withUnsafeBytes { buf in
+                    sendto(fd, buf.baseAddress, buf.count, 0, sa,
+                           socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+        }
+        guard sent == payload.count else { return nil }
+        var reply = [UInt8](repeating: 0, count: 1500)
+        let n = recv(fd, &reply, reply.count, 0)
+        guard n > 12 else { return nil }
+        return SimpleDNS.parseARecords(Array(reply[0..<n]))
+    }
 
     /// Неблокирующий connect с дедлайном; сокет привязан к интерфейсу
     /// (IP_BOUND_IF), поэтому трафик идёт мимо нашего tun.

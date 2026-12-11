@@ -26,10 +26,16 @@ public final class SettingsWindow: NSObject {
     /// только в снимке; локального зеркала нет: без демона флаг бессмыслен)
     private let verboseCheck = NSButton(checkboxWithTitle: NSLocalizedString("Подробные логи (для диагностики)", comment: ""),
                                         target: nil, action: nil)
+    /// v21: перехват системного DNS (P-12 галочка, решение хостки 11.12).
+    /// Истина — гейт-файл у демона, отражается в снимке; локального зеркала
+    /// нет (без демона флаг не на что вешать).
+    private let dnsInterceptCheck = NSButton(checkboxWithTitle: NSLocalizedString("Перехватывать системный DNS (fake-IP для приложений getaddrinfo)", comment: ""),
+                                             target: nil, action: nil)
     private let daemonHint = NSTextField(wrappingLabelWithString: "")
     private let autoConnectHint = NSTextField(wrappingLabelWithString: "")
     private let guiHint = NSTextField(wrappingLabelWithString: "")
     private let verboseHint = NSTextField(wrappingLabelWithString: "")
+    private let dnsInterceptHint = NSTextField(wrappingLabelWithString: "")
     private var busy = false
 
     private let q = DispatchQueue(label: "awgapprouter.settings", qos: .userInitiated)
@@ -72,7 +78,12 @@ public final class SettingsWindow: NSObject {
         verboseCheck.font = .systemFont(ofSize: 13)
         verboseCheck.identifier = NSUserInterfaceItemIdentifier("settings-verbose")
 
-        for h in [daemonHint, autoConnectHint, guiHint, verboseHint] {
+        dnsInterceptCheck.target = self
+        dnsInterceptCheck.action = #selector(dnsInterceptToggled)
+        dnsInterceptCheck.font = .systemFont(ofSize: 13)
+        dnsInterceptCheck.identifier = NSUserInterfaceItemIdentifier("settings-dns-intercept")
+
+        for h in [daemonHint, autoConnectHint, guiHint, verboseHint, dnsInterceptHint] {
             h.font = .systemFont(ofSize: 11)
             h.textColor = .secondaryLabelColor   // динамический — сам светлеет с темой
         }
@@ -80,7 +91,8 @@ public final class SettingsWindow: NSObject {
         let stack = NSStackView(views: [daemonCheck, daemonHint,
                                          autoConnectCheck, autoConnectHint,
                                          guiCheck, guiHint,
-                                         verboseCheck, verboseHint])
+                                         verboseCheck, verboseHint,
+                                         dnsInterceptCheck, dnsInterceptHint])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 6
@@ -114,6 +126,20 @@ public final class SettingsWindow: NSObject {
                 : NSLocalizedString("После перезагрузки будет тюрьма (серверы выключены) — подключение вручную.", comment: "")
             // LR-32: подробные логи — истина только у демона (зеркала нет:
             // без демона файл-гейт некому ни создать, ни прочитать)
+            // v21: перехват системного DNS — тоже истина только в снимке.
+            // Обновляем ДО verbose-ветки: её guard !holdError рано выходит,
+            // а залипать чужой ошибкой этот чекбокс не должен.
+            if let st {
+                self.dnsInterceptCheck.isEnabled = true
+                self.dnsInterceptCheck.state = st.dnsIntercept ? .on : .off
+                if Date().timeIntervalSince(self.dnsInterceptErrorAt ?? .distantPast) >= 20 {
+                    self.dnsInterceptHint.stringValue = st.dnsIntercept
+                        ? NSLocalizedString("Включено: пока туннель жив, запросы системного резолвера идут через ядро. Приложения вне списка (curl, терминальные утилиты) получают адреса нашего fake-IP-пула и резолвятся ролью своего сервера. Включайте, если роутер сам раздаёт fake-IP или закреплённое приложение не может резолвить через туннель.", comment: "")
+                        : NSLocalizedString("Выключено: системный DNS работает как раньше, через роутер. Включите, если приложение по имени (curl, CLI) не резолвится через туннель — например, на сетях, где роутер сам раздаёт fake-IP (об этом есть предупреждение на главной).", comment: "")
+                }
+            } else {
+                self.dnsInterceptHint.stringValue = NSLocalizedString("Демон не отвечает — состояние перехвата неизвестно.", comment: "")
+            }
             let holdError = self.verboseErrorAt.map { Date().timeIntervalSince($0) < 20 } ?? false
             if let st {
                 self.verboseCheck.isEnabled = true
@@ -143,6 +169,7 @@ public final class SettingsWindow: NSObject {
         autoConnectCheck.isEnabled = !b
         guiCheck.isEnabled = !b
         verboseCheck.isEnabled = !b
+        dnsInterceptCheck.isEnabled = !b
     }
 
     // MARK: - демон
@@ -237,9 +264,35 @@ public final class SettingsWindow: NSObject {
     /// асинхронного refresh-колбэка — тот ставил generic-текст, и пользователь
     /// терял «почему». Держим ошибку 20 с: за это время refresh hint не трогает
     private var verboseErrorAt: Date?
+    /// v21: та же схема удержания ошибки, что verboseErrorAt (G-14)
+    private var dnsInterceptErrorAt: Date?
 
     /// Флаг живёт у демона (файл-гейт). Галка ничего не рвёт и не рестартит —
     /// confirm не нужен; при отказе откатываемся по снимку (refresh).
+    /// v21: галочка «перехватывать системный DNS». Переключение структурно
+    /// меняет конфиг — демон перезапустит ядро (секунды без туннеля), ждём
+    /// удлинённым бюджетом (setDNSIntercept внутри DaemonClient).
+    @objc private func dnsInterceptToggled() {
+        guard !busy else { return }
+        let wantOn = dnsInterceptCheck.state == .on
+        setBusy(true)
+        dnsInterceptHint.stringValue = wantOn
+            ? NSLocalizedString("Включаем: перезапуск ядра, несколько секунд…", comment: "")
+            : NSLocalizedString("Выключаем…", comment: "")
+        dnsInterceptErrorAt = nil
+        DaemonClient.shared.setDNSIntercept(wantOn) { [weak self] ok, msg in
+            guard let self else { return }
+            self.setBusy(false)
+            if !ok {
+                self.dnsInterceptCheck.state = wantOn ? .off : .on   // до refresh с диска
+                self.dnsInterceptHint.stringValue = msg
+                self.dnsInterceptErrorAt = Date()                    // G-14: refresh не затрёт причину
+                return
+            }
+            self.refresh()
+        }
+    }
+
     @objc private func verboseToggled() {
         guard !busy else { return }
         let wantOn = verboseCheck.state == .on

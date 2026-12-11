@@ -365,6 +365,10 @@ public final class DaemonClient {
     /// v20 (P-13): селектор resetFakeIPCache есть у демона с proto ≥ 20.
     static func supportsV20(proto: String?) -> Bool { supports(proto: proto, from: 20) }
 
+    /// v21: селектор setDNSIntercept (галочка «перехват системного DNS») есть
+    /// у демона с proto ≥ 21.
+    static func supportsV21(proto: String?) -> Bool { supports(proto: proto, from: 21) }
+
     /// Числовой гейт селектора: неизвестный/нечисловой proto — блок
     /// (урок L-1: не гадать).
     private static func supports(proto: String?, from minimum: Int) -> Bool {
@@ -435,6 +439,37 @@ public final class DaemonClient {
                 ?? settle((false, NSLocalizedString("демон недоступен", comment: "")))
         } completion: { [weak self] ok, msg in
             self?.traceGot("exportDiagnostics ok=\(ok)")
+            completion(ok, msg)
+        }
+    }
+
+    /// v21: галочка «Перехватывать системный DNS» (Настройки). Демон пишет
+    /// гейт-файл, перезапускает ядро (конфиг меняется структурно) и поднимает
+    /// или снимает pf-перехват. Ждём как resetFakeIPCache: рестарт ядра —
+    /// секунды без туннеля, плюс очередь apply.
+    func setDNSIntercept(_ on: Bool, completion: @escaping (Bool, String) -> Void) {
+        traceSend("setDNSIntercept(\(on ? "on" : "off"))")
+        guard daemonInstalled() else {
+            traceNo("setDNSIntercept: демон не установлен")
+            completion(false, NSLocalizedString("Демон не установлен", comment: ""))
+            return
+        }
+        guard Self.supportsV21(proto: cachedDaemonProto) else {
+            let m = Self.protoRefusal(proto: cachedDaemonProto)
+            if cachedDaemonProto == nil { status(from: "v21-gate") { _ in } }  // снимок подтянет proto
+            traceNo("setDNSIntercept: \(m)")
+            completion(false, m)
+            return
+        }
+        guardXPC(timeout: 45, fallback: (false, NSLocalizedString("демон не отвечает — «⟳ Обновить демон»", comment: ""))) { settle in
+            let proxy = self.connect().remoteObjectProxyWithErrorHandler { [weak self] error in
+                self?.dropConnection()
+                settle((false, Self.xpcFailureText(error.localizedDescription)))
+            } as? AWGAppRouterDaemon
+            proxy?.setDNSIntercept(on) { ok, msg in settle((ok, msg)) }
+                ?? settle((false, NSLocalizedString("демон недоступен", comment: "")))
+        } completion: { [weak self] ok, msg in
+            self?.traceGot("setDNSIntercept ok=\(ok) \(msg)")
             completion(ok, msg)
         }
     }

@@ -11,6 +11,16 @@ public enum GlobalHintTone: Sendable {
 }
 
 public enum GlobalHint {
+    /// v21 (фича 1): ворнинг у «Остального трафика» — детектор увидел fake-IP
+    /// роутера, а галочка перехвата выключена. nil — показывать нечего
+    /// (чисто / перехват уже включён / данных нет). Таблица истинности здесь,
+    /// GUI обязан только отобразить (урок 30.11).
+    public static func routerFakeIPWarning(dnsIntercept: Bool,
+                                           routerFakeIP: Bool) -> String? {
+        guard routerFakeIP, !dnsIntercept else { return nil }
+        return NSLocalizedString("⚠ Роутер раздаёт fake-IP: приложения по имени (curl, CLI) резолвятся у роутера, а не через туннель. Включите «Перехватывать системный DNS» в Настройках", comment: "")
+    }
+
     /// choice — выбор пользователя ("direct" или id сервера), actual — факт
     /// демона ("direct"|"block"|""|"srv-N"), serverName — отображаемое имя
     /// выбранного сервера (для удалённого — «удалённый сервер»), serverPhase —

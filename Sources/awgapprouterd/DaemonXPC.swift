@@ -232,6 +232,21 @@ final class DaemonXPC: NSObject, NSXPCListenerDelegate {
             }
         }
 
+        /// v21: галочка «перехват системного DNS». ok = файл-гейт на диске в
+        /// запрошенном состоянии (отказ записи → ok=false, GUI откатит чекбокс).
+        /// Внутри — структурный рестарт ядра, отвечаем нескоро; клиент ждёт
+        /// удлинённым бюджетом (applyBudget+).
+        func setDNSIntercept(_ on: Bool, reply: @escaping (Bool, String) -> Void) {
+            guard authenticated else { deny(reply); return }
+            xlog("→ setDNSIntercept(\(on ? "on" : "off"))")
+            DispatchQueue.global(qos: .userInitiated).async {
+                let r = Supervisor.shared.setDNSIntercept(on: on)
+                let applied = FileManager.default.fileExists(atPath: Paths.dnsIntercept) == on
+                self.xlog("← setDNSIntercept ok=\(applied) \(r.msg)")
+                reply(applied && r.ok, r.msg)
+            }
+        }
+
         func setGlobalTunnel(_ choice: String, reply: @escaping (Bool, String) -> Void) {
             guard authenticated else { deny(reply); return }
             xlog("→ setGlobalTunnel(\(choice))")

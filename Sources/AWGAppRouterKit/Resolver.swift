@@ -63,6 +63,37 @@ public enum EndpointResolver {
         return inet_pton(AF_INET6, s, &addr) == 1
     }
 
+    /// Все IPv4-адреса хоста одним проходом (без кэша!). Нужен детектору
+    /// fake-IP роутера: ловить надо ЛЮБОЙ адрес из fake-пула, а address(for:)
+    /// отдаёт первый и держит его 10 минут.
+    public static func allIPv4(for host: String) -> [String] {
+        let h = host.trimmingCharacters(in: .whitespaces)
+        guard !h.isEmpty else { return [] }
+        if isIPv4(h) { return [h] }
+        var hints = addrinfo(ai_flags: 0, ai_family: AF_INET, ai_socktype: SOCK_DGRAM,
+                             ai_protocol: IPPROTO_UDP, ai_addrlen: 0,
+                             ai_canonname: nil, ai_addr: nil, ai_next: nil)
+        var res: UnsafeMutablePointer<addrinfo>?
+        defer { if res != nil { freeaddrinfo(res) } }
+        var out: [String] = []
+        guard getaddrinfo(h, nil, &hints, &res) == 0 else { return [] }
+        var p = res
+        while let cur = p {
+            if cur.pointee.ai_family == AF_INET, let sa = cur.pointee.ai_addr {
+                let ip: String? = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { sin in
+                    var addr = sin.pointee.sin_addr
+                    var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                    guard inet_ntop(AF_INET, &addr, &buf,
+                                    socklen_t(INET_ADDRSTRLEN)) != nil else { return nil }
+                    return String(cString: buf)
+                }
+                if let ip, !out.contains(ip) { out.append(ip) }
+            }
+            p = cur.pointee.ai_next
+        }
+        return out
+    }
+
     /// сброс кэша (например, после смены сервера или при «не поднимается»)
     public static func flush() {
         lock.lock(); cache.removeAll(); lock.unlock()

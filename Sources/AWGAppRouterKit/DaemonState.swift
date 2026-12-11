@@ -178,6 +178,16 @@ public struct DaemonState: Codable {
     /// LR-32: включён ли подробный режим демона (файл-гейт /etc — root-only,
     /// GUI видит его только через снимок). Старый демон поля не шлёт → false
     public let verboseLogging: Bool
+    /// v21: галочка «перехват системного DNS» (истина — файл /etc, GUI видит
+    /// только здесь). Старый демон не шлёт → false.
+    public let dnsIntercept: Bool
+    /// v21: детектор заметил, что роутер раздаёт fake-IP (ответ системного
+    /// резолвера из диапазона роутерского fake-IP при other=direct).
+    /// Старый демон не шлёт → false (ни ложной тревоги, ни ложного «проверено»).
+    public let routerFakeIP: Bool
+    /// короткая дата-строка срабатывания («github.com: 198.18.0.7 → 140.82…»),
+    /// UI оборачивает её локализуемым текстом
+    public let routerFakeIPDetail: String
 
     public init(generation: Int = 0, bootID: String = "", mode: TunnelMode = .running,
                 boxRunning: Bool = false, tunUp: Bool = false, sealed: Bool = false,
@@ -186,7 +196,9 @@ public struct DaemonState: Codable {
                 autostartConnect: Bool = false,
                 daemonVersion: String = "", proto: String = "0",
                 globalChoice: String = "direct",
-                globalActual: String = "", verboseLogging: Bool = false) {
+                globalActual: String = "", verboseLogging: Bool = false,
+                dnsIntercept: Bool = false, routerFakeIP: Bool = false,
+                routerFakeIPDetail: String = "") {
         self.generation = generation; self.bootID = bootID; self.mode = mode
         self.boxRunning = boxRunning; self.tunUp = tunUp; self.sealed = sealed
         self.lastError = lastError; self.servers = servers; self.appRoutes = appRoutes
@@ -195,6 +207,8 @@ public struct DaemonState: Codable {
         self.proto = proto
         self.globalChoice = globalChoice; self.globalActual = globalActual
         self.verboseLogging = verboseLogging
+        self.dnsIntercept = dnsIntercept
+        self.routerFakeIP = routerFakeIP; self.routerFakeIPDetail = routerFakeIPDetail
     }
 
     public static let empty = DaemonState()
@@ -203,6 +217,7 @@ public struct DaemonState: Codable {
         case generation, bootID, mode, boxRunning, tunUp, sealed, lastError, servers, appRoutes
         case listRoutes
         case autostartConnect, daemonVersion, proto, globalChoice, globalActual, verboseLogging
+        case dnsIntercept, routerFakeIP, routerFakeIPDetail
     }
 
     public init(from decoder: Decoder) throws {
@@ -224,6 +239,9 @@ public struct DaemonState: Codable {
         globalChoice = (try? c.decode(String.self, forKey: .globalChoice)) ?? "direct"
         globalActual = (try? c.decode(String.self, forKey: .globalActual)) ?? ""
         verboseLogging = (try? c.decode(Bool.self, forKey: .verboseLogging)) ?? false
+        dnsIntercept = (try? c.decode(Bool.self, forKey: .dnsIntercept)) ?? false
+        routerFakeIP = (try? c.decode(Bool.self, forKey: .routerFakeIP)) ?? false
+        routerFakeIPDetail = (try? c.decode(String.self, forKey: .routerFakeIPDetail)) ?? ""
     }
 
     /// U-2 (аудит 05.12): минимальная подпись подлинности снимка. Демон
@@ -238,6 +256,7 @@ public struct DaemonState: Codable {
             + "|" + listRoutes.map { "\($0.selector)>\($0.actual)" }.joined(separator: ",")
             + "|\(mode.rawValue)|tun=\(tunUp)|sealed=\(sealed)|err=\(lastError)"
             + "|glob=\(globalChoice)>\(globalActual)|verbose=\(verboseLogging)"
+            + "|dnsint=\(dnsIntercept)|fakeip=\(routerFakeIP)"
     }
 
     public func server(_ id: String) -> ServerState? {

@@ -244,3 +244,12 @@
 "Сбросить" = "Reset";
 "Сбросить fake-IP DNS-кэш?" = "Reset fake-IP DNS cache?";
 "Будет удалён кэш ядра (fake-адреса и DNS-кэш) и сброшен системный DNS-кэш macOS, а при включённой защите — перезапущено ядро: несколько секунд без туннеля. Соединения на уже выданные fake-адреса оборвутся; приложениям с собственным кэшем может понадобиться перезапуск." = "The kernel cache (fake addresses and DNS cache) will be deleted and the macOS system DNS cache flushed; if protection is on, the kernel will be restarted — a few seconds without tunnel. Connections to already issued fake addresses will break; apps with their own cache may need a restart.";
+/* --- v21: галочка перехвата DNS + детектор fake-IP роутера --- */
+"Перехватывать системный DNS (fake-IP для приложений getaddrinfo)" = "Intercept system DNS (fake-IP for getaddrinfo apps)";
+"Включено: пока туннель жив, запросы системного резолвера идут через ядро. Приложения вне списка (curl, терминальные утилиты) получают адреса нашего fake-IP-пула и резолвятся ролью своего сервера. Включайте, если роутер сам раздаёт fake-IP или закреплённое приложение не может резолвить через туннель." = "On: while the tunnel is alive, system resolver queries go through the kernel. Apps outside the list (curl, terminal utilities) get addresses from our fake-IP pool and resolve via their server's role. Turn it on when the router itself hands out fake-IP, or when a pinned app cannot resolve through the tunnel.";
+"Выключено: системный DNS работает как раньше, через роутер. Включите, если приложение по имени (curl, CLI) не резолвится через туннель — например, на сетях, где роутер сам раздаёт fake-IP (об этом есть предупреждение на главной)." = "Off: system DNS works as before, through the router. Turn it on if an app by name (curl, CLI) cannot resolve through the tunnel — e.g. on networks where the router itself hands out fake-IP (there is a warning about it on the main screen).";
+"Демон не отвечает — состояние перехвата неизвестно." = "Daemon not responding — intercept state unknown.";
+"Включаем: перезапуск ядра, несколько секунд…" = "Enabling: kernel restart, a few seconds…";
+"Выключаем…" = "Disabling…";
+"⚠ Роутер раздаёт fake-IP: приложения по имени (curl, CLI) резолвятся у роутера, а не через туннель. Включите «Перехватывать системный DNS» в Настройках" = "⚠ Your router hands out fake-IP: apps resolving by name (curl, CLI) use the router, not the tunnel. Enable \"Intercept system DNS\" in Settings";
+"Проверка: %1@" = "Check: %1@";

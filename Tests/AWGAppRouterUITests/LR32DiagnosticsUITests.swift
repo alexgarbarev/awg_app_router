@@ -22,9 +22,9 @@ final class LR32DiagnosticsUITests: XCTestCase {
         XCTAssertFalse(DaemonClient.supportsV19(proto: "0"),
                        "неизвестный proto — тоже блок (урок L-1: не гадать)")
         XCTAssertFalse(DaemonClient.supportsV19(proto: nil), "протокол неизвестен — блок")
-        XCTAssertEqual(appRouterProtocolVersion, "20",
-                       "протокол поднят ради P-13 (resetFakeIPCache) — если упало, "
-                       + "номер сдвинули без плана")
+        XCTAssertEqual(appRouterProtocolVersion, "21",
+                       "протокол поднят ради галочки перехвата DNS (setDNSIntercept) — "
+                       + "если упало, номер сдвинули без плана")
     }
 
     // MARK: гейт v20 (P-13)
@@ -38,6 +38,16 @@ final class LR32DiagnosticsUITests: XCTestCase {
         XCTAssertFalse(DaemonClient.supportsV20(proto: "0"), "неизвестный proto — блок")
         XCTAssertFalse(DaemonClient.supportsV20(proto: nil), "протокол неизвестен — блок")
         XCTAssertFalse(DaemonClient.supportsV20(proto: "abc"), "нечисловой proto — блок, не гадать")
+    }
+
+    // MARK: гейт v21 (галочка перехвата DNS)
+
+    func testSupportsV21() {
+        XCTAssertTrue(DaemonClient.supportsV21(proto: appRouterProtocolVersion))
+        XCTAssertFalse(DaemonClient.supportsV21(proto: "20"),
+                       "v20-демон селектора setDNSIntercept не знает — слать нельзя (урок L-1)")
+        XCTAssertFalse(DaemonClient.supportsV21(proto: "0"), "неизвестный proto — блок")
+        XCTAssertFalse(DaemonClient.supportsV21(proto: nil), "протокол неизвестен — блок")
     }
 
     // MARK: команды без демона — быстрый честный отказ (никаких 120-с ожиданий)

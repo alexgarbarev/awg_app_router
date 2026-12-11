@@ -37,6 +37,9 @@ public final class MainViewController: NSViewController {
     // «остальной трафик» (sel-global): выбор + честная подсказка на вкладке «Туннели»
     private let globalPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let globalHint = NSTextField(wrappingLabelWithString: "")
+    /// v21 (фича 1): ворнинг «роутер раздаёт fake-IP» — прямо под подсказкой
+    /// глобального режима (хостка: «рядом с переключателем»)
+    private let routerFakeWarning = NSTextField(wrappingLabelWithString: "")
     private var globalSig = ""   // перерисовка только при РЕАЛЬНОМ изменении
 
     private let primaryButton = NSButton(title: NSLocalizedString("Запустить", comment: ""), target: nil, action: nil)
@@ -270,6 +273,15 @@ public final class MainViewController: NSViewController {
         // на вкладке серверов он терялся)
         appsStack.addArrangedSubview(gRow)
         appsStack.addArrangedSubview(globalHint)
+        // v21: предупреждение о fake-IP роутера — тем же блоком, сразу под
+        // подсказкой режима (виден только при срабатывании детектора)
+        routerFakeWarning.font = .systemFont(ofSize: 10)
+        routerFakeWarning.textColor = .systemOrange
+        routerFakeWarning.lineBreakMode = .byWordWrapping
+        routerFakeWarning.setContentCompressionResistancePriority(.required, for: .vertical)
+        routerFakeWarning.identifier = NSUserInterfaceItemIdentifier("router-fake-warning")
+        routerFakeWarning.isHidden = true
+        appsStack.addArrangedSubview(routerFakeWarning)
         serversStack.addArrangedSubview(srvScroll)
 
         // ---- вкладка списков ----
@@ -408,7 +420,7 @@ public final class MainViewController: NSViewController {
         // bottomStack сжимался до них и уезжал вправо («перекосило экран»,
         // ручной тест 30.11; поймал GlobalRowTests с заполненным Store)
         for child in [bottomBar, updateNotice, versionLabel, appsBar, appsScroll,
-                      srvBar, gRow, globalHint, srvScroll, listsBar, listsScroll] {
+                      srvBar, gRow, globalHint, routerFakeWarning, srvScroll, listsBar, listsScroll] {
             child.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         }
         root.addSubview(outer)
@@ -655,6 +667,9 @@ public final class MainViewController: NSViewController {
             // управление (демон в launchd есть, а не отвечает = завис)
             if DaemonClient.shared.daemonInstalled(), !daemonOffline {
                 daemonOffline = true
+                // v21: ворнинг детектора — собственность снимка; без демона
+                // он неактуален (вчерашняя «ложь роутера» может быть правдой)
+                routerFakeWarning.isHidden = true
                 // B-1 (аудит 05.12): раньше здесь ставили офлайн-текст, а
                 // updateControls() мгновенно перерисовывал его из СТАРОГО
                 // снимка («🟢 live» при зависшем демоне) и сбрасывал цвет.
@@ -1434,6 +1449,8 @@ public final class MainViewController: NSViewController {
             // при зелёном статусе (рассинхрон ручного теста 30.11, шаг down→up)
             + "|" + (status?.servers.map { "\($0.id):\($0.phase):\($0.enabled)" }
                 .joined(separator: ",") ?? "")
+            // v21: флаги детектора/галочки — смена только их обязана перекрасить ряд
+            + "|dnsint=\(status?.dnsIntercept ?? false)fake=\(status?.routerFakeIP ?? false)"
         if !force, sig == globalSig { return }
         globalSig = sig
         globalPopup.removeAllItems()
@@ -1453,6 +1470,24 @@ public final class MainViewController: NSViewController {
         let (hint, color) = globalHintText(choice: choice, actual: actual)
         globalHint.stringValue = hint
         globalHint.textColor = color
+        // v21: ворнинг fake-IP роутера (только при ложном роутере и выключенной
+        // галочке; таблица истинности — GlobalHint в Kit)
+        let warning = GlobalHint.routerFakeIPWarning(
+            dnsIntercept: status?.dnsIntercept ?? false,
+            routerFakeIP: status?.routerFakeIP ?? false)
+        routerFakeWarning.stringValue = warning ?? ""
+        routerFakeWarning.isHidden = warning == nil
+        if let detail = status?.routerFakeIPDetail, !detail.isEmpty {
+            routerFakeWarning.toolTip = String(format: NSLocalizedString("Проверка: %1@", comment: ""), detail)
+        } else {
+            routerFakeWarning.toolTip = warning
+        }
+    }
+
+    /// состояние ворнинга fake-IP глазами UI — для регрессионных тестов
+    var routerFakeRowProbe: (text: String, visible: Bool, tooltip: String) {
+        (routerFakeWarning.stringValue, !routerFakeWarning.isHidden,
+         routerFakeWarning.toolTip ?? "")
     }
 
     /// состояние строки «Остальной трафик» глазами UI — для регрессионных

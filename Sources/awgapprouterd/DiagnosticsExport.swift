@@ -261,6 +261,8 @@ extension Supervisor {
         s += "global_choice = \(globalChoice)\n"
         s += "enabled = \(fm.fileExists(atPath: Paths.enabledFlag) ? "есть" : "нет")\n"
         s += "autoconnect = \(fm.fileExists(atPath: Paths.autoConnect) ? "есть" : "нет")\n"
+        // v21: галочка «перехват системного DNS» — факт файла-гейта
+        s += "dns-intercept = \(fm.fileExists(atPath: Paths.dnsIntercept) ? "есть" : "нет")\n"
         // off-ack — только факт и возраст (НЕ содержимое: токен одноразовый,
         // в архив он не едет ни в каком виде). Возраст — намеренно: для
         // поддержки «когда именно защита падала» ценнее риска подсказки;

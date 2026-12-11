@@ -27,7 +27,11 @@ public enum TunnelMode: String, Codable {
 ///      «Диагностике»: файл кэша ядра + живой стор + системный DNS-кэш).
 ///      Селектор новый, гейт supportsV20 на стороне GUI; селекторы v19 у
 ///      демона с proto ≥ 19 остаются доступными (эволюция аддитивная).
-public let appRouterProtocolVersion = "20"
+/// v21: галочка 1.6.0 — setDNSIntercept (перехват системного DNS, P-12
+///      опционально: гейт-файл + структурный рестарт ядра) и детектор
+///      fake-IP роутера (снимок: dnsIntercept/routerFakeIP/routerFakeIPDetail).
+///      Селектор новый, гейт supportsV21 на стороне GUI.
+public let appRouterProtocolVersion = "21"
 
 /// Пуш-канал демон → GUI. Клиент экспортирует этот интерфейс при подключении;
 /// демон дергает stateChanged при каждом изменении снимка (generation растёт).
@@ -112,4 +116,11 @@ public enum PushChannel {
     /// сбрасывает системный DNS-кэш macOS. Порядок шагов и текст итога —
     /// FakeIPCacheReset (Kit). reply(true, что сделано) | reply(false, причина).
     func resetFakeIPCache(_ reply: @escaping (Bool, String) -> Void)
+    /// v21 (галочка «перехват системного DNS»): включить/выключить P-12.
+    /// Демон пишет/удаляет гейт-файл /etc/awgapprouter/dns-intercept,
+    /// перегенерирует конфиг (состав меняется структурно → рестарт ядра) и
+    /// поднимает или снимает pf-перехват mDNSResponder. Долго (рестарт ядра
+    /// ~10 с) — клиент ждёт удлинённым бюджетом. reply(true, итог) |
+    /// reply(false, причина); истина флага — файл на диске (снимок).
+    func setDNSIntercept(_ on: Bool, reply: @escaping (Bool, String) -> Void)
 }
