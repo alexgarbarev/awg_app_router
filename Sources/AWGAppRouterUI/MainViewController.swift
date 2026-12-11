@@ -16,7 +16,7 @@ public final class MainViewController: NSViewController {
 
     // LR-22 (живое UX-замечание): редкое управление серверами — последним,
     // рабочие сущности (приложения, списки) первыми
-    private let segment = NSSegmentedControl(labels: [NSLocalizedString("Приложения", comment: ""), NSLocalizedString("Списки", comment: ""), NSLocalizedString("Серверы", comment: "")],
+    private let segment = NSSegmentedControl(labels: [NSLocalizedString("Приложения", comment: ""), NSLocalizedString("Списки", comment: ""), NSLocalizedString("Туннели", comment: "")],
                                               trackingMode: .selectOne, target: nil, action: nil)
     private let statusLabel = NSTextField(labelWithString: NSLocalizedString("—", comment: ""))
 
@@ -34,7 +34,7 @@ public final class MainViewController: NSViewController {
     // таблица списков (домены/CIDR -> маршрут)
     private let listsTable = NSTableView()
     private let listsStack = NSStackView()
-    // «остальной трафик» (sel-global): выбор + честная подсказка на вкладке «Серверы»
+    // «остальной трафик» (sel-global): выбор + честная подсказка на вкладке «Туннели»
     private let globalPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let globalHint = NSTextField(wrappingLabelWithString: "")
     private var globalSig = ""   // перерисовка только при РЕАЛЬНОМ изменении
@@ -201,7 +201,7 @@ public final class MainViewController: NSViewController {
         appsStack.addArrangedSubview(appsScroll)
 
         // ---- вкладка серверов ----
-        let addServerButton = NSButton(title: NSLocalizedString("＋ Сервер (.conf)…", comment: ""), target: self,
+        let addServerButton = NSButton(title: NSLocalizedString("＋ Подключение (.conf)…", comment: ""), target: self,
                                         action: #selector(addServer))
         let delServerButton = NSButton(title: NSLocalizedString("−", comment: ""), target: self, action: #selector(removeServer))
         let srvBar = NSStackView(views: [addServerButton, delServerButton,
@@ -870,7 +870,7 @@ public final class MainViewController: NSViewController {
         case .running:
             if enabledCount > 0 {
                 primaryButton.title = NSLocalizedString("Закрыть туннели", comment: "")
-                setPrimaryToolTip(NSLocalizedString("Туннели выключатся, защита останется: закреплённые приложения останутся без сети. Остальной трафик пойдёт напрямую, а если в «Серверы» для него выбран сервер — замрёт.", comment: ""))
+                setPrimaryToolTip(NSLocalizedString("Туннели выключатся, защита останется: закреплённые приложения останутся без сети. Остальной трафик пойдёт напрямую, а если на вкладке «Туннели» для него выбран сервер — замрёт.", comment: ""))
                 // ждём 🟢 — не красим промежуточное «ещё не live»
                 if pending {
                     // LR-33: глобальное переключение (серверов не ждём) — это
@@ -886,7 +886,7 @@ public final class MainViewController: NSViewController {
             } else {
                 primaryButton.title = store.servers.isEmpty
                     ? NSLocalizedString("Добавь сервер", comment: "")
-                    : NSLocalizedString("Подключить сервер", comment: "")
+                    : NSLocalizedString("Включить туннели", comment: "")
                 setPrimaryToolTip(nil)
                 let globalWord = (status?.globalChoice ?? "direct") != "direct"
                     ? NSLocalizedString("остальное молчит", comment: "")
@@ -905,7 +905,7 @@ public final class MainViewController: NSViewController {
             statusLabel.stringValue = NSLocalizedString("демон не отвечает", comment: "")
         }
         // глобальный режим в статусной строке: «молчит WAN» обязан быть виден
-        // без захода на вкладку «Серверы» (тюрьма — текст выше уже учитывает)
+        // без захода на вкладку «Туннели» (тюрьма — текст выше уже учитывает)
         if !daemonOffline, let st = status, st.mode == .running, st.globalChoice != "direct" {
             switch st.globalActual {
             case "block": statusLabel.stringValue += NSLocalizedString(" · ⚠ остальное молчит (сервер недоступен)", comment: "")
@@ -1030,7 +1030,7 @@ public final class MainViewController: NSViewController {
     @objc private func powerOffAction() {
         let a = NSAlert()
         a.messageText = NSLocalizedString("Полностью выключить ядро?", comment: "")
-        a.informativeText = NSLocalizedString("ЗАЩИТЫ НЕ БУДЕТ: приложения из списка смогут в интернет напрямую.\nДля обычной остановки открой вкладку «Серверы» и выключи серверы.", comment: "")
+        a.informativeText = NSLocalizedString("ЗАЩИТЫ НЕ БУДЕТ: приложения из списка смогут в интернет напрямую.\nДля обычной остановки открой вкладку «Туннели» и выключи серверы.", comment: "")
         a.addButton(withTitle: NSLocalizedString("Выключить", comment: ""))
         a.addButton(withTitle: NSLocalizedString("Отмена", comment: ""))
         guard a.runModal() == .alertFirstButtonReturn else { return }
@@ -1166,7 +1166,8 @@ public final class MainViewController: NSViewController {
         AddCLIPicker.present { [weak self] picked in
             guard let self, let picked else { return }
             self.store.addApp(AppRule(name: picked.name, path: picked.path,
-                                      includeChildren: false, isCLI: true))
+                                      includeChildren: false, isCLI: true,
+                                      enabled: false))   // новое правило выключено: сначала настройка, потом трафик
             self.appsTable.reloadData()
             self.syncNow()   // без этого CLI-приложение жило только в GUI и ходил direct
         }
@@ -1231,10 +1232,12 @@ public final class MainViewController: NSViewController {
             store.addApp(AppRule(name: name,
                                   path: url.appendingPathComponent("Contents/MacOS/\(exe)").path,
                                   bundlePath: url.path,
-                                  processTree: true))   // GUI по умолчанию «дерево» вкл (план ⑨)
+                                  processTree: true,   // GUI по умолчанию «дерево» вкл (план ⑨)
+                                  enabled: false))    // новое правило выключено: сначала настройка, потом трафик
         } else if FileManager.default.isExecutableFile(atPath: url.path) {
             store.addApp(AppRule(name: url.lastPathComponent, path: url.path,
-                                  includeChildren: false, isCLI: true))
+                                  includeChildren: false, isCLI: true,
+                                  enabled: false))   // новое правило выключено: сначала настройка, потом трафик
         } else {
             return false
         }
@@ -1775,7 +1778,7 @@ public final class MainViewController: NSViewController {
         let kind: String
         if tableView === appsTable { kind = "app" }
         else if tableView === listsTable { kind = "list" }
-        else { return nil }   // «Серверы» не переставляются
+        else { return nil }   // «Туннели» не переставляются
         let item = NSPasteboardItem()
         item.setData(Data("\(kind):\(row)".utf8), forType: Self.rowDragType)
         return item
@@ -1813,7 +1816,8 @@ public final class MainViewController: NSViewController {
     }
 
     /// LR-25: выключенная строка — полупрозрачная (визуальный сигнал «в ядре
-    /// её нет»; кликабельность контролов отсекается в viewFor/listCell)
+    /// её нет»); поля строки приложения при этом доступны — правило настраивают
+    /// до включения
     public func tableView(_ tableView: NSTableView, didAdd rowView: NSTableRowView,
                           forRow row: Int) {
         let enabled: Bool
@@ -1919,7 +1923,7 @@ public final class MainViewController: NSViewController {
                 cb.state = app.enabled ? .on : .off
                 cb.toolTip = app.enabled
                     ? NSLocalizedString("Правило включено. Снять галочку — правило исчезнет из конфига ядра, трафик пойдёт обычным путём (рестарт ядра).", comment: "")
-                    : NSLocalizedString("Правило выключено — в ядре его нет. Включите, чтобы редактировать.", comment: "")
+                    : NSLocalizedString("Правило выключено — в ядре его нет, трафик идёт обычным путём. Строку можно настроить заранее; включите правило, когда будете готовы.", comment: "")
                 return cell(cb, inset: 2)
             case "name":
                 // иконка приложения / рисуемый бейдж «$» для CLI — одинаковой
@@ -1976,7 +1980,8 @@ public final class MainViewController: NSViewController {
                     }
                 }
                 popup.selectItem(at: ListsUI.popupSelectionIndex(id: app.serverID, items: items))
-                popup.isEnabled = app.enabled   // LR-25: выключенная строка не кликабельна
+                // выключенную строку настраивают ДО включения: поля доступны всегда,
+                // правила в ядро не попадают, пока строка выключена
                 return cell(popup)
             case "conns":
                 // established-сокеты приложения. tun — зелёный, direct при живой
@@ -2037,7 +2042,7 @@ public final class MainViewController: NSViewController {
                 cb.toolTip = NSLocalizedString("Правило «дерево процессов»: трафик и DNS процессов, порождённых этим приложением, идут его маршрутом.", comment: "")
                     + (app.isCLI ? "\n" + String(format: NSLocalizedString("Для CLI совпадение по имени бинаря: любой предок или сам процесс с basename «%1@».", comment: ""), app.name) : "")
                     + "\n" + NSLocalizedString("Смена требует рестарта ядра (правила движка).", comment: "")
-                cb.isEnabled = app.enabled   // LR-25
+                // доступно и у выключенной строки (настройка до включения)
                 return cell(cb, inset: 2)
             default:
                 let tf = NSTextField(labelWithString: app.path)

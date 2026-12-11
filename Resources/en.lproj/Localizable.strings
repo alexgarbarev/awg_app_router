@@ -31,6 +31,7 @@
 "Бинар за симлинком — ядро видит его как «%1@» и автоматическое условие мимо него промахнётся: трафик уйдёт «в остальной».\nДвойной клик по строке — задайте маску реальному каталогу, например: %2@" = "The executable is behind a symlink — the kernel sees it as “%1@”, so the automatic condition will not match: traffic will go to the “other traffic” route.\nDouble-click the row and set a mask for the real directory, for example: %2@";
 "Вкл" = "On";
 "Включить защиту (запустить ядро)" = "Enable protection (start kernel)";
+"Включить туннели" = "Enable tunnels";
 "Вставить" = "Paste";
 "Выбери сервер" = "Select a server";
 "Выделить всё" = "Select All";
@@ -54,7 +55,7 @@
 "Добавить CLI утилиту" = "Add CLI utility";
 "Добавь сервер" = "Add a server";
 "Домены (и поддомены)" = "Domains (and subdomains)";
-"ЗАЩИТЫ НЕ БУДЕТ: приложения из списка смогут в интернет напрямую.\nДля обычной остановки открой вкладку «Серверы» и выключи серверы." = "PROTECTION WILL BE OFF: apps in the list will be able to access the internet directly.\n\nWhile the kernel is running, other VPN apps will not work because it intercepts all traffic. To switch to another VPN app, turn off the kernel completely; close apps that must not access the network before switching.\n\nTo stop normally, open the “Servers” tab and turn off the servers.";
+"ЗАЩИТЫ НЕ БУДЕТ: приложения из списка смогут в интернет напрямую.\nДля обычной остановки открой вкладку «Туннели» и выключи серверы." = "PROTECTION WILL BE OFF: apps in the list will be able to access the internet directly.\n\nWhile the kernel is running, other VPN apps will not work because it intercepts all traffic. To switch to another VPN app, turn off the kernel completely; close apps that must not access the network before switching.\n\nTo stop normally, open the “Tunnels” tab and turn off the servers.";
 "Зависший awgapprouterd будет убит; launchd поднимет новый экземпляр за пару секунд. Туннель упадёт и поднимется заново (если режим «рабочий»), незащищённое окно — секунды. Требуется пароль администратора." = "The unresponsive awgapprouterd process will be killed; launchd will start a new instance within seconds. The tunnel will go down and come back up (if the running mode is enabled); the unprotected window lasts seconds. Administrator password required.";
 "Записи" = "Entries";
 "Закрыть туннели" = "Close tunnels";
@@ -92,7 +93,6 @@
 "Подключение" = "Connection";
 "Подключить" = "Connect";
 "Подключить / отключить" = "Connect / disconnect";
-"Подключить сервер" = "Connect server";
 "Подключиться" = "Connect";
 "Подробные логи (для диагностики)" = "Verbose logs (for diagnostics)";
 "Показать" = "Show";
@@ -101,7 +101,7 @@
 "После перезагрузки демон сам включит серверы, к которым привязаны приложения, — как «Подключиться». Тюрьма при «Выключить» не ломается." = "After reboot the daemon will automatically enable the servers that apps are bound to — same as “Connect”. The isolation state is preserved when “Turn Off” is selected.";
 "Правило «дерево процессов»: трафик и DNS процессов, порождённых этим приложением, идут его маршрутом." = "“Process tree” rule: traffic and DNS of processes spawned by this app use its route.";
 "Правило включено. Снять галочку — правило исчезнет из конфига ядра, трафик пойдёт обычным путём (рестарт ядра)." = "Rule is enabled. Unchecking it removes the rule from the kernel config; traffic will take the normal path (kernel restart required).";
-"Правило выключено — в ядре его нет. Включите, чтобы редактировать." = "Rule is disabled — it is not in the kernel config. Enable it to edit.";
+"Правило выключено — в ядре его нет, трафик идёт обычным путём. Строку можно настроить заранее; включите правило, когда будете готовы." = "Rule is disabled — it is not in the kernel config; traffic takes the normal path. You can configure the row in advance; enable the rule when ready.";
 "Правка" = "Edit";
 "Приложение" = "App";
 "Приложения" = "Apps";
@@ -110,7 +110,6 @@
 "Реальный путь бинаря (то, что видит ядро)" = "Real executable path (as seen by the kernel)";
 "Ручное правило совпадения (маска):\n%1@\nДвойной клик по строке — изменить." = "Manual match rule (mask):\n%1@\nDouble-click the row to edit.";
 "Сервер" = "Server";
-"Серверы" = "Servers";
 "Скрыть" = "Hide";
 "Смена требует рестарта ядра (правила движка)." = "A change requires a kernel restart (engine rules).";
 "Совпадение процесса — %1@" = "Process match — %1@";
@@ -126,7 +125,8 @@
 "Список: %1@" = "List: %1@";
 "Стартовать демон при старте системы" = "Start daemon at system startup";
 "Стартовать приложение AWG App Router при старте системы" = "Start AWG App Router at system startup";
-"Туннели выключатся, защита останется: закреплённые приложения останутся без сети. Остальной трафик пойдёт напрямую, а если в «Серверы» для него выбран сервер — замрёт." = "Tunnels will be closed, protection stays on: apps in the list will have no network. All other traffic goes direct, or is blocked if a server is selected for it on the “Servers” tab.";
+"Туннели" = "Tunnels";
+"Туннели выключатся, защита останется: закреплённые приложения останутся без сети. Остальной трафик пойдёт напрямую, а если на вкладке «Туннели» для него выбран сервер — замрёт." = "Tunnels will be closed, protection stays on: apps in the list will have no network. All other traffic goes direct, or is blocked if a server is selected for it on the “Tunnels” tab.";
 "Убить" = "Kill";
 "Убить демон принудительно (SIGKILL)?" = "Force-kill the daemon (SIGKILL)?";
 "Удалить" = "Delete";
@@ -212,8 +212,8 @@
 "⟳ демон не отвечает — нажмите, чтобы перезапустить" = "⟳ daemon is not responding — click to restart";
 "⟳ демон устарел — нажмите, чтобы обновить" = "⟳ daemon is outdated — click to update";
 "＋ CLI утилита…" = "＋ CLI utility";
+"＋ Подключение (.conf)…" = "＋ Connection (.conf)";
 "＋ Приложение" = "＋ App";
-"＋ Сервер (.conf)…" = "＋ Server (.conf)";
 "＋ Список…" = "＋ List";
 "💾 Сохранить диагностику" = "💾 Save diagnostics";
 "🔒 защита · %1$d приложений block · %2$@ · tun %3$@" = "🔒 protection · blocked apps: %1$d · %2$@ · TUN %3$@";

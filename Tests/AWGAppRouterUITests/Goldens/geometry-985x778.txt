@@ -1,8 +1,8 @@
 NSView x=0 y=0 w=985 h=778
   NSStackView x=0 y=0 w=985 h=778
     NSView x=12 y=742 w=961 h=24
-      NSSegmentedControl x=12 y=742 w=256 h=24
-        _NSCoreHostingView<AppKitSegmentedControl> x=12 y=742 w=256 h=24
+      NSSegmentedControl x=12 y=742 w=252 h=24
+        _NSCoreHostingView<AppKitSegmentedControl> x=12 y=742 w=252 h=24
       NSTextField x=685 y=747 w=288 h=14
         NSTextFieldSimpleLabel x=685 y=747 w=288 h=14
     NSView x=12 y=61 w=961 h=673
