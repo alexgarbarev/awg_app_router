@@ -127,12 +127,19 @@ final class Supervisor {
     private var connWatch = ConnectivityWatch()
     private var nextConnProbe = Date.distantPast
     private var probeInFlight = false
+    /// R-2 (ревью PR #1): эпоха ядра для проб — растёт и при старте, и при
+    /// снятии ядра (boxGen растёт только на старте: им сверяются отчёты о
+    /// выходе предшественника). Результат пробы, начатой до смены ядра,
+    /// относится к прежнему поколению и отбрасывается. Под основным lock.
+    private var probeEpoch = 0
     private let probeQ = DispatchQueue(label: "awgapprouter.probe", qos: .utility)
     /// P-15: туннель жив при живом ядре? Решение — на eventQ, проба едет на
     /// probeQ вместе с зондом связности.
     private var endpointWatch = EndpointWatch()
     /// P-15: тег urltest-группы → жив ли её эндпоинт по последней пробе.
-    /// Пишет applyConnectivity (eventQ), читает computeState — под endpointLock.
+    /// Пишет applyConnectivity (eventQ), сбрасывают старт/стоп ядра (Q-5),
+    /// читает computeState — под endpointLock. R-2: результат пробы, начатой
+    /// до смены ядра, отбрасывается (см. probeEpoch).
     private var endpointHealth: [String: Bool] = [:]
     private let endpointLock = NSLock()
     /// P-14: предшественник снят нечисто — стор fake-IP сбросить перед стартом.
@@ -388,6 +395,14 @@ final class Supervisor {
         // ревью C-13: монитор первым — reschedule читает routeFD (<0 = cap 5 с),
         // порядок честный: монитор до первого взгляда на него
         startRouteMonitor()
+        // R-3: снять остатки перехвата на буте не удалось — в .off тик приходит
+        // раз в 300 с, поэтому повтор назначаем сразу (живая приёмка 17.5: без
+        // этого правило прошлой жизни жило в pf до пяти минут). Именно в конце
+        // бута: таймер на 5 с не должен сработать посреди синхронного хвоста
+        // (terminateBox, unseal) и пересобрать ruleset из-под него.
+        if DNSRedirectKeeper.staleRemovalPending {
+            eventQ.async { [weak self] in self?.scheduleRemovalRetry() }
+        }
         eventQ.async { [weak self] in self?.reschedule() }
     }
 
@@ -1436,6 +1451,13 @@ final class Supervisor {
     /// watchdog подтвердил bounce — следующий тик контрольный через 1 с,
     /// не по таблице (bouncePending в SupervisorSchedule)
     private var tickUrgent = false
+    /// F-2: внеочередной тик после неудачного снятия перехвата DNS уже
+    /// назначен (не копим цепочки, если тик разбудили ещё и событием). eventQ.
+    private var removalRetryScheduled = false
+    /// R-1: серия неудачных снятий перехвата DNS — пауза внеочередного тика
+    /// растёт (SupervisorSchedule.removalRetryDelay), сбрасывается на успехе
+    /// или когда снимать нечего. eventQ.
+    private var removalRetryAttempts = 0
 
     /// единственный источник будильников: one-shot по таблице
     /// SupervisorSchedule (off→300 с, старт ждём→5 с, healthy→30 с).
@@ -1458,6 +1480,24 @@ final class Supervisor {
         tickUrgent = false
         eventQ.asyncAfter(deadline: .now() + dt) { [weak self] in
             guard let self, gen == self.tickGen else { return }  // событие будило раньше
+            self.tickNow()
+        }
+    }
+
+    /// F-2: снятие перехвата DNS не удалось, правила остались в pf. В .off
+    /// таблица даёт 300 с — для чёрной дыры DNS это слишком долго, поэтому
+    /// повторяем внеочередным тиком, пока правила не уйдут. Один назначенный
+    /// повтор за раз. R-1: пауза растёт 5 → 10 → 20 → 40 → 60 с — при
+    /// постоянном отказе pf вечный цикл в 5 с стоил бы два спавна pfctl
+    /// каждые 5 с (~34 тыс./сутки).
+    private func scheduleRemovalRetry() {
+        guard !removalRetryScheduled else { return }
+        removalRetryScheduled = true
+        let delay = SupervisorSchedule.removalRetryDelay(attempt: removalRetryAttempts)
+        removalRetryAttempts = min(removalRetryAttempts + 1, 10)
+        eventQ.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            self.removalRetryScheduled = false
             self.tickNow()
         }
     }
@@ -1916,10 +1956,26 @@ final class Supervisor {
                 lastTunUp = false
                 ResolverRouteKeeper.sync(tunUp: false, force: true, tunName: nil,
                                          endpoints: [], scutil: { "" })
-                // P-12: защиту выключили — перехват DNS снимаем (сброс кэша,
-                // если правила реально ушли)
-                if DNSRedirectKeeper.sync(active: false, force: true, tunName: nil,
-                                          tunAddress: nil, scutil: { "" }) { flushSystemDNSCache() }
+            }
+            // P-12: защиту выключили — перехват DNS снимаем (сброс кэша, если
+            // правила реально ушли). F-2 (ревью PR #1): вызов ВНЕ `lastTunUp` —
+            // снятие могло не удаться (pf отклонил откат), и тогда его повторяет
+            // каждый тик, а не один раз на переходе; при пустом applied вызов
+            // ничего не стоит (pfctl не спавнится).
+            // R-3: бот мог не суметь снять остатки перехвата прошлой жизни —
+            // повторяем, пока правила не уйдут из pf (no-op, когда снимать нечего)
+            let staleSettled = DNSRedirectKeeper.retryStaleDrop()
+            if DNSRedirectKeeper.sync(active: false, force: true, tunName: nil,
+                                      tunAddress: nil, scutil: { "" }) {
+                flushSystemDNSCache()
+                removalRetryAttempts = 0
+            } else if DNSRedirectKeeper.removalPending || !staleSettled {
+                // F-2: правила остались в pf, а в .off тик по таблице раз в
+                // 300 с — столько DNS машины уходил бы в мёртвый tun.
+                // R-1: пауза повтора растёт, серию сбрасывает успех.
+                scheduleRemovalRetry()
+            } else {
+                removalRetryAttempts = 0
             }
             return
         }
@@ -1983,6 +2039,9 @@ final class Supervisor {
                 scutil: scutilDNSText,
                 routeInterface: { [weak self] in self?.defaultRouteInterface() })
             if redirected { flushSystemDNSCache() }
+            // R-1: защита снова включена и tun жив — серия неудач снятия
+            // относится к прошлому эпизоду, следующий отказ считаем с нуля
+            removalRetryAttempts = 0
         } else {
             // tun мёртв: индикаторы серверов больше не доверять
             if lastTunUp {
@@ -1991,11 +2050,17 @@ final class Supervisor {
                 ResolverRouteKeeper.sync(tunUp: false, force: true,
                                          tunName: nil, endpoints: [],
                                          scutil: { "" })
-                // P-12: tun умер — перехват DNS снимаем СРАЗУ, иначе DNS машины
-                // ушёл бы в исчезнувший интерфейс
-                if DNSRedirectKeeper.sync(active: false, force: true, tunName: nil,
-                                          tunAddress: nil, scutil: { "" }) { flushSystemDNSCache() }
             }
+            // P-12: tun умер — перехват DNS снимаем СРАЗУ, иначе DNS машины
+            // ушёл бы в исчезнувший интерфейс. F-2 (ревью PR #1): вызов ВНЕ
+            // `lastTunUp` — неудачное снятие повторяется каждым тиком (в этом
+            // состоянии он раз в 5 с), пока правила реально не уйдут из pf
+            // (см. .off-ветку выше).
+            if DNSRedirectKeeper.sync(active: false, force: true, tunName: nil,
+                                      tunAddress: nil, scutil: { "" }) { flushSystemDNSCache() }
+            // R-1: серию неудач забываем, как только снимать нечего
+            // (внеочередной повтор нужен только в .off)
+            if !DNSRedirectKeeper.removalPending { removalRetryAttempts = 0 }
             lastTunUp = false
             // D-9 (аудит 05.12): см. рестарт-ветку — инвалидация обязана
             // убивать и in-flight ответы, иначе stale actual виден тик-два
@@ -2286,9 +2351,13 @@ final class Supervisor {
     }
 
     private func launchBoxLocked() {
+        // Q-5 (ревью PR #1): здоровье эндпоинтов прежнего поколения ядра
+        // сбрасываем — до первой пробы нового иконка показывала бы чужое.
+        endpointLock.lock(); endpointHealth = [:]; endpointLock.unlock()
         // P-14: поколение ядра — всё, что приедет от предшественника с
         // опозданием, уже не наш отчёт (см. noteBoxStop).
         boxGen += 1
+        probeEpoch += 1   // R-2: проба, начатая до старта ядра, — не наша
         let gen = boxGen
         // P-14: нечистое снятие предшественника — стор сбрасываем ДО старта
         // (иначе пул откатится и раздаст занятые адреса чужим доменам).
@@ -2366,9 +2435,14 @@ final class Supervisor {
     }
 
     private func terminateBox() {
+        // Q-5 (ревью PR #1): здоровье эндпоинтов относится к снятому ядру —
+        // до следующей пробы иконка сервера показывала бы чужой результат
+        // (тот же класс, что чинил P-15). Пишем под endpointLock, как проба.
+        endpointLock.lock(); endpointHealth = [:]; endpointLock.unlock()
         lock.lock()
         let p = box
         let gen = boxGen
+        probeEpoch += 1   // R-2: проба, начатая до снятия ядра, — не наша
         box = nil
         lock.unlock()
         p?.terminationHandler = nil
@@ -2696,6 +2770,7 @@ final class Supervisor {
             return
         }
         probeInFlight = true
+        lock.lock(); let epoch = probeEpoch; lock.unlock()   // R-2
         let iface = defaultRouteInterface()
         // P-15: кого пробовать — эндпоинты, которые реально выбраны селекторами
         // (снимок clash и список серверов читаем на eventQ)
@@ -2712,6 +2787,16 @@ final class Supervisor {
                 directOK: coreOK, anyEndpointAlive: endpoints.contains { $0.alive })
             let hostOK = sees ? false : self.hostReachesInternet(via: iface)
             self.eventQ.async {
+                // R-2 (ревью PR #1): ядро сменилось, пока летела проба, — её
+                // результат относится к прежнему поколению (Q-5 очищает
+                // здоровье, а этот ответ вернул бы его обратно и накормил
+                // сторожей рестарта). Отбрасываем; следующий тик пробует заново.
+                self.lock.lock(); let sameCore = (self.probeEpoch == epoch); self.lock.unlock()
+                guard sameCore else {
+                    self.probeInFlight = false
+                    NSLog("awgapprouterd: P-15: проба прилетела после смены ядра — результат отброшен")
+                    return
+                }
                 self.applyConnectivity(coreOK: coreOK, hostOK: hostOK, endpoints: endpoints)
             }
         }

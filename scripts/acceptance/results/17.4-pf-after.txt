@@ -1,0 +1,1 @@
+5:pass out quick on lo0 route-to (lo0 127.0.0.1) inet proto tcp from any to 192.0.2.1 port = 80 flags S/SA keep state

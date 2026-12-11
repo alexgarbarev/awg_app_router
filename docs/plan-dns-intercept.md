@@ -1,11 +1,13 @@
 # План: DNS-перехват системного резолвера (P-12)
 
-Статус: код и тесты готовы (Kit — 351 зелёный, `box check` по матрице
-конфигов зелёный). Механизм подтверждён живой пробой под root 10.12; приёмка
-через демон — за пользователем: `docs/live-verification.md` §12–13 и
+Статус: код и тесты готовы (Kit — 391 зелёных, демон — 6 зелёных в
+`awgapprouterdTests`, `box check` по матрице конфигов зелёный). Механизм
+подтверждён живой пробой под root 10.12; приёмка через демон — за
+пользователем: `docs/live-verification.md` §12–13, §17 (ревью PR #1) и
 T-76/T-77/T-78 в `docs/test-1.4.0-manual.md`. Версию релиза и bump здесь не
-решаем: релиз обязателен с `--daemon` (менялись `Sources/awgapprouterd` и
-`Sources/AWGAppRouterKit`, протокол XPC поднят до v20).
+решаем: релиз обязателен с `--daemon` (менялись `Sources/awgapprouterd`,
+`Sources/AWGAppRouterKit` и `Sources/AWGAppRouterUI`, протокол XPC поднят до
+v20).
 
 ## Симптом
 
@@ -74,7 +76,9 @@ github.com → 198.20.0.6) и соединяется в чёрную дыру �
    `adoptAndClear()` на буте (перечитывает активный ruleset и собирает его
    заново, сохраняя аварийный блок). Uninstall дожидается выхода демона и
    возвращает родной `/etc/pf.conf`, если в активном ruleset остались наши
-   правила (`block drop out quick inet` или `route-to`).
+   правила: аварийный блок `block drop out quick inet` или перехват DNS в
+   форме нашего правила `pass out quick on <if> route-to (<tun> <addr>) …
+   port = 53` (голое `route-to` чужим правилом не считается — Q-6).
 
 ## Почему так, а не иначе
 
@@ -141,10 +145,16 @@ github.com → 198.20.0.6) и соединяется в чёрную дыру �
 
 ## Проверки
 
-- Kit: `DNSRedirectPlanTests` (9), `FakeIPCacheFileTests` (4),
-  `FakeIPDNSTests` (5); обновлены `PerEntityDNSTests`, `ProcessTreeTests`,
-  `RuleEnableOrderTests`, `ConfigReferenceTests`; `ConfigCoreCheckTests`
-  прогоняет `box check` по матрице конфигов.
+- Kit: `DNSRedirectPlanTests` (15), `RemovalRetryBackoffTests` (1),
+  `FakeIPCacheFileTests` (4), `FakeIPDNSTests` (5); обновлены
+  `PerEntityDNSTests`, `ProcessTreeTests`, `RuleEnableOrderTests`,
+  `ConfigReferenceTests`; `ConfigCoreCheckTests` прогоняет `box check` по
+  матрице конфигов.
+- Демон: `awgapprouterdTests` — `DNSRedirectKeeperTests` (6): повтор
+  неудачного снятия, сохранение применённых правил до успеха pf, отсутствие
+  лишних вызовов pfctl, повтор снятия остатков на буте и отказ трогать ruleset
+  при применённых своих правилах. Вызовы pfctl подменены швами keeper'а,
+  система не трогается.
 - Изолированный прогон ядра (без root, mixed-инбаунд): A → `198.19.0.3`
   (TTL 600); AAAA → `predefined(NOERROR)` без ответов; соединение на
   fake-адрес → `router: found fakeip domain: yastatic.net` → `dns: lookup
@@ -156,6 +166,41 @@ github.com → 198.20.0.6) и соединяется в чёрную дыру �
   _mdnsresponder` загрузилось, запрос `mDNSResponder` дошёл до ядра,
   `github.com` → 198.19.0.12, `curl` → 200; откат к `/etc/pf.conf` чистый.
 - Живая приёмка через демон — `docs/live-verification.md` §12, T-76/T-77.
+
+## Ревью PR #1 — F-2 и Q-4…Q-7
+
+Внешний аудит ветки (`audit-pr1.md`, по head `f5310e3`): по выбору автора
+закрыты F-2 и Q-4…Q-7. F-1 (коллизия нашего fakeip-пула с пулом роутера)
+оставлена под отдельное решение, Q-3 (правило на одном интерфейсе) в объём
+не входила.
+
+| пункт | что было | что стало |
+|---|---|---|
+| F-2 | `removeAllLocked()` обнулял `applied` до результата `clearDNSRedirect()`: отказ pf оставлял `route-to` в активном ruleset, а повтор не состоялся — DNS машины уходил в мёртвый tun при выключенной защите до перезапуска демона | правила забываются только после подтверждённого снятия; отказ записи файла ruleset тоже считается отказом (раньше `pfctl` перечитывал прежний файл, и снятие выглядело успешным); тик вызывает снятие вне `lastTunUp`, при неудаче в выключенном режиме назначается внеочередной тик (таблица даёт 300 с), пауза повтора растёт 5 → 60 с (R-1). Тесты повтора — `awgapprouterdTests` |
+| Q-4 | бюджет `guardXPC` 4 с меньше худшего случая на `applyQ` (структурный рестарт: `terminateBox` ≤ 1 с + `killOrphans` ≤ 8 с) — GUI показывал «демон не отвечает» над живым рестартом | `DaemonClient.applyBudget` = 25 с для `sync`, `setServer`, `setGlobalTunnel`, `powerOff` (R-6: команда за уже идущим рестартом ждёт до ~20 с); быстрые команды остались на 4 с |
+| Q-5 | `endpointHealth` писался только пробами: между рестартом/остановкой ядра и следующей пробой иконка сервера показывала результат прежнего поколения | словарь очищается в `launchBoxLocked()` и `terminateBox()` под `endpointLock`; результат пробы, начатой до смены ядра, отбрасывается по эпохе (R-2) |
+| Q-6 | `isDNSRedirectActive` искала подстроку имени tun по всему выводу (`utun4` ловился в `utun40`), бут и uninstall срабатывали на голое `route-to` — чужой pf-конфиг сбрасывался к стоку | `DNSRedirectPlan.hasRedirect/hasStaleRedirect`: одна строка формы `pass out quick on <if> route-to (<tun> <addr>) … port = 53` (живой вывод 10.12, §14.4); тот же признак в uninstall |
+| Q-7 | `primary`/`tun` подставлялись в текст правила без проверки | `isSafeInterfaceName`: символы BSD-имён, до 15 байт; иначе перехват не строится |
+
+### Саморевью правок — R-1…R-6
+
+Повторное ревью собственных правок нашло шесть замечаний; все исправлены в той
+же ветке.
+
+| пункт | что было | что стало |
+|---|---|---|
+| R-1 | внеочередной тик повтора снятия в `.off` шёл каждые 5 с без предела: при постоянном отказе pf — два спавна `pfctl` каждые 5 с (~34 тыс./сутки) | `SupervisorSchedule.removalRetryDelay(attempt:)`: 5 → 10 → 20 → 40 → 60 с, серия сбрасывается на успехе или когда снимать нечего; тест `RemovalRetryBackoffTests` |
+| R-2 | результат пробы, начатой до старта/снятия ядра, приезжал после сброса `endpointHealth` и возвращал здоровье прежнего поколения | `probeEpoch` растёт в `launchBoxLocked()` и `terminateBox()`; проба снимает эпоху при старте и отбрасывается при расхождении (`probeInFlight` сбрасывается, следующий тик пробует заново) |
+| R-3 | неудачный `dropStale()` на буте не логировался и не повторялся; «снимать нечего» и «снять не удалось» сливались в `false` | `StaleDrop` (`.none`/`.dropped`/`.failed`), лог на отказ бута и на отказ повтора, `retryStaleDrop()` в `.off`-ветке тика; при применённых своих правилах ruleset не трогаем; повтор назначается в конце `boot()` (`staleRemovalPending`), чтобы таймер не сработал посреди синхронного хвоста бута, — иначе в `.off` он ждал бы тика раз в 300 с (найдено живой приёмкой 17.5); 3 теста keeper'а |
+| R-4 | uninstall-шаблон требовал ` port = `, а матчер демона принимал и форму без `=`; имя цели `route-to` в shell не было ограничено 15 байтами | шаблон зеркалит `DNSRedirectPlan.hasStaleRedirect`: токен `port` со значением 53/domain (с `=` или без), имя цели до 15 байт, строка от начала |
+| R-5 | адрес tun подставлялся в текст правила без проверки (только непустота) | `isSafeTunAddress`: IPv4-литерал, пригодный для маршрута (как резолверы); тест `testRulesSkipUnsafeTunAddress` |
+| R-6 | бюджет 12 с не покрывал очередь за уже идущим рестартом (~20 с) | `applyBudget` = 25 с |
+
+Осталось за кадром: чужой VPN-клиент с правилом той же формы, что наше
+(`pass out quick on <if> route-to (<tun> <addr>) … port = 53`), будет принят за
+наше — бот демона или uninstall пересоберёт ruleset к стоку. Развести случаи
+может только собственный признак в тексте правила (например, `tag`), но как
+`pfctl -sr` печатает его без `-v`, без root не проверить.
 
 ## P-13 — кнопка «Сбросить fake-IP DNS-кэш»
 
@@ -203,6 +248,8 @@ unrecognized selector роняет демона) и скажет «Обнови�
 
 - `Sources/AWGAppRouterKit/DNSRedirectPlan.swift` — чистая часть: какие правила
   pf строим и как разобрать глобальный резолвер из `scutil --dns`.
+- `Sources/AWGAppRouterKit/SupervisorSchedule.swift` — пауза повтора снятия
+  перехвата DNS (R-1).
 - `Sources/AWGAppRouterKit/FakeIPCacheFile.swift` — заголовок файла кэша ядра
   (отличаем живой кэш от мусора).
 - `Sources/awgapprouterd/DNSRedirect.swift` — `DNSRedirectKeeper`: применение,
@@ -216,6 +263,11 @@ unrecognized selector роняет демона) и скажет «Обнови�
   подъёме/удержании/падении tun, при остановке ядра и в «Выключить полностью»;
   сброс системного DNS-кэша при изменении состояния.
 - `Sources/awgapprouterd/main.swift` — `removeAll()` в обработчике сигналов.
+- `Tests/awgapprouterdTests/DNSRedirectKeeperTests.swift` — повтор неудачного
+  снятия (F-2) и снятия остатков на буте (R-3) через швы keeper'а; тестовый
+  таргет `awgapprouterdTests` в `Package.swift`.
+- `Sources/AWGAppRouterUI/DaemonClient.swift` — бюджет XPC для команд на
+  `applyQ` (Q-4).
 - `Sources/AWGAppRouterKit/ConfigBuilder.swift`, `AppRule.swift`,
   `Paths.swift` — конфиг ядра и пути.
 - `Resources/uninstall-privileged.sh` — сброс наших правил pf, если демон уже

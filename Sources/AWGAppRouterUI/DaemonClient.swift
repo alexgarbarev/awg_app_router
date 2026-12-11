@@ -134,6 +134,17 @@ public final class DaemonClient {
         return result
     }
 
+    /// Q-4 (ревью PR #1): бюджет команд, которые демон исполняет на applyQ
+    /// (sync, setServer, setGlobalTunnel, powerOff). Худший случай структурного
+    /// рестарта: terminateBox ≤ 1 с + killOrphans ≤ 8 с + pgrep ≈ 9–10 с.
+    /// Бюджет 4 с срабатывал раньше ответа демона — GUI писал «демон не
+    /// отвечает» над живым рестартом. R-6: команда может встать в очередь за
+    /// уже идущим рестартом (applyQ сериализована) — тогда суммарно до ~20 с,
+    /// поэтому 25 с. Быстрые команды (status, setAutoConnect,
+    /// setVerboseLogging) остаются на 4 с, длинные (exportDiagnostics,
+    /// resetFakeIPCache) — на своих.
+    private static let applyBudget: TimeInterval = 25
+
     /// Страховка от зависшего пира: если демон зарегистрирован в launchd, но
     /// его поток стоит, XPC НЕ возвращает ошибку — ни reply, ни errorHandler
     /// не срабатывают никогда. Без дедлайна UI замирал намертво (pending/
@@ -285,7 +296,7 @@ public final class DaemonClient {
             String(data: (try? JSONEncoder().encode(v)) ?? Data("[]".utf8),
                    encoding: .utf8) ?? "[]"
         }
-        guardXPC(fallback: (false, NSLocalizedString("демон не отвечает — «⟳ Обновить демон»", comment: ""))) { settle in
+        guardXPC(timeout: DaemonClient.applyBudget, fallback: (false, NSLocalizedString("демон не отвечает — «⟳ Обновить демон»", comment: ""))) { settle in
             let proxy = self.connect().remoteObjectProxyWithErrorHandler { [weak self] error in
                 self?.dropConnection()
                 self?.cachedInstalled = nil
@@ -309,7 +320,7 @@ public final class DaemonClient {
             completion(false, NSLocalizedString("Демон не установлен", comment: ""))
             return
         }
-        guardXPC(fallback: (false, NSLocalizedString("демон не отвечает — «⟳ Обновить демон»", comment: ""))) { settle in
+        guardXPC(timeout: DaemonClient.applyBudget, fallback: (false, NSLocalizedString("демон не отвечает — «⟳ Обновить демон»", comment: ""))) { settle in
             let proxy = self.connect().remoteObjectProxyWithErrorHandler { [weak self] error in
                 self?.dropConnection()
                 settle((false, Self.xpcFailureText(error.localizedDescription)))
@@ -469,7 +480,7 @@ public final class DaemonClient {
             completion(false, NSLocalizedString("Демон не установлен", comment: ""))
             return
         }
-        guardXPC(fallback: (false, NSLocalizedString("демон не отвечает или устарел — «⟳ Обновить демон»", comment: ""))) { settle in
+        guardXPC(timeout: DaemonClient.applyBudget, fallback: (false, NSLocalizedString("демон не отвечает или устарел — «⟳ Обновить демон»", comment: ""))) { settle in
             let proxy = self.connect().remoteObjectProxyWithErrorHandler { [weak self] error in
                 self?.dropConnection()
                 settle((false, Self.xpcFailureText(error.localizedDescription)))
@@ -505,7 +516,7 @@ public final class DaemonClient {
                 DispatchQueue.main.async { completion(false, NSLocalizedString("отменено", comment: "")) }
                 return
             }
-            self.guardXPC(fallback: (false, NSLocalizedString("демон не отвечает — «⟳ Обновить демон» перезапустит его", comment: ""))) { settle in
+            self.guardXPC(timeout: DaemonClient.applyBudget, fallback: (false, NSLocalizedString("демон не отвечает — «⟳ Обновить демон» перезапустит его", comment: ""))) { settle in
                 let proxy = self.connect().remoteObjectProxyWithErrorHandler { [weak self] error in
                     self?.dropConnection()
                     settle((false, Self.xpcFailureText(error.localizedDescription)))

@@ -18,4 +18,14 @@ public enum SupervisorSchedule {
         case (.running, false): return 5 // ждём старт/реанимацию ядра быстрее
         }
     }
+
+    /// R-1 (ревью PR #1): пауза до внеочередного тика, которым повторяется
+    /// неудачное снятие перехвата DNS. Пока pf отказывает, повтор идёт по
+    /// нарастающей: 5 → 10 → 20 → 40 → 60 с (потолок). Вечный цикл в 5 с
+    /// стоил два спавна pfctl каждые 5 с (~34 тыс./сутки) — та же цена, за
+    /// которую из проекта убран опрос 1 Гц.
+    public static func removalRetryDelay(attempt: Int) -> TimeInterval {
+        let a = max(0, min(attempt, 10))
+        return min(5 * pow(2, Double(a)), 60)
+    }
 }

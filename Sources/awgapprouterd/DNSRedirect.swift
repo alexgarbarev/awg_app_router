@@ -21,6 +21,34 @@ enum DNSRedirectKeeper {
     private static var lastSync = Date.distantPast
     private static var notedNoInterface = false
     private static var notedFallback = false
+    /// F-2: когда последний раз ругались на неудачный откат (повтор идёт
+    /// каждым тиком — лог раз в минуту, состояние при этом честное).
+    private static var lastClearFailureLog = Date.distantPast
+    /// R-3: на буте не удалось снять остатки перехвата прошлой жизни —
+    /// повторяет тик (см. retryStaleDrop).
+    private static var staleDropPending = false
+
+    /// R-3: остатки прошлой жизни снять не удалось — boot обязан назначить
+    /// повтор сразу, не дожидаясь тика: в .off он приходит раз в 300 с
+    /// (живая приёмка 17.5: без этого правило жило в pf пять минут).
+    static var staleRemovalPending: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return staleDropPending
+    }
+
+    /// Швы для теста повтора (F-2, Tests/awgapprouterdTests): в проде —
+    /// настоящий pfctl, тест подменяет их и проверяет keeper без системы.
+    static var setRedirect: (String) -> Bool = { PFFirewall.setDNSRedirect($0) }
+    static var clearRedirect: () -> Bool = { PFFirewall.clearDNSRedirect() }
+    static var redirectActive: (String) -> Bool = { PFFirewall.isDNSRedirectActive(tun: $0) }
+    static var dropStale: () -> StaleDrop = { PFFirewall.dropStaleDNSRedirect() }
+
+    /// F-2: применённые правила, возможно, всё ещё в pf — снятие не удалось.
+    /// Вызывающий (тик) повторяет попытку, не дожидаясь медленного тика.
+    static var removalPending: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return !applied.isEmpty
+    }
 
     /// Бут: снять правила перехвата, оставшиеся от прошлой жизни демона
     /// (crash/SIGTERM/stop launchd не дают процессу убраться самому).
@@ -28,9 +56,49 @@ enum DNSRedirectKeeper {
         lock.lock()
         applied = []
         lastSync = Date.distantPast
+        staleDropPending = false
         lock.unlock()
-        if PFFirewall.dropStaleDNSRedirect() {
+        switch dropStale() {
+        case .dropped:
             NSLog("awgapprouterd: DNS-перехват: правила прошлой жизни сняты")
+        case .none:
+            break
+        case .failed:
+            // R-3: правила остались в pf. Молча оставить нельзя — пишем в лог
+            // и запоминаем: тик повторит, пока они не уйдут.
+            lock.lock(); staleDropPending = true; lock.unlock()
+            NSLog("awgapprouterd: !! DNS-перехват: правила прошлой жизни НЕ сняты (pf отказал) — повторит тик")
+        }
+    }
+
+    /// R-3 (ревью PR #1): повтор неудачного снятия остатков на буте (тик).
+    /// true — снято или снимать нечего; false — правила всё ещё в pf,
+    /// вызывающий повторяет. Пока у этого процесса применены свои правила,
+    /// ruleset не трогаем: их снимает и перезагружает обычный путь.
+    @discardableResult
+    static func retryStaleDrop() -> Bool {
+        lock.lock()
+        guard staleDropPending else { lock.unlock(); return true }
+        guard applied.isEmpty else {
+            staleDropPending = false
+            lock.unlock()
+            return true
+        }
+        lock.unlock()
+        switch dropStale() {
+        case .dropped:
+            lock.lock(); staleDropPending = false; lock.unlock()
+            NSLog("awgapprouterd: DNS-перехват: правила прошлой жизни сняты (повтор)")
+            return true
+        case .none:
+            lock.lock(); staleDropPending = false; lock.unlock()
+            return true
+        case .failed:
+            // R-3: отказ повтора тоже не молчит — по логу иначе не видно, что
+            // цепочка повторов идёт (живая приёмка 17.5: первый повтор через
+            // 5 с после бута, дальше пауза растёт).
+            NSLog("awgapprouterd: !! DNS-перехват: повтор снятия остатков не удался (pf отказал) — повторяем")
+            return false
         }
     }
 
@@ -85,14 +153,15 @@ enum DNSRedirectKeeper {
             // админский `pfctl -f` или чужой VPN-клиент. Раз в троттл сверяем
             // активный ruleset и перезагружаем, иначе перехват молча исчез бы
             // до перезапуска демона.
-            guard !PFFirewall.isDNSRedirectActive(tun: tun) else { return false }
+            guard !redirectActive(tun) else { return false }
             NSLog("awgapprouterd: !! правила перехвата DNS исчезли из pf — перезагружаем")
         }
-        guard PFFirewall.setDNSRedirect(rules.joined(separator: "\n")) else {
+        guard setRedirect(rules.joined(separator: "\n")) else {
             NSLog("awgapprouterd: !! pf не принял правила перехвата DNS (%@ → %@)", primary, tun)
             return false
         }
         applied = rules
+        staleDropPending = false   // ruleset пересобран нашим правилом — остатков нет
         NSLog("awgapprouterd: DNS-перехват включён: %@ → %@ (через %@)",
               g.resolvers.joined(separator: ", "), tun, primary)
         return true
@@ -107,10 +176,23 @@ enum DNSRedirectKeeper {
     @discardableResult
     private static func removeAllLocked() -> Bool {
         guard !applied.isEmpty else { return false }
+        // F-2 (ревью PR #1): сначала снять правила, потом забывать. Отказ pf
+        // (D-15: /etc/pf.conf не читается, ruleset не прошёл проверку) оставляет
+        // route-to в активном ruleset — обнули мы applied заранее, повтор
+        // никогда бы не состоялся, и DNS машины уходил бы в мёртвый tun до
+        // перезапуска демона. applied держим → следующий вызов (тик) повторит.
+        guard clearRedirect() else {
+            let now = Date()
+            if now.timeIntervalSince(lastClearFailureLog) >= 60 {
+                lastClearFailureLog = now
+                NSLog("awgapprouterd: !! DNS-перехват НЕ снят: pf отклонил откат — повторяем на каждом тике")
+            }
+            return false
+        }
+        lastClearFailureLog = Date.distantPast
         applied = []
         lastSync = Date.distantPast
-        let ok = PFFirewall.clearDNSRedirect()
-        NSLog("awgapprouterd: DNS-перехват выключен%@", ok ? "" : " (pf не принял откат)")
+        NSLog("awgapprouterd: DNS-перехват выключен")
         return true
     }
 }

@@ -69,3 +69,19 @@ final class RouteTunFilterTests: XCTestCase {
             .matchesTun(expectedAddr: "10.99.99.2/32"))
     }
 }
+
+/// R-1 (ревью PR #1): повтор неудачного снятия перехвата DNS — нарастающая
+/// пауза с потолком 60 с. Серия сбрасывается, как только снятие удалось.
+final class RemovalRetryBackoffTests: XCTestCase {
+    func testBackoffGrowsAndCaps() {
+        XCTAssertEqual(SupervisorSchedule.removalRetryDelay(attempt: 0), 5)
+        XCTAssertEqual(SupervisorSchedule.removalRetryDelay(attempt: 1), 10)
+        XCTAssertEqual(SupervisorSchedule.removalRetryDelay(attempt: 2), 20)
+        XCTAssertEqual(SupervisorSchedule.removalRetryDelay(attempt: 3), 40)
+        XCTAssertEqual(SupervisorSchedule.removalRetryDelay(attempt: 4), 60)
+        // потолок держится на любой длине серии и не переполняется
+        XCTAssertEqual(SupervisorSchedule.removalRetryDelay(attempt: 50), 60)
+        XCTAssertEqual(SupervisorSchedule.removalRetryDelay(attempt: 10_000), 60)
+        XCTAssertEqual(SupervisorSchedule.removalRetryDelay(attempt: -1), 5)
+    }
+}

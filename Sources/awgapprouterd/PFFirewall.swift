@@ -8,6 +8,15 @@ import AWGAppRouterKit
 /// изменении: сток /etc/pf.conf + аварийный блок + временный socket-reset +
 /// правила перехвата DNS (P-12). Раньше unseal() грузил голый /etc/pf.conf и
 /// снёс бы перехват DNS, а loadTemp() — всё остальное.
+/// R-3 (ревью PR #1): чем закончилось снятие остатков перехвата DNS на буте.
+/// Различать обязательно: «снимать нечего» и «снять не удалось» оба давали
+/// false, и неудача оставалась без лога и без повтора.
+enum StaleDrop {
+    case none      // наших правил в активном ruleset нет
+    case dropped   // правила были и сняты
+    case failed    // правила были, снять не удалось — нужен повтор
+}
+
 enum PFFirewall {
     private struct State {
         var emergency: String?
@@ -82,32 +91,37 @@ enum PFFirewall {
     /// Бут: убрать правила перехвата DNS, оставшиеся от прошлой жизни демона.
     /// Аварийный блок при этом снимать нельзя (tun может быть мёртв) — если он
     /// активен, пересобираем сток + блок из файла.
-    static func dropStaleDNSRedirect() -> Bool {
+    /// R-3 (ревью PR #1): результат различается — «снимать нечего» и «снять не
+    /// удалось» больше не сливаются в false, иначе неудачу никто не повторял.
+    static func dropStaleDNSRedirect() -> StaleDrop {
         let (_, sr) = pfctl(["-sr"])
-        // Признак — `route-to`, а не `user _mdnsresponder`: живой прогон
-        // 10.12 показал, что pfctl печатает клаузу пользователя не так, как мы
-        // писали правило (подстроки `_mdnsresponder` в выводе нет).
-        guard sr.contains("route-to") else { return false }
+        // Q-6 (ревью PR #1): признак — форма НАШЕГО правила (см.
+        // DNSRedirectPlan.hasStaleRedirect), а не голое `route-to`: на машине
+        // с чужим pf-конфигом сброс ruleset к стоку снёс бы его правила.
+        guard DNSRedirectPlan.hasStaleRedirect(pfctlRules: sr) else { return .none }
+        let ok: Bool
         if sr.contains("block drop out quick inet"),
            let rules = try? String(contentsOfFile: Paths.pfEmergency, encoding: .utf8) {
-            return mutate { $0.emergency = rules; $0.temp = nil; $0.dnsRedirect = nil }
+            ok = mutate { $0.emergency = rules; $0.temp = nil; $0.dnsRedirect = nil }
+        } else {
+            ok = mutate { $0.emergency = nil; $0.temp = nil; $0.dnsRedirect = nil }
         }
-        return mutate { $0.emergency = nil; $0.temp = nil; $0.dnsRedirect = nil }
+        return ok ? .dropped : .failed
     }
 
     /// Есть ли правила перехвата DNS в активном ruleset (их мог стереть ALF,
     /// админский `pfctl -f` или чужой VPN-клиент — состояние в памяти не
     /// доказательство, тот же класс, что у аварийного блока).
     ///
-    /// Признак — `route-to` + имя нашего tun, а НЕ `user _mdnsresponder`:
-    /// pfctl печатает клаузу пользователя иначе, чем мы писали правило
-    /// (подстроки `_mdnsresponder` в `pfctl -sr` нет), и проверка по имени
-    /// давала ложное «правила исчезли» раз в минуту — с перезагрузкой ruleset
-    /// и сбросом системного DNS-кэша.
+    /// Признак — строка с `route-to` в наш tun и портом 53 (Q-6, см.
+    /// DNSRedirectPlan.hasRedirect), а НЕ `user _mdnsresponder`: pfctl печатает
+    /// клаузу пользователя числом (`user = 65`), и проверка по имени давала
+    /// ложное «правила исчезли» раз в минуту — с перезагрузкой ruleset и
+    /// сбросом системного DNS-кэша. Подстрока по всему выводу вдобавок ловила
+    /// `utun4` в `utun40`.
     static func isDNSRedirectActive(tun: String) -> Bool {
         let (_, sr) = pfctl(["-sr"])
-        guard sr.contains("route-to") else { return false }
-        return tun.isEmpty || sr.contains(tun)
+        return DNSRedirectPlan.hasRedirect(pfctlRules: sr, tun: tun)
     }
 
     /// Есть ли наш блок в активном ruleset (его мог стереть ALF/перезагрузка конфига).
@@ -173,7 +187,17 @@ enum PFFirewall {
             out += line + "\n"
         }
         if !inserted && !joined.isEmpty { out += joined + "\n" }
-        try? out.write(toFile: Paths.pfActive, atomically: true, encoding: .utf8)
+        // F-2 (ревью PR #1): отказ записи — тоже отказ. Молчаливый `try?`
+        // оставлял на диске ПРЕЖНИЙ ruleset: `pfctl -nf/-f` на нём проходили,
+        // и вызывающий верил, что правила сняты (или применены), хотя pf
+        // держит старый набор.
+        do {
+            try out.write(toFile: Paths.pfActive, atomically: true, encoding: .utf8)
+        } catch {
+            NSLog("awgapprouterd: !! pf: %@ не записан (%@) — ruleset ОТМЕНЁН",
+                  Paths.pfActive, String(describing: error))
+            return false
+        }
         let (rc, err) = pfctl(["-nf", Paths.pfActive])
         guard rc == 0 else {
             NSLog("awgapprouterd: !! pf: ruleset не прошёл проверку: %@", err)

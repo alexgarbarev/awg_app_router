@@ -138,4 +138,96 @@ final class DNSRedirectPlanTests: XCTestCase {
         """)
         XCTAssertEqual(g.resolvers, ["192.168.1.1"])
     }
+
+    // MARK: - Q-6: опознание наших правил в выводе pfctl -sr
+
+    /// Форма строки из живого вывода 10.12 (docs/live-verification.md §14.4:
+    /// `pass out quick on en0 route-to (utun4 10.8.1.13) … port = 53 user = 65`
+    /// для udp и tcp); середина строки восстановлена по каноническому порядку
+    /// печати pfctl (действие, направление, quick, on, route-to, proto, from, to).
+    private let liveRules = """
+    pass out quick on en0 route-to (utun4 10.8.1.13) inet proto udp from any to 192.168.1.1 port = 53 user = 65
+    pass out quick on en0 route-to (utun4 10.8.1.13) inet proto tcp from any to 192.168.1.1 port = 53 user = 65
+    """
+
+    func testHasRedirectMatchesLiveOutput() {
+        XCTAssertTrue(DNSRedirectPlan.hasRedirect(pfctlRules: liveRules, tun: "utun4"))
+        // Q-6: подстрока по всему выводу ловила utun4 в utun40
+        XCTAssertFalse(DNSRedirectPlan.hasRedirect(pfctlRules: liveRules, tun: "utun40"))
+        XCTAssertFalse(DNSRedirectPlan.hasRedirect(pfctlRules: liveRules, tun: "utun5"))
+        XCTAssertFalse(DNSRedirectPlan.hasRedirect(pfctlRules: "", tun: "utun4"))
+        // пустой tun — проверить нечего
+        XCTAssertFalse(DNSRedirectPlan.hasRedirect(pfctlRules: liveRules, tun: ""))
+    }
+
+    func testHasRedirectIgnoresForeignRules() {
+        let foreign = """
+        pass out quick on en0 route-to (utun5 10.9.0.1) inet proto udp from any to 192.168.1.1 port = 53 user = 65
+        pass out on en0 route-to (utun4 10.8.1.13) inet proto udp from any to 192.168.1.1 port = 53
+        pass out quick on en0 route-to (utun4 10.8.1.13) inet proto tcp from any to 192.168.1.1 port = 80
+        pass out quick on en0 reply-to (utun4 10.8.1.13) inet proto udp from any to 192.168.1.1 port = 53
+        pass out quick on en0 route-to (utun4 10.8.1.13) inet proto udp from any to 192.168.1.1 port = 1530
+        """
+        XCTAssertFalse(DNSRedirectPlan.hasRedirect(pfctlRules: foreign, tun: "utun4"))
+        // имя tun упомянуто в ДРУГОЙ строке — не считается
+        let split = """
+        pass out quick on en0 route-to (utun5 10.9.0.1) inet proto udp from any to 192.168.1.1 port = 53
+        pass out quick on utun4 inet proto udp from any to any port = 53
+        """
+        XCTAssertFalse(DNSRedirectPlan.hasRedirect(pfctlRules: split, tun: "utun4"))
+    }
+
+    func testStaleRedirectNeedsOurRuleShape() {
+        // бут: имя tun прежней жизни неизвестно — узнаём по форме нашего правила
+        XCTAssertTrue(DNSRedirectPlan.hasStaleRedirect(pfctlRules: liveRules))
+        XCTAssertTrue(DNSRedirectPlan.hasStaleRedirect(pfctlRules:
+            "pass out quick on en8 route-to (utun9 10.8.1.13) inet proto udp from any to 8.8.8.8 port = domain user = 65"))
+        // голое route-to чужого pf-конфига — не повод сбрасывать ruleset к стоку
+        XCTAssertFalse(DNSRedirectPlan.hasStaleRedirect(pfctlRules:
+            "pass out on dc0 route-to (dc1 192.168.1.1) inet from any to any"))
+        XCTAssertFalse(DNSRedirectPlan.hasStaleRedirect(pfctlRules:
+            "pass out quick on en0 route-to (utun5 10.9.0.1) inet proto tcp from any to any port = 443"))
+        XCTAssertFalse(DNSRedirectPlan.hasStaleRedirect(pfctlRules:
+            "block drop out quick inet from any to any"))
+        XCTAssertFalse(DNSRedirectPlan.hasStaleRedirect(pfctlRules: ""))
+    }
+
+    // MARK: - Q-7: имена интерфейсов
+
+    func testInterfaceNamesMustBeSafeForRuleText() {
+        for good in ["en0", "utun4", "AppleUSBCDC", "Bluetooth-Modem", "vlan0.1", "awg_0"] {
+            XCTAssertTrue(DNSRedirectPlan.isSafeInterfaceName(good), good)
+        }
+        for bad in ["", " ", "en 0", "utun4)", "(utun4", "utun4;", "en0$",
+                    "utun4\npass out quick on en0", "роутер",
+                    String(repeating: "u", count: 16)] {
+            XCTAssertFalse(DNSRedirectPlan.isSafeInterfaceName(bad), bad)
+        }
+    }
+
+    func testRulesSkipUnsafeInterfaceNames() {
+        // Q-7: пробел/скобка/перевод строки в имени изменили бы смысл правила —
+        // перехват не строим вовсе (системный DNS остаётся как есть)
+        XCTAssertEqual(DNSRedirectPlan.rules(primary: "en8\nblock drop out quick inet",
+                                             tun: "utun4", tunAddress: "10.8.1.13",
+                                             resolvers: ["192.168.1.1"]), [])
+        XCTAssertEqual(DNSRedirectPlan.rules(primary: "en8", tun: "utun4) to any port 53",
+                                             tunAddress: "10.8.1.13",
+                                             resolvers: ["192.168.1.1"]), [])
+        XCTAssertEqual(DNSRedirectPlan.rules(primary: "en8", tun: String(repeating: "u", count: 16),
+                                             tunAddress: "10.8.1.13",
+                                             resolvers: ["192.168.1.1"]), [])
+    }
+
+    func testRulesSkipUnsafeTunAddress() {
+        // R-5: адрес tun подставляется в текст правила наравне с именами —
+        // мусор, скобка, перевод строки, префикс и v6-литерал перехват отменяют
+        for bad in ["10.8.1.13) to any port 53", "10.8.1.13\nblock drop out quick inet",
+                    "10.8.1.13/32", "fe80::1", "fd00::2", "127.0.0.1", "169.254.1.1",
+                    "роутер", " "] {
+            XCTAssertEqual(DNSRedirectPlan.rules(primary: "en8", tun: "utun4",
+                                                 tunAddress: bad,
+                                                 resolvers: ["192.168.1.1"]), [], bad)
+        }
+    }
 }
