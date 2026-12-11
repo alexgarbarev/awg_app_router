@@ -28,9 +28,9 @@ final class FakeIPDNSTests: XCTestCase {
         try ConfParser.parse(text: conf(), name: "s\(n)")
     }
 
-    private func builder(apps: [AppRule] = []) throws -> ConfigBuilder {
+    private func builder(apps: [AppRule] = [], dnsIntercept: Bool = true) throws -> ConfigBuilder {
         ConfigBuilder(servers: [.init(id: "srv-1", profile: try profile(1), enabled: true)],
-                      apps: apps, gateway: "192.168.1.1")
+                      apps: apps, gateway: "192.168.1.1", dnsIntercept: dnsIntercept)
     }
 
     private func root(_ b: ConfigBuilder) throws -> [String: Any] {

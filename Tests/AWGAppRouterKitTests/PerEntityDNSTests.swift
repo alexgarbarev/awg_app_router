@@ -84,7 +84,8 @@ final class PerEntityDNSTests: XCTestCase {
         let b = ConfigBuilder(
             servers: [.init(id: "srv-1", profile: try profile(1), enabled: true)],
             apps: [AppRule(name: "Chrome", path: "/A/Chrome.app/Contents/MacOS/Chrome",
-                           bundlePath: "/A/Chrome.app")], gateway: "192.168.1.1")
+                           bundlePath: "/A/Chrome.app")], gateway: "192.168.1.1",
+            dnsIntercept: true)
         let order = rules(try dnsPart(b)).compactMap { $0["server"] as? String }
         XCTAssertEqual(order, ["role-app-0", "role-ai", ConfigBuilder.fakeipTag],
                        "порядок dns.rules: сущности, затем AI-страховка, затем перехват системного резолвера")

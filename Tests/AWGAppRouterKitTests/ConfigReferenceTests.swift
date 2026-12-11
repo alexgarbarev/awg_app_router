@@ -70,6 +70,12 @@ final class ConfigReferenceTests: XCTestCase {
                         builders.append(("\(sn)/\(an)/\(ln)/g=\(g)",
                                          ConfigBuilder(servers: eps, apps: apps, lists: lists,
                                                        gateway: "192.168.1.1", globalChoice: g)))
+                        // галочка перехвата: fakeip/predefined/resolve-правила —
+                        // тот же контракт «нет висячих ссылок»
+                        builders.append(("\(sn)/\(an)/\(ln)/g=\(g)/dns-i",
+                                         ConfigBuilder(servers: eps, apps: apps, lists: lists,
+                                                       gateway: "192.168.1.1", globalChoice: g,
+                                                       dnsIntercept: true)))
                     }
                 }
             }

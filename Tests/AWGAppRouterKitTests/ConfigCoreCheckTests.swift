@@ -111,6 +111,11 @@ final class ConfigCoreCheckTests: XCTestCase {
                                              AddressRule(name: "L3", domains: ["dead.example"],
                                                          serverID: "srv-9")],
                                      gateway: "192.168.1.1")),
+            // галочка перехвата DNS: fakeip-сервер, predefined, resolve,
+            // cache_file — ядро обязано принять и этот конфиг (последний в
+            // матрице: testHashIgnores... сверяет states[0] и states[1] по индексу)
+            ("перехват DNS", ConfigBuilder(servers: both, apps: apps, gateway: "192.168.1.1",
+                                           dnsIntercept: true)),
         ]
     }
 

@@ -35,7 +35,8 @@ final class RuleEnableOrderTests: XCTestCase {
 
     private func builder(apps: [AppRule] = [], lists: [AddressRule] = []) throws -> ConfigBuilder {
         ConfigBuilder(servers: [try server()], apps: apps, lists: lists,
-                      gateway: "192.168.1.1", globalChoice: "direct")
+                      gateway: "192.168.1.1", globalChoice: "direct",
+                      dnsIntercept: true)
     }
 
     private func build(_ b: ConfigBuilder) throws -> [String: Any] {

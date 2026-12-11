@@ -32,7 +32,8 @@ final class ProcessTreeTests: XCTestCase {
                             profile: try ConfParser.parse(text: conf(host: "203.0.113.1"),
                                                           name: "s1"),
                             enabled: true)],
-            apps: apps, lists: [], gateway: "192.168.1.1", globalChoice: "direct")
+            apps: apps, lists: [], gateway: "192.168.1.1", globalChoice: "direct",
+            dnsIntercept: true)
     }
 
     private struct Rules {
