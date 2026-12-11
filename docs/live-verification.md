@@ -86,7 +86,7 @@ R() { dig +short TXT whoami.cloudflare ch @1.1.1.1; }
 | 3.2 | **пином** по name из CLI (`dig ...`) | **egress-IP сервера** — DNS пина едет через его туннель, несмотря на глобальный direct (утечка закрыта) |
 | 3.3 | `curl -s https://ifconfig.co` пин vs без пина | пин — egress сервера; без — домашний |
 | 3.4 | глобальный выбор = сервер, приложение без пина | `curl` — egress сервера; с «Напрямую» в попапе «Сервер» (LR-5, с 1.1.13) — домашний egress и зелёное «● N напрямую» без ⚠; direct живёт и при глобальном «В туннель» (явная побега из тюрьмы). ✅ 01.12 живая приёмка (Terminal.app, методика как у списков) |
-| 3.5 | **native-резолвер**: пин GUI-приложения на getaddrinfo (напр. Safari), открыть домен; параллельно `sudo tail -f /var/log/awgapprouter-box.log \| grep -e 'match\[' -e fakeip -e exchange` | трафик — через туннель (route-пакеты принадлежат процессу), а DNS-запрос в логе матчится процессом **mDNSResponder**: ядро отвечает ему своим fake-адресом (198.19.0.0/16), а домен из fakeip-стора резолвит роль приложения (P-12, §12). Если запрос ушёл в `role-final` — перехват не применился, это регресс, см. §12 |
+| 3.5 | **native-резолвер**: пин GUI-приложения на getaddrinfo (напр. Safari), открыть домен; параллельно `sudo tail -f /var/log/awgapprouter-box.log \| grep -e 'match\[' -e fakeip -e exchange` | трафик — через туннель (route-пакеты принадлежат процессу), а DNS-запрос в логе матчится процессом **mDNSResponder**: ядро отвечает ему своим fake-адресом (198.42.0.0/15), а домен из fakeip-стора резолвит роль приложения (P-12, §12). Если запрос ушёл в `role-final` — перехват не применился, это регресс, см. §12 |
 | 3.6 | **Chromium-кейс**: пин Chrome/Electron-приложения, открыть домен; `grep 'match\['` в том же логе | запросы матчатся самим приложением (built-in resolver) и резолвятся его ролью — egress DNS = сервер пина |
 
 Если 3.2 отдаёт домашний IP, а 3.3 серверный — процессные условия dns.rules
@@ -279,7 +279,7 @@ CIDR `203.0.113.0/24` и `010.0.0.0/8` («битый» — для проверк
 
 Пока туннель жив, DNS-пакеты `mDNSResponder` к системным резолверам должны
 уводиться в tun правилом pf `route-to`, а `mDNSResponder` — получать
-fake-адреса из нашего пула (198.19.0.0/16). Включить «Подробные логи» в GUI,
+fake-адреса из нашего пула (198.42.0.0/15). Включить «Подробные логи» в GUI,
 чтобы box-лог писал debug. План и обоснования — `docs/plan-dns-intercept.md`.
 
 ```sh
@@ -291,7 +291,7 @@ import json
 c = json.load(open('/etc/awgapprouter/config.json'))
 d = c['dns']
 fake = [s for s in d['servers'] if s.get('type') == 'fakeip']
-assert fake and fake[0]['inet4_range'] == '198.19.0.0/16', fake
+assert fake and fake[0]['inet4_range'] == '198.42.0.0/15', fake
 tail = d['rules'][-2:]
 assert tail[0]['action'] == 'route' and tail[0]['server'] == 'fakeip', tail
 assert tail[0]['process_name'] == ['mDNSResponder'], tail
@@ -308,7 +308,7 @@ PY
 | № | действие | ожидание |
 |---|----------|----------|
 | 12.1 | включить защиту, дождаться tun | `sudo pfctl -sr` содержит `pass out quick on <lan> route-to (<tun> <адрес>) … port = 53 …`; в DLOG «DNS-перехват включён: 192.168.1.1 → utunN (через enX)» и НЕТ строк «правила перехвата DNS исчезли из pf» |
-| 12.2 | `dscacheutil -q host -a name github.com` (путь getaddrinfo) | `ipv4_address` из 198.19.0.0/16; строки `ipv6_address` нет |
+| 12.2 | `dscacheutil -q host -a name github.com` (путь getaddrinfo) | `ipv4_address` из 198.42.0.0/15; строки `ipv6_address` нет |
 | 12.3 | `dig +short github.com` (свой UDP-сокет, не mDNSResponder) | реальные адреса — негативный контроль: правила fakeip не трогают чужие процессы |
 | 12.4 | закреплённое приложение (CLI-пин `curl` на сервер): `curl -sS -o /dev/null -w '%{http_code}\n' https://github.com/` | страница открывается; в box-логе `router: found fakeip domain: github.com` и `dns: lookup domain` ролью `role-app-N`; `curl -s https://ifconfig.co` = egress сервера |
 | 12.5 | тот же `curl` без пина при глобальном Direct | домен резолвится `role-final` (резолвер роутера), трафик прямой, egress домашний |
@@ -337,7 +337,7 @@ PY
 |---|----------|----------|
 | 13.1 | «Диагностика» → «🧹 Сбросить fake-IP DNS-кэш» → подтвердить | в окне «—— сброшено: кэш fake-IP удалён, ядро перезапущено, системный DNS-кэш сброшен ——»; в DLOG строка «сброс fake-IP: …» и «box снят при рестарте» (планово, НЕ «завершился») |
 | 13.2 | сразу после 13.1: `sudo ls -l /etc/awgapprouter/fakeip-cache.db` | файл пересоздан ядром, права 0600 root |
-| 13.3 | `dscacheutil -q host -a name github.com` | fake-адрес из 198.19.0.0/16, отличный от записанного до сброса (стор пуст) |
+| 13.3 | `dscacheutil -q host -a name github.com` | fake-адрес из 198.42.0.0/15, отличный от записанного до сброса (стор пуст) |
 | 13.4 | «Выключить полностью», затем снова нажать кнопку | «—— сброшено: … (ядро выключено) … ——»; ядро НЕ поднимается (`pgrep -xl awgapprouter-box` пусто); `sudo pfctl -sr` без `route-to` |
 | 13.5 | нажать кнопку при живом туннеле во время трафика | трафик встаёт на несколько секунд и восстанавливается; после подъёма tun наш pf-блок не залипает (`sudo pfctl -sr` без аварийного блока) |
 | 13.6 | `sudo chflags uchg /etc/awgapprouter/fakeip-cache.db` + нажать кнопку; затем `sudo chflags nouchg …` | «—— НЕ сброшено: не удалось удалить кэш fake-IP: … ——»; ядро при этом поднято (защита не осталась лежащей) |
@@ -350,12 +350,12 @@ PY
 | № | действие | ожидание |
 |---|----------|----------|
 | 14.1 | `sudo grep -A6 '"type": "tun"' /etc/awgapprouter/config.json` | в tun-инбаунде есть `"sniff": true` и `"sniff_override_destination": true` |
-| 14.2 | `sudo grep -B1 -A2 '198.18.0.0/16' /etc/awgapprouter/config.json` | правило `198.18.0.0/16` → `direct` сразу после LAN-правила (fake-IP роутера; наш пул — 198.19.0.0/16) |
+| 14.2 | `sudo grep -B1 -A2 '198.18.0.0/15' /etc/awgapprouter/config.json` | правило `198.18.0.0/15` → `direct` сразу после LAN-правила (fake-IP роутера; наш пул — 198.42.0.0/15) |
 | 14.2a | `sudo grep -A3 'domain_suffix' /etc/awgapprouter/config.json` | правило с `local`, `lan`, `home.arpa`, `localdomain`, `internal` → `direct` до правил приложений |
 | 14.3 | при живом туннеле выдернуть кабель (или выключить Wi-Fi) на 20–30 с и вернуть | в DLOG «P-14: основная сеть сменилась (en8/…/… → en0/…/…) — перезапускаю ядро» (отпечаток: интерфейс/адреса/шлюз); ядро поднялось, интернет есть без «Выключить полностью» |
 | 14.4 | `sudo pfctl -sr` после 14.3 | в выводе есть `route-to` (перехват DNS на месте); в DLOG нет «перехват DNS не применяем» — если `if_index` нет, есть строка «перехват DNS строим на интерфейсе маршрута по умолчанию» |
 | 14.5 | `sudo kill -9 $(pgrep -x awgapprouter-box)` при живом туннеле | ядро перезапущено демоном; в DLOG «P-14: ядро снято сигналом без обработки — стор fake-IP будет сброшен…» и «стор fake-IP сброшен перед стартом ядра» |
-| 14.6 | сразу после 14.5: `dscacheutil -q host -a name github.com`; `curl -sS -m 8 -o /dev/null -w '%{http_code}' https://github.com/` | fake-адрес из 198.19.0.0/16; код 200 |
+| 14.6 | сразу после 14.5: `dscacheutil -q host -a name github.com`; `curl -sS -m 8 -o /dev/null -w '%{http_code}' https://github.com/` | fake-адрес из 198.42.0.0/15; код 200 |
 | 14.7 | «Выключить полностью», затем включить защиту | ядро стартует без строки «стор fake-IP сброшен» (чистое снятие стор не трогает) |
 
 Зонд связности (п. 2 плана `docs/plan-core-resilience.md`) отдельно руками не

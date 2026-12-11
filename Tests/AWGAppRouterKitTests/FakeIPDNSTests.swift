@@ -52,13 +52,28 @@ final class FakeIPDNSTests: XCTestCase {
                 bundlePath: "/Applications/Google Chrome.app")
     }
 
+    /// Диапазон IPv4-CIDR: (первый адрес, последний адрес) в UInt32
+    private func ipv4Range(_ cidr: String) -> (UInt32, UInt32)? {
+        let parts = cidr.split(separator: "/")
+        guard parts.count == 2, let bits = UInt32(parts[1]), bits <= 32 else { return nil }
+        let octets = parts[0].split(separator: ".").compactMap { UInt32($0) }
+        guard octets.count == 4, octets.allSatisfy({ $0 <= 255 }) else { return nil }
+        let first = (octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3]
+        let size = bits == 0 ? UInt32.max : (UInt32(1) << (32 - bits)) - 1
+        return (first, first &+ size)
+    }
+
+    private func disjoint(_ a: (UInt32, UInt32), _ b: (UInt32, UInt32)) -> Bool {
+        a.1 < b.0 || b.1 < a.0
+    }
+
     /// Пул fakeip — сервер ядра, без v6-диапазона (v6 в наш tun не входит)
     func testFakeIPServerPresent() throws {
         let dns = try root(try builder())["dns"] as! [String: Any]
         let servers = dns["servers"] as! [[String: Any]]
         let fake = servers.first { ($0["tag"] as? String) == ConfigBuilder.fakeipTag }
         XCTAssertEqual(fake?["type"] as? String, "fakeip")
-        XCTAssertEqual(fake?["inet4_range"] as? String, "198.19.0.0/16")
+        XCTAssertEqual(fake?["inet4_range"] as? String, "198.42.0.0/15")
         XCTAssertNil(fake?["inet6_range"], "v6-пула нет: tun без IPv6-адреса и v6-маршрута")
     }
 
@@ -133,7 +148,7 @@ final class FakeIPDNSTests: XCTestCase {
     /// P-14: fake-IP роутера — напрямую и ДО правил приложений: адрес знает
     /// только роутер, в туннеле он не маршрутизируется
     func testRouterFakeIPGoesDirectBeforeAppRules() throws {
-        XCTAssertEqual(ConfigBuilder.routerFakeIPCIDR, "198.18.0.0/16")
+        XCTAssertEqual(ConfigBuilder.routerFakeIPCIDR, "198.18.0.0/15")
         XCTAssertNotEqual(ConfigBuilder.routerFakeIPCIDR, ConfigBuilder.fakeipV4Range)
         let rules = routeRules(try root(try builder(apps: [chrome()])))
         let idx = rules.firstIndex {
@@ -152,13 +167,28 @@ final class FakeIPDNSTests: XCTestCase {
 
     /// P-14: адрес tun в тюрьме не должен попадать ни в наш fakeip-пул, ни в
     /// fake-IP роутера — иначе чужой fake-адрес упрётся в наш собственный tun
-    func testPrisonTUNOutsideFakePools() {
-        let prison = ConfigBuilder.prisonTUN.split(separator: "/").first.map(String.init) ?? ""
+    /// F-1: наш пул и пул роутера не пересекаются. Пересечение = адрес роутера
+    /// попадает в наш диапазон, и ядро убивает соединение как «missing fakeip
+    /// record» ДО вычисления правил — правило «fake-IP роутера → direct» его
+    /// не спасает
+    func testFakePoolsDoNotIntersect() throws {
+        let ours = try XCTUnwrap(ipv4Range(ConfigBuilder.fakeipV4Range))
+        let router = try XCTUnwrap(ipv4Range(ConfigBuilder.routerFakeIPCIDR))
+        XCTAssertTrue(disjoint(ours, router),
+                      "\(ConfigBuilder.fakeipV4Range) пересекается с \(ConfigBuilder.routerFakeIPCIDR)")
+        // контроль метода: прежняя пара F-1 (198.19.0.0/16 внутри 198.18.0.0/15) пересекается
+        let oldOurs = try XCTUnwrap(ipv4Range("198.19.0.0/16"))
+        let oldRouter = try XCTUnwrap(ipv4Range("198.18.0.0/15"))
+        XCTAssertFalse(disjoint(oldOurs, oldRouter), "метод не видит пересечение F-1")
+    }
+
+    /// P-14: адрес tun в тюрьме не должен попадать ни в наш fakeip-пул, ни в
+    /// fake-IP роутера — иначе чужой fake-адрес упрётся в наш собственный tun
+    func testPrisonTUNOutsideFakePools() throws {
+        let prison = try XCTUnwrap(ipv4Range(ConfigBuilder.prisonTUN))
         for cidr in [ConfigBuilder.routerFakeIPCIDR, ConfigBuilder.fakeipV4Range] {
-            let net = cidr.split(separator: "/").first.map(String.init) ?? ""
-            let prefix = net.split(separator: ".").prefix(2).joined(separator: ".")
-            XCTAssertFalse(prison.hasPrefix(prefix + "."),
-                           "\(prison) попадает в \(cidr)")
+            let pool = try XCTUnwrap(ipv4Range(cidr))
+            XCTAssertTrue(disjoint(prison, pool), "\(ConfigBuilder.prisonTUN) попадает в \(cidr)")
         }
     }
 
