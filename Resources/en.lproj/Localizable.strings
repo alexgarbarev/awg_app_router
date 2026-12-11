@@ -57,6 +57,7 @@
 "ЗАЩИТЫ НЕ БУДЕТ: приложения из списка смогут в интернет напрямую.\nДля обычной остановки открой вкладку «Серверы» и выключи серверы." = "PROTECTION WILL BE OFF: apps in the list will be able to access the internet directly.\n\nWhile the kernel is running, other VPN apps will not work because it intercepts all traffic. To switch to another VPN app, turn off the kernel completely; close apps that must not access the network before switching.\n\nTo stop normally, open the “Servers” tab and turn off the servers.";
 "Зависший awgapprouterd будет убит; launchd поднимет новый экземпляр за пару секунд. Туннель упадёт и поднимется заново (если режим «рабочий»), незащищённое окно — секунды. Требуется пароль администратора." = "The unresponsive awgapprouterd process will be killed; launchd will start a new instance within seconds. The tunnel will go down and come back up (if the running mode is enabled); the unprotected window lasts seconds. Administrator password required.";
 "Записи" = "Entries";
+"Закрыть туннели" = "Close tunnels";
 "Запустить" = "Start";
 "Изменить" = "Edit";
 "Изменить совпадение…" = "Edit match";
@@ -82,7 +83,6 @@
 "Обычный режим: в журнале демона — только события и ошибки. Включи на время разбора проблемы (архив — в «Диагностике»)." = "Normal mode: the daemon log records only events and errors. Enable it while troubleshooting (archive is in “Diagnostics”).";
 "Остальной трафик:" = "Other traffic:";
 "Остановить" = "Stop";
-"Остановить все → защита" = "Stop all → protection";
 "Отключиться" = "Disconnect";
 "Отмена" = "Cancel";
 "Отменено (нужен пароль) — автозапуск оставлен" = "Cancelled (password required) — auto-start left enabled";
@@ -126,6 +126,7 @@
 "Список: %1@" = "List: %1@";
 "Стартовать демон при старте системы" = "Start daemon at system startup";
 "Стартовать приложение AWG App Router при старте системы" = "Start AWG App Router at system startup";
+"Туннели выключатся, защита останется: закреплённые приложения останутся без сети. Остальной трафик пойдёт напрямую, а если в «Серверы» для него выбран сервер — замрёт." = "Tunnels will be closed, protection stays on: apps in the list will have no network. All other traffic goes direct, or is blocked if a server is selected for it on the “Servers” tab.";
 "Убить" = "Kill";
 "Убить демон принудительно (SIGKILL)?" = "Force-kill the daemon (SIGKILL)?";
 "Удалить" = "Delete";

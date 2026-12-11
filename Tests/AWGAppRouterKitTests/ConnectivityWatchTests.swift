@@ -57,4 +57,35 @@ final class ConnectivityWatchTests: XCTestCase {
         XCTAssertEqual(w.required, 1)
         XCTAssertEqual(w.observe(coreOK: false, hostOK: true), .restartCore)
     }
+
+    // MARK: - P-16: ядро видит сеть, если отвечает direct ИЛИ живой туннель
+
+    func testCoreSeesNetworkTruthTable() {
+        XCTAssertTrue(ConnectivityWatch.coreSeesNetwork(directOK: true, anyEndpointAlive: false))
+        XCTAssertTrue(ConnectivityWatch.coreSeesNetwork(directOK: false, anyEndpointAlive: true))
+        XCTAssertTrue(ConnectivityWatch.coreSeesNetwork(directOK: true, anyEndpointAlive: true))
+        XCTAssertFalse(ConnectivityWatch.coreSeesNetwork(directOK: false, anyEndpointAlive: false))
+    }
+
+    /// Срыв пробы direct при живом туннеле (цель недоступна или медленная) не
+    /// копит серию: десять срывов подряд — ни одного рестарта (живой лог 11.12:
+    /// 8 срывов из 19 попыток, три рестарта рабочего ядра за 10 минут)
+    func testFlakyDirectWithAliveTunnelNeverRestarts() {
+        var w = ConnectivityWatch(required: 3)
+        for _ in 0..<10 {
+            let sees = ConnectivityWatch.coreSeesNetwork(directOK: false, anyEndpointAlive: true)
+            XCTAssertEqual(w.observe(coreOK: sees, hostOK: true), .healthy)
+        }
+        XCTAssertEqual(w.failures, 0)
+    }
+
+    /// Настоящая слепота: и direct молчит, и туннель мёртв, а машина сеть
+    /// видит — рестарт по трём подтверждениям (сценарий P-14 после смены сети)
+    func testBlindCoreWithDeadTunnelStillRestarts() {
+        var w = ConnectivityWatch(required: 3)
+        let sees = ConnectivityWatch.coreSeesNetwork(directOK: false, anyEndpointAlive: false)
+        XCTAssertEqual(w.observe(coreOK: sees, hostOK: true), .suspect)
+        XCTAssertEqual(w.observe(coreOK: sees, hostOK: true), .suspect)
+        XCTAssertEqual(w.observe(coreOK: sees, hostOK: true), .restartCore)
+    }
 }

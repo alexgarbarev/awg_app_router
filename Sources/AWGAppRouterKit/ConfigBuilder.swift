@@ -73,8 +73,11 @@ public struct ConfigBuilder {
     /// (router.lan, keenetic.net → 192.168.1.1) в туннель. Имена, которых не
     /// знает DNS роутера (чистый mDNS), ядро разрешить не может — для них
     /// остаётся работать только вход по IP.
+    /// С 11.12 сюда же домашние зоны `.home`, `.loc` и `.localhost`
+    /// (RFC 6761): имена из зоны роутера должны ходить в LAN, а не в туннель.
     public static let lanDomainSuffixes = ["local", "lan", "home.arpa",
-                                           "localdomain", "internal"]
+                                           "localdomain", "internal",
+                                           "home", "loc", "localhost"]
     /// публичный fallback, если у сервера нет внутреннего DNS (резолвится через
     /// urltest ЭТОГО сервера — «route = DNS»)
     static let publicFallbackDNS = "1.1.1.1"

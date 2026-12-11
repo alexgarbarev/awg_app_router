@@ -128,6 +128,13 @@ final class Supervisor {
     private var nextConnProbe = Date.distantPast
     private var probeInFlight = false
     private let probeQ = DispatchQueue(label: "awgapprouter.probe", qos: .utility)
+    /// P-15: туннель жив при живом ядре? Решение — на eventQ, проба едет на
+    /// probeQ вместе с зондом связности.
+    private var endpointWatch = EndpointWatch()
+    /// P-15: тег urltest-группы → жив ли её эндпоинт по последней пробе.
+    /// Пишет applyConnectivity (eventQ), читает computeState — под endpointLock.
+    private var endpointHealth: [String: Bool] = [:]
+    private let endpointLock = NSLock()
     /// P-14: предшественник снят нечисто — стор fake-IP сбросить перед стартом.
     /// Пишут terminationHandler и terminateBox, читает launchBoxLocked — под
     /// основным lock (как sealed).
@@ -138,6 +145,12 @@ final class Supervisor {
     /// fake-IP пачкать нельзя. Пишет launchBoxLocked (под основным lock),
     /// читают terminateBox/noteBoxStop.
     private var boxGen = 0
+    /// P-16: принудительный рестарт ядра идёт прямо сейчас (applyQ). Сторож
+    /// тика в это окно ядро не поднимает: иначе он успевает стартовать своё
+    /// ядро между terminateBox() и startBoxIfDead(), apply снимает уже его,
+    /// а свежее ядро не выходит по SIGTERM — двойной старт, SIGKILL и сброс
+    /// стора fake-IP (живой лог 11.12 11:29:28). Под lock.
+    private var applyRestartInFlight = false
     private var connCounts: [String: (direct: Int, tun: Int)] = [:]  // tag → сокеты; connLock
     private var lastConnCheck = Date.distantPast   // connLock: refresh дерётся из publish-путей (computeState) с eventQ/глобальной/XPC
     private var connLock = NSLock()     // leaf: lsof выполняется ВНЕ лока, закрывается только сверка троттла и итог
@@ -891,6 +904,10 @@ final class Supervisor {
         appliedRoles = ConfigBuilder.roleBodies(of: json)
         swapsPending = false   // рестарт пёк роли по desired — срез свежий, gate не нужен
         governor.structuralRestarted(at: nowD)
+        // P-16: окно рестарта — сторож тика ядро не поднимает (см.
+        // applyRestartInFlight); флаг снимаем на любом выходе.
+        lock.lock(); applyRestartInFlight = true; lock.unlock()
+        defer { lock.lock(); applyRestartInFlight = false; lock.unlock() }
         // снять блок из ЯДРА, а не только флаг: флаг в памяти мог быть уже
         // сброшен, а правила pf — остаться (иначе WAN заблокирован навсегда)
         if PFFirewall.isSealed() { PFFirewall.unseal() }
@@ -1338,6 +1355,11 @@ final class Supervisor {
                 phase = booting ? .starting : .down
             } else if !clash.ok {
                 phase = .starting
+            } else if let alive = endpointHealthRead()[spec.id] {
+                // P-15: проба эндпоинта — единственный честный признак: `now`
+                // urltest-группы не пустеет и при мёртвом эндпоинте (у srv-N
+                // единственный участник awg-N) — на нём иконка врала «зелёным»
+                phase = alive ? .up : .down
             } else {
                 phase = (clash.now[spec.id] ?? "").isEmpty ? .down : .up
             }
@@ -2252,6 +2274,7 @@ final class Supervisor {
     private func restartIfThrottled() {
         lock.lock(); defer { lock.unlock() }
         guard ApplyGate.mayTouchCore(mode) else { return }   // N-1 (прогон №14)
+        guard !applyRestartInFlight else { return }   // P-16: рестарт идёт — старт за apply
         guard box == nil, runningBoxPid() == 0 else { return }
         // было: каждые 5 с до бесконечности — краш-петля битого конфига
         // долбила ядро; теперь 5 → 10 → 20 → … 60 с, сброс при oживлении tun
@@ -2674,11 +2697,23 @@ final class Supervisor {
         }
         probeInFlight = true
         let iface = defaultRouteInterface()
+        // P-15: кого пробовать — эндпоинты, которые реально выбраны селекторами
+        // (снимок clash и список серверов читаем на eventQ)
+        let tags = inUseEndpointTags()
         probeQ.async { [weak self] in
             guard let self else { return }
             let coreOK = self.coreReachesInternet()
-            let hostOK = coreOK ? false : self.hostReachesInternet(via: iface)
-            self.eventQ.async { self.applyConnectivity(coreOK: coreOK, hostOK: hostOK) }
+            // P-16: эндпоинты пробуем ВСЕГДА: живой туннель — независимое
+            // доказательство, что исходящий путь ядра работает (проба direct
+            // бьёт в фиксированную цель и на части сетей срывается по
+            // таймауту — см. ConnectivityWatch.coreSeesNetwork)
+            let endpoints = tags.map { (tag: $0, alive: self.endpointReachesInternet($0)) }
+            let sees = ConnectivityWatch.coreSeesNetwork(
+                directOK: coreOK, anyEndpointAlive: endpoints.contains { $0.alive })
+            let hostOK = sees ? false : self.hostReachesInternet(via: iface)
+            self.eventQ.async {
+                self.applyConnectivity(coreOK: coreOK, hostOK: hostOK, endpoints: endpoints)
+            }
         }
     }
 
@@ -2746,15 +2781,29 @@ final class Supervisor {
 
     /// Решение по зонду связности (eventQ): чистая политика ConnectivityWatch
     /// плюс governor — рестарт не чаще, чем раз в 30…300 с.
-    private func applyConnectivity(coreOK: Bool, hostOK: Bool) {
+    private func applyConnectivity(coreOK: Bool, hostOK: Bool,
+                                   endpoints: [(tag: String, alive: Bool)]) {
         probeInFlight = false
         let now = Date()
-        switch connWatch.observe(coreOK: coreOK, hostOK: hostOK) {
+        // P-15: здоровье туннелей — для иконки (computeState читает под локом)
+        endpointLock.lock()
+        endpointHealth = Dictionary(uniqueKeysWithValues: endpoints.map { ($0.tag, $0.alive) })
+        endpointLock.unlock()
+        // P-16: ядро «видит сеть», если отвечает direct ИЛИ живой туннель
+        let sees = ConnectivityWatch.coreSeesNetwork(
+            directOK: coreOK, anyEndpointAlive: endpoints.contains { $0.alive })
+        if !coreOK, sees {
+            Self.noteOnce("conn-direct-flaky",
+                          "P-16: проба direct сорвалась, но туннель отвечает — ядро видит сеть, рестарт не нужен")
+        }
+        switch connWatch.observe(coreOK: sees, hostOK: hostOK) {
         case .healthy:
             nextConnProbe = now.addingTimeInterval(30)
             governor.connectivityConfirmed(at: now)
+            applyEndpointWatch(endpoints: endpoints, now: now)
         case .networkDown:
             nextConnProbe = now.addingTimeInterval(30)
+            endpointWatch.reset()   // туннель не показатель, серию не копим
             Self.noteOnce("conn-network-down",
                           "P-14: ядро не видит сеть, но и машина без сети — рестарт ядра не поможет")
         case .suspect:
@@ -2779,6 +2828,67 @@ final class Supervisor {
             }
         }
     }
+    /// P-15: эндпоинты, которые реально выбраны селекторами (app-*, list-*,
+    /// sel-ai, sel-global) — только их и пробуем: мёртвый неиспользуемый
+    /// сервер не повод ни для иконки, ни для рестарта ядра.
+    private func inUseEndpointTags() -> [String] {
+        let (ok, now) = clashSnapshot()
+        guard ok else { return [] }
+        let selected = Set(now.filter { tag, _ in
+            tag.hasPrefix("app-") || tag.hasPrefix("list-")
+                || tag == ConfigBuilder.aiSelector
+                || tag == ConfigBuilder.globalSelector
+        }.values)
+        return loadServers().filter { $0.enabled && selected.contains($0.id) }.map(\.id)
+    }
+
+    /// P-15: проба туннеля — delay-тест через urltest-группу сервера. Живой
+    /// эндпоинт отвечает `{"delay":N}` (200), мёртвый — 503 «An error occurred
+    /// in the delay test» (живая проверка 11.12 на изолированном ядре).
+    private func endpointReachesInternet(_ tag: String) -> Bool {
+        let path = "/proxies/\(tag)/delay"
+            + "?url=http%3A%2F%2Fclients3.google.com%2Fgenerate_204&timeout=4000"
+        guard let body = clashAPIGet(path, recvTimeout: 6) else { return false }
+        return DiagnosticsBundle.parseDelay(json: body) != nil
+    }
+
+    private func endpointHealthRead() -> [String: Bool] {
+        endpointLock.lock(); defer { endpointLock.unlock() }
+        return endpointHealth
+    }
+
+    /// P-15: туннель мёртв при живом ядре (direct отвечает) — копим
+    /// подтверждения и перезапускаем ядро под отдельным backoff'ом: сбросить
+    /// его может только оживший эндпоинт, иначе лежащий VPN-сервер крутил бы
+    /// рестарты по кругу.
+    private func applyEndpointWatch(endpoints: [(tag: String, alive: Bool)], now: Date) {
+        let dead = endpoints.filter { !$0.alive }.map(\.tag)
+        switch endpointWatch.observe(alive: dead.isEmpty, coreOK: true) {
+        case .healthy:
+            governor.endpointConfirmed(at: now)
+        case .networkDown:
+            break
+        case .suspect:
+            nextConnProbe = min(nextConnProbe, now.addingTimeInterval(8))
+            NSLog("awgapprouterd: P-15: туннель мёртв при живой сети (%@) — подтверждаю (%d/%d)",
+                  dead.joined(separator: ","), endpointWatch.failures, endpointWatch.required)
+            eventQ.asyncAfter(deadline: .now() + 10) { [weak self] in self?.tickNow() }
+        case .restartCore:
+            endpointWatch.reset()
+            guard governor.tryFireEndpointRestart(at: now) else {
+                Self.noteOnce("endpoint-restart-backoff",
+                              "P-15: туннель мёртв, но рестарт ядра на паузе backoff")
+                return
+            }
+            lastError = "туннель не оживает — перезапускаю"
+            NSLog("awgapprouterd: P-15: туннель мёртв при живой сети машины (%@) — перезапускаю ядро",
+                  dead.joined(separator: ","))
+            applyQ.async { [weak self] in
+                _ = self?.applyIntentLocked("туннель не оживает", forceRestart: true)
+            }
+        }
+    }
+
     /// P-0: снимок IP эндпоинтов WG (host-route на эндпоинт = петля рукопожатия).
     private func endpointIPs() -> [String] {
         usedLock.withLock { Array(usedIPs.values) }

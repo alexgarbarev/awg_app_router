@@ -179,6 +179,27 @@ final class FakeIPDNSTests: XCTestCase {
         XCTAssertLessThan(idx, appIdx)
         XCTAssertTrue(ConfigBuilder.lanDomainSuffixes.contains("local"))
         XCTAssertTrue(ConfigBuilder.lanDomainSuffixes.contains("lan"))
+        XCTAssertTrue(ConfigBuilder.lanDomainSuffixes.contains("home"))
+        XCTAssertTrue(ConfigBuilder.lanDomainSuffixes.contains("loc"))
+        XCTAssertTrue(ConfigBuilder.lanDomainSuffixes.contains("localhost"))
+    }
+
+    /// LAN-подсети (в т.ч. 192.168.0.0/16) — напрямую и до правил приложений:
+    /// закреплённое приложение к роутеру/принтеру/NAS ходит в обход туннеля
+    /// (живая проба 11.12: curl → 192.168.1.1:80, match[2] ip_cidr => direct)
+    func testLANSubnetsGoDirectBeforeAppRules() throws {
+        XCTAssertTrue(ConfigBuilder.lanCIDRs.contains("192.168.0.0/16"))
+        let rules = routeRules(try root(try builder(apps: [chrome()])))
+        let idx = rules.firstIndex {
+            ($0["action"] as? String) == "route"
+                && ($0["outbound"] as? String) == "direct"
+                && ($0["ip_cidr"] as? [String]) == ConfigBuilder.lanCIDRs
+        }
+        let appIdx = rules.firstIndex { ($0["outbound"] as? String) == "app-0" }
+        guard let idx, let appIdx else {
+            return XCTFail("нет правила LAN-подсетей или правила приложения")
+        }
+        XCTAssertLessThan(idx, appIdx)
     }
 
     /// Стор fakeip переживает рестарт ядра (иначе «missing fakeip record»)

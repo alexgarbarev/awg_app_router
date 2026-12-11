@@ -49,6 +49,11 @@ public final class RestartGovernor {
     /// P-14: рестарт по потере связности ядра при живой сети машины:
     /// 30 → 60 → … 300 с (реже — сбой может быть не в ядре)
     public private(set) var connectivity = Backoff(base: 30, ceiling: 300)
+    /// P-15: рестарт по мёртвому туннелю при живом ядре: 30 → 60 → … 300 с.
+    /// Отдельный от connectivity: тот сбрасывается каждым healthy-зондом ядра,
+    /// а этот — только ожившим эндпоинтом, иначе лежащий VPN-сервер крутил бы
+    /// рестарты ядра по кругу.
+    public private(set) var endpoint = Backoff(base: 30, ceiling: 300)
     private let lk = NSLock()
     private var lastStructural = Date.distantPast
 
@@ -115,6 +120,19 @@ public final class RestartGovernor {
     /// связность и сбрасывал окно) — см. networkStable(at:).
     public func connectivityConfirmed(at now: Date) {
         lk.lock(); connectivity.reset(); lk.unlock()
+    }
+
+    /// P-15: туннель мёртв при живой сети — см. tryFireBounce
+    public func tryFireEndpointRestart(at now: Date) -> Bool {
+        lk.lock(); defer { lk.unlock() }
+        guard endpoint.allowed(at: now) else { return false }
+        endpoint.fire(at: now)
+        return true
+    }
+
+    /// P-15: эндпоинты ответили пробой — backoff туннеля к базе.
+    public func endpointConfirmed(at now: Date) {
+        lk.lock(); endpoint.reset(); lk.unlock()
     }
 
     /// P-14: сеть не менялась дольше потолка backoff'а — вернуть его к базе.

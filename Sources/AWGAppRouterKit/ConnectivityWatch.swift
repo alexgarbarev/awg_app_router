@@ -46,6 +46,17 @@ public struct ConnectivityWatch {
         return failures >= required ? .restartCore : .suspect
     }
 
+    /// P-16: видит ли ядро сеть. Проба `direct` бьёт в фиксированную цель
+    /// (www.gstatic.com:443, лимит 4 с) и на части сетей срывается по
+    /// таймауту при живом пути — живой лог 11.12: 8 срывов из 19 попыток,
+    /// TCP до того же IP открывается мгновенно, HTTPS GET отдаёт 204.
+    /// Живой туннель — независимое доказательство, что исходящий путь ядра
+    /// работает, поэтому срыв пробы при живом туннеле слепотой ядра не
+    /// считается: рестарт ядра по «слепоте» бил по рабочему туннелю.
+    public static func coreSeesNetwork(directOK: Bool, anyEndpointAlive: Bool) -> Bool {
+        directOK || anyEndpointAlive
+    }
+
     public mutating func reset() {
         failures = 0
     }

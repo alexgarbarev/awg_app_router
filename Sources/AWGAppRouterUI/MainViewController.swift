@@ -816,6 +816,14 @@ public final class MainViewController: NSViewController {
         }
     }
 
+    /// Подсказка главной кнопки. Есть только у «Закрыть туннели»: в остальных
+    /// состояниях заголовок другой, чужая подсказка вводила бы в заблуждение.
+    /// Свойство меняем только при смене текста: updateControls вызывается на
+    /// каждый снимок демона, а пересоздание подсказки на лету сбивало бы её показ.
+    private func setPrimaryToolTip(_ tip: String?) {
+        if primaryButton.toolTip != tip { primaryButton.toolTip = tip }
+    }
+
     func updateControls() {   // internal — см. daemonOffline (B-1)
         // единая точка включения/выключения управляющих элементов: раньше
         // startPoll глушил primaryButton/powerButton/updateButton, а stopPoll
@@ -831,6 +839,7 @@ public final class MainViewController: NSViewController {
         // applyStatus с lastError обязан оставаться видимым — F-10)
         guard DaemonClient.shared.daemonInstalled() || status != nil else {
             primaryButton.title = NSLocalizedString("Установить демон…", comment: "")
+            setPrimaryToolTip(nil)
             statusLabel.stringValue = NSLocalizedString("демон не установлен (нужен пароль один раз)", comment: "")
             versionLabel.stringValue = String(format: NSLocalizedString("app %1$@ · демон —", comment: ""), DaemonClient.shared.appVersion)
             powerButton.isHidden = true
@@ -860,7 +869,8 @@ public final class MainViewController: NSViewController {
         switch status?.mode ?? .running {
         case .running:
             if enabledCount > 0 {
-                primaryButton.title = NSLocalizedString("Остановить все → защита", comment: "")
+                primaryButton.title = NSLocalizedString("Закрыть туннели", comment: "")
+                setPrimaryToolTip(NSLocalizedString("Туннели выключатся, защита останется: закреплённые приложения останутся без сети. Остальной трафик пойдёт напрямую, а если в «Серверы» для него выбран сервер — замрёт.", comment: ""))
                 // ждём 🟢 — не красим промежуточное «ещё не live»
                 if pending {
                     // LR-33: глобальное переключение (серверов не ждём) — это
@@ -877,6 +887,7 @@ public final class MainViewController: NSViewController {
                 primaryButton.title = store.servers.isEmpty
                     ? NSLocalizedString("Добавь сервер", comment: "")
                     : NSLocalizedString("Подключить сервер", comment: "")
+                setPrimaryToolTip(nil)
                 let globalWord = (status?.globalChoice ?? "direct") != "direct"
                     ? NSLocalizedString("остальное молчит", comment: "")
                     : NSLocalizedString("остальное напрямую", comment: "")
@@ -884,6 +895,7 @@ public final class MainViewController: NSViewController {
             }
         case .off:
             primaryButton.title = NSLocalizedString("Включить защиту (запустить ядро)", comment: "")
+            setPrimaryToolTip(nil)
             statusLabel.stringValue = NSLocalizedString("⛔ ядро выключено — ЗАЩИТЫ НЕТ", comment: "")
         }
         if daemonOffline {
