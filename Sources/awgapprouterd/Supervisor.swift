@@ -1811,7 +1811,15 @@ final class Supervisor {
             let name = String(c[8])
             guard name.contains("->") else { continue }
             let v6 = String(c[4]).contains("IPv6")
-            let proto = line.contains("(UDP)") ? "udp" : "tcp"
+            // lsof печатает протокол отдельным столбцом NODE (TCP/UDP);
+            // прежняя проверка "(UDP)" в строке на нашем lsof не срабатывала —
+            // UDP-строки уезжали в "tcp" и после C-1 джойнились бы к чужому
+            // ключу. Неизвестный протокол не считаем вовсе.
+            let protoTok = String(c[7]).uppercased()
+            let proto: String
+            if protoTok.contains("UDP") { proto = "udp" }
+            else if protoTok.contains("TCP") { proto = "tcp" }
+            else { continue }
             let pair = name.split(separator: "->", maxSplits: 1)
             guard pair.count == 2,
                   let (lh, lp) = Self.splitAddrPort(String(pair[0])),
@@ -1853,18 +1861,21 @@ final class Supervisor {
         // LR-42 (03.12): при живой защите bind ОДНОГО tun-интерфейса у всех
         // сокетов — эвристика `lh == tunIP` для direct-приложений врёт
         // систематически (curl выходил домашним IP, а сокет сидел на tun).
-        // Настоящий выход берем у ядра: GET /connections, join ПО ЛОКАЛЬНОМУ
-        // концу сокета (lh:lp == sourceIP:sourcePort, F-1), chains содержат
-        // «direct» ⇒ вывод наружу. Порядок: сначала lsof (ВНЕ connLock, до
-        // 8 с), нет сокетов — никакого HTTP-похода (F-10); clashRequest вне
-        // замка (RCVTIMEO 1 с, тот же троттл 2 с). При молчаливом API карта
-        // пустая — tally ложится на прежнюю эвристику, поведение как до.
+        // Настоящий выход берем у ядра: GET /connections, join ПО ПРОТОКОЛУ
+        // И ЛОКАЛЬНОМУ концу сокета (proto|lh:lp == network|sourceIP:sourcePort,
+        // F-1 + C-1), chains содержат «direct» ⇒ вывод наружу. Порядок:
+        // сначала lsof (ВНЕ connLock, до 8 с), нет сокетов — никакого
+        // HTTP-похода (F-10); clashRequest вне замка (RCVTIMEO 1 с, тот же
+        // троттл 2 с). Молчащий API (responded == false) — tally ложится на
+        // прежнюю эвристику; ответивший — отсутствие ключа означает «ядро
+        // это соединение не несёт» (C-2: протухший idle-UDP-трекер).
         var lines: [ClashEgress.SockLine] = []
         for s in appSocketLines(appPidMap(apps)) {   // lsof — ВНЕ connLock (до 8 с)
             if Self.isPrivateDest(s.rh) { continue }
-            lines.append(.init(tag: s.tag, lh: s.lh, lp: s.lp, rh: s.rh, rp: s.rp))
+            lines.append(.init(tag: s.tag, proto: s.proto,
+                               lh: s.lh, lp: s.lp, rh: s.rh, rp: s.rp))
         }
-        let egress = lines.isEmpty ? [:]
+        let egress = lines.isEmpty ? ClashEgress.Egress.silent
             : ClashEgress.egressMap(clashRequest("GET", "/connections", nil))
         // 11.12 (qBittorrent): сокета нет в карте ядра, а приложение
         // отправлено «Напрямую» — туннеля быть не может (ядро не туннелирует
@@ -1876,8 +1887,9 @@ final class Supervisor {
         if clash.ok {
             directTags.formUnion(clash.now.compactMap { $0.value == "direct" ? $0.key : nil })
         }
-        let counts = ClashEgress.tally(lines, egress: egress, tunIP: tunIP,
-                                       directTags: directTags)
+        let counts = ClashEgress.tally(lines, egress: egress.bySocket, tunIP: tunIP,
+                                       directTags: directTags,
+                                       apiResponded: egress.responded)
         connLock.lock(); connCounts = counts; connLock.unlock()
     }
 
