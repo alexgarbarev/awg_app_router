@@ -85,14 +85,28 @@ public enum ClashEgress {
     /// Подчёт сокетов по true-выходу: сокет найден в карте по своему
     /// локальному концу — верим карте; нет (залип вне tun, закрылся между
     /// опросами, API молчит) — прежняя эвристика по локальному адресу.
+    ///
+    /// 'directTags' — теги, отправленные «Напрямую» (желаемый или фактический
+    /// выбор селектора; тот же набор, по которому UI рисует строку «напрямую
+    /// по вашему выбору»). Для них сокет, которого ядро НЕ знает, туннельным
+    /// не считается: ядро не туннелирует то, чего нет в его трекере, — такой
+    /// сокет либо открыт до рестарта ядра и уже мёртв, либо закрылся между
+    /// опросами. Раньше эвристика 'lh == tunIP' рисовала на direct-приложении
+    /// «⚠ N в туннеле» на несколько секунд после включения правила (живой
+    /// случай 11.12: qBittorrent, «● 3 напрямую · ⚠ 1 в туннеле», при этом
+    /// все его соединения в логе ядра шли через outbound/direct). Сокет,
+    /// найденный в карте с цепочкой без 'direct', остаётся туннельным — это
+    /// настоящий трафик в туннеле, и он по-прежнему подсвечивается.
     public static func tally(_ lines: [SockLine], egress: [String: Bool],
-                             tunIP: String) -> [String: (direct: Int, tun: Int)] {
+                             tunIP: String,
+                             directTags: Set<String> = []) -> [String: (direct: Int, tun: Int)] {
         var res: [String: (direct: Int, tun: Int)] = [:]
         for s in lines {
             var v = res[s.tag] ?? (0, 0)
             if let direct = egress["\(normIP(s.lh)):\(s.lp)"] {
                 if direct { v.direct += 1 } else { v.tun += 1 }
-            } else if !tunIP.isEmpty && normIP(s.lh) == normIP(tunIP) {
+            } else if !tunIP.isEmpty, normIP(s.lh) == normIP(tunIP),
+                      !directTags.contains(s.tag) {
                 v.tun += 1
             } else {
                 v.direct += 1

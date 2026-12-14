@@ -1443,7 +1443,8 @@ final class Supervisor {
                                phase: phase, endpoint: spec.endpointDisplay)
         }
         var apps = loadApps()
-        refreshConnCounts()   // раз в 2 с: кто реально через tun, кто залип direct
+        // раз в 2 с: кто реально через tun, кто залип direct
+        refreshConnCounts(desired: desiredNow, clash: clash)
         // снимок ПОСЛЕ refresh (ревью C-7): старый код читал живой словарь —
         // счётчики в том же снимке должны быть свежие, не на цикл старше
         let conn = connLock.withLock { connCounts }
@@ -1836,7 +1837,8 @@ final class Supervisor {
     /// Выход берём из ядра (ClashEgress, LR-42), lsof-адрес — лишь fallback.
     /// Прямой сокет с адресом физ. интерфейса = залипший (kernel route cache) —
     /// починить нельзя, только показать и попросить рестарт приложения
-    private func refreshConnCounts() {
+    private func refreshConnCounts(desired: [String: String],
+                                   clash: (ok: Bool, now: [String: String])) {
         // ревью C-3: метка ставится В ТОМ ЖЕ захвате, что проверка (как было
         // до LR-28) — иначе N publish-очередей одновременно проходят due и
         // спавнят N lsof по 8 с (шторм против бюджета шага 6). lsof — вне лока
@@ -1864,7 +1866,18 @@ final class Supervisor {
         }
         let egress = lines.isEmpty ? [:]
             : ClashEgress.egressMap(clashRequest("GET", "/connections", nil))
-        let counts = ClashEgress.tally(lines, egress: egress, tunIP: tunIP)
+        // 11.12 (qBittorrent): сокета нет в карте ядра, а приложение
+        // отправлено «Напрямую» — туннеля быть не может (ядро не туннелирует
+        // то, чего не знает), локальный адрес tun IP при живой защите есть у
+        // любого сокета. Набор тегов — тот же, по которому UI рисует строку
+        // «напрямую по вашему выбору»: желаемый выбор или фактический (пока
+        // API отвечает).
+        var directTags = Set(desired.compactMap { $0.value == "direct" ? $0.key : nil })
+        if clash.ok {
+            directTags.formUnion(clash.now.compactMap { $0.value == "direct" ? $0.key : nil })
+        }
+        let counts = ClashEgress.tally(lines, egress: egress, tunIP: tunIP,
+                                       directTags: directTags)
         connLock.lock(); connCounts = counts; connLock.unlock()
     }
 

@@ -84,10 +84,13 @@ public struct AppRouteState: Codable {
     public let desired: String        // "srv-1" | "block" — желаемое
     public let actual: String         // "srv-1" | "block" | "" — фактическое
     public let carrying: Bool         // actual != block и сервер live
-    /// established-сокеты мимо туннеля (локальный адрес ≠ tun): залипшие
-    /// direct, пережившие включение защиты — лечится только рестартом приложения
+    /// established-сокеты мимо туннеля: подтверждённые ядром direct-сокеты,
+    /// залипшие на физическом интерфейсе, и неизвестные ядру сокеты
+    /// приложения, отправленного «Напрямую» (ядро их не туннелирует)
     public let directConns: Int
-    /// established-сокеты через tun (локальный адрес = tun IP)
+    /// established-сокеты через туннель: цепочка ядра без direct. У приложения
+    /// «Напрямую» неизвестный ядру сокет сюда НЕ попадает (11.12:
+    /// после рестарта ядра старый сокет на tun IP давал ложное «в туннеле»)
     public let tunConns: Int
 
     public init(name: String, selector: String, desired: String,

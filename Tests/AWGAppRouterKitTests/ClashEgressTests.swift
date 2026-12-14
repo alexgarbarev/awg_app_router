@@ -147,6 +147,55 @@ final class ClashEgressTests: XCTestCase {
         XCTAssertEqual(c["app-1"]?.direct, 1)
     }
 
+    // MARK: - 11.12: неизвестный ядру сокет приложения «Напрямую» — не туннель
+
+    func testUnknownSocketOfDirectAppIsDirect() {
+        // Живой случай 11.12 (qBittorrent): правило «Напрямую» включили, ядро
+        // перезапустилось. Сокет, открытый до рестарта, ещё жив в системе, но
+        // новое ядро его не знает; при живой защите его локальный адрес —
+        // адрес tun. Прежняя эвристика lh==tunIP рисовала «⚠ 1 в туннеле»,
+        // хотя трафик шёл outbound/direct. Ядро не туннелирует то, чего нет
+        // в его трекере ⇒ direct.
+        let lines: [ClashEgress.SockLine] = [
+            .init(tag: "app-7", lh: "10.8.1.4", lp: "52000",
+                  rh: "93.186.225.1", rp: "443"),
+        ]
+        let c = ClashEgress.tally(lines, egress: [:], tunIP: "10.8.1.4",
+                                  directTags: ["app-7"])
+        XCTAssertEqual(c["app-7"]?.direct, 1)
+        XCTAssertEqual(c["app-7"]?.tun, 0)
+    }
+
+    func testKnownTunnelChainBeatsDirectTag() {
+        // карта /connections — авторитет: цепочка без direct ⇒ настоящий
+        // туннель, даже у приложения, отправленного «Напрямую» (селектор ещё
+        // не переключился). Прятать такой трафик нельзя.
+        let lines: [ClashEgress.SockLine] = [
+            .init(tag: "app-7", lh: "10.8.1.4", lp: "52001",
+                  rh: "1.2.3.4", rp: "443"),
+        ]
+        let c = ClashEgress.tally(lines, egress: ["10.8.1.4:52001": false],
+                                  tunIP: "10.8.1.4", directTags: ["app-7"])
+        XCTAssertEqual(c["app-7"]?.tun, 1)
+        XCTAssertEqual(c["app-7"]?.direct, 0)
+    }
+
+    func testDirectTagDoesNotHideTunnelAppUnknownSocket() {
+        // набор direct-тегов не глушит эвристику у чужих приложений: у
+        // туннельного приложения неизвестный сокет на tun IP по-прежнему
+        // считается туннельным (прежняя консервативная оценка)
+        let lines: [ClashEgress.SockLine] = [
+            .init(tag: "app-1", lh: "10.8.1.4", lp: "52002",
+                  rh: "1.2.3.4", rp: "443"),
+            .init(tag: "app-2", lh: "10.8.1.4", lp: "52003",
+                  rh: "1.2.3.4", rp: "443"),
+        ]
+        let c = ClashEgress.tally(lines, egress: [:], tunIP: "10.8.1.4",
+                                  directTags: ["app-1"])
+        XCTAssertEqual(c["app-1"]?.direct, 1)
+        XCTAssertEqual(c["app-2"]?.tun, 1)
+    }
+
     func testIPv6JoinIsCaseInsensitive() {
         // F-7 (ревью 03.12): netip в ядре печатает hex строчными, lsof —
         // ЗАГЛАВНЫМИ; без нормализации join на v6 молча no-op
