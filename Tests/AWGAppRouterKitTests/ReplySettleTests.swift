@@ -89,10 +89,15 @@ final class ReplySettleTests: XCTestCase {
         XCTAssertEqual(StaleError.clearedAfterSuccess("ядро приняло не все селекторы (1/2)"), "")
         XCTAssertEqual(StaleError.clearedAfterSuccess("ядро не приняло переключение селекторов (отказ API)"), "")
         // 16.12 (жалоба хостера): строки P-14/P-15 — уведомления о ПРОШЛОМ
-        // рестарте; успешное применение после них означает «туннель ожил», а
-        // залипший красный «…— перезапускаю» в живой системе врал
-        XCTAssertEqual(StaleError.clearedAfterSuccess("туннель не оживает — перезапускаю"), "")
-        XCTAssertEqual(StaleError.clearedAfterSuccess("ядро не видит сеть — перезапускаю"), "")
+        // рестарте; успех apply после них означает «ядро снова работает».
+        // Тексты берутся из EventErrors — тех же констант, которыми пишет
+        // Supervisor (ревью R-3: литералы в двух модулях расходились молча)
+        XCTAssertEqual(StaleError.clearedAfterSuccess(EventErrors.tunnelNotReviving), "")
+        XCTAssertEqual(StaleError.clearedAfterSuccess(EventErrors.coreSeesNoNetwork), "")
+        // R-1 (ревью 16.12): строка того же класса — отказ hot-DNS свапа,
+        // тоже событийный текст конкретной попытки, до фикса залипал
+        XCTAssertEqual(StaleError.clearedAfterSuccess(
+            EventErrors.dnsRolesNotDelivered + ": app-1, app-3 — трафик уже direct…"), "")
         // perma-family: живут в текущем состоянии мира, успех apply их не отменяет
         XCTAssertEqual(StaleError.clearedAfterSuccess("битый conf: «А»"), "битый conf: «А»")
         XCTAssertEqual(StaleError.clearedAfterSuccess("не разрешился эндпоинт: h"),
