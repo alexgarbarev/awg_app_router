@@ -39,6 +39,11 @@ public enum StaleError {
     private static let transientPrefixes = [
         "конфиг:", "не могу разложить", "ядро не отвечает", "ядро не приня",
         "ядро приняло", "box exited", "spawn box",
+        // 16.12: уведомления P-14/P-15 о ЗАПУЩЕННОМ рестарте («… — перезапускаю»).
+        // Если следом применение прошло — туннель ожил, и залипший красный текст
+        // в живой системе врал (жалоба хостера: «туннель не оживает» неделями
+        // при работающей защите). Повторная смерть туннеля перепишет его снова.
+        "туннель не оживает", "ядро не видит сеть",
     ]
     public static func clearedAfterSuccess(_ lastError: String) -> String {
         for p in transientPrefixes where lastError.hasPrefix(p) { return "" }

@@ -88,6 +88,11 @@ final class ReplySettleTests: XCTestCase {
         // не должен залипать — раньше не совпадал ни с одним префиксом
         XCTAssertEqual(StaleError.clearedAfterSuccess("ядро приняло не все селекторы (1/2)"), "")
         XCTAssertEqual(StaleError.clearedAfterSuccess("ядро не приняло переключение селекторов (отказ API)"), "")
+        // 16.12 (жалоба хостера): строки P-14/P-15 — уведомления о ПРОШЛОМ
+        // рестарте; успешное применение после них означает «туннель ожил», а
+        // залипший красный «…— перезапускаю» в живой системе врал
+        XCTAssertEqual(StaleError.clearedAfterSuccess("туннель не оживает — перезапускаю"), "")
+        XCTAssertEqual(StaleError.clearedAfterSuccess("ядро не видит сеть — перезапускаю"), "")
         // perma-family: живут в текущем состоянии мира, успех apply их не отменяет
         XCTAssertEqual(StaleError.clearedAfterSuccess("битый conf: «А»"), "битый conf: «А»")
         XCTAssertEqual(StaleError.clearedAfterSuccess("не разрешился эндпоинт: h"),
