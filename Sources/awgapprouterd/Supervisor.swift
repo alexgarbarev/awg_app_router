@@ -1142,7 +1142,7 @@ final class Supervisor {
                 // маршрутов ещё в туннеле — приватнее запрошенного, не leak.
                 appliedRoles = nil
                 swapsPending = true
-                lastError = "не все DNS-роли доехали до Direct: \(failed.joined(separator: ", "))"
+                lastError = EventErrors.dnsRolesNotDelivered + ": \(failed.joined(separator: ", "))"
                     + " — трафик уже direct, их DNS ещё в туннеле,"
                     + " следующее применение выполнится рестартом"
                 NSLog("awgapprouterd: !! hot-DNS provider-свап отвергнут (%@): %@",
@@ -3468,7 +3468,7 @@ final class Supervisor {
                             verdict: "рестарт ядра на паузе backoff — P-15 пропущен", now: now)
                 return
             }
-            lastError = "ядро не видит сеть — перезапускаю"
+            lastError = EventErrors.coreSeesNoNetwork
             NSLog("awgapprouterd: P-14: ядро не видит сеть при живой сети машины — перезапускаю ядро")
             applyQ.async { [weak self] in
                 _ = self?.applyIntentLocked("ядро не видит сеть", forceRestart: true)
@@ -3581,7 +3581,7 @@ final class Supervisor {
                 return "туннель мёртв (\(dead.joined(separator: ","))), " +
                        "но рестарт ядра на паузе backoff"
             }
-            lastError = "туннель не оживает — перезапускаю"
+            lastError = EventErrors.tunnelNotReviving
             NSLog("awgapprouterd: P-15: туннель мёртв при живой сети машины (%@) — перезапускаю ядро",
                   dead.joined(separator: ","))
             applyQ.async { [weak self] in

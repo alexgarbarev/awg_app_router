@@ -88,6 +88,13 @@ final class ReplySettleTests: XCTestCase {
         // не должен залипать — раньше не совпадал ни с одним префиксом
         XCTAssertEqual(StaleError.clearedAfterSuccess("ядро приняло не все селекторы (1/2)"), "")
         XCTAssertEqual(StaleError.clearedAfterSuccess("ядро не приняло переключение селекторов (отказ API)"), "")
+        // R-1 (ревью 16.12): отказ hot-DNS свапа — событийный текст конкретной
+        // попытки, до фикса залипал. Текст берётся из EventErrors — той же
+        // константы, которой пишет Supervisor (R-3: литералы в двух модулях
+        // расходились молча). Сообщения связности P-14/P-15 сюда не входят
+        // намеренно — их снимает состояние мира, см. ниже.
+        XCTAssertEqual(StaleError.clearedAfterSuccess(
+            EventErrors.dnsRolesNotDelivered + ": app-1, app-3 — трафик уже direct…"), "")
         // perma-family: живут в текущем состоянии мира, успех apply их не отменяет
         XCTAssertEqual(StaleError.clearedAfterSuccess("битый conf: «А»"), "битый conf: «А»")
         XCTAssertEqual(StaleError.clearedAfterSuccess("не разрешился эндпоинт: h"),
@@ -127,8 +134,10 @@ final class ReplySettleTests: XCTestCase {
 
     // MARK: P-14/P-15 (21.12) — сообщения связности снимает здоровье, не apply
 
-    private let coreBlind = "ядро не видит сеть — перезапускаю"
-    private let tunnelDead = "туннель не оживает — перезапускаю"
+    // тексты берём из EventErrors — тех же констант, которыми пишет Supervisor
+    // (R-3 ревью 16.12: литералы в двух модулях расходились молча)
+    private let coreBlind = EventErrors.coreSeesNoNetwork
+    private let tunnelDead = EventErrors.tunnelNotReviving
 
     func testConnectivityNoticesSurviveSuccessfulApply() {
         // после рестарта туннель может быть ещё мёртв — успех apply не снимает
