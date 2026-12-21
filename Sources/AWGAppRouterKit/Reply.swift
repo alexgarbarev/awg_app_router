@@ -55,6 +55,33 @@ public enum StaleError {
     public static func clearedAfterSuccess(_ current: String, touchedDuringApply: Bool) -> String {
         touchedDuringApply ? current : clearedAfterSuccess(current)
     }
+
+    /// P-14/P-15 (21.12): сообщения связности — «ядро не видит сеть —
+    /// перезапускаю» и «туннель не оживает — перезапускаю» — описывают
+    /// РЕШЕНИЕ перезапустить ядро, а не состояние мира. Успешный apply их
+    /// намеренно НЕ снимает (после рестарта туннель может быть ещё мёртв),
+    /// но больше их не снимал никто: текст «перезапускаю» висел в lastError
+    /// вечно и через Диагностику, шапку окна (вкладка «Туннели») и трей
+    /// показывал рестарт, которого давно нет, при живом туннеле.
+    private static let coreBlindPrefix = "ядро не видит сеть"
+    private static let tunnelDeadPrefix = "туннель не оживает"
+
+    /// ядро снова видит сеть (P-14) — сообщение о слепоте ядра снимается
+    public static func clearedWhenCoreSeesNetwork(_ lastError: String) -> String {
+        lastError.hasPrefix(coreBlindPrefix) ? "" : lastError
+    }
+
+    /// все используемые туннели ответили пробой (P-15)
+    public static func clearedWhenTunnelsAlive(_ lastError: String) -> String {
+        lastError.hasPrefix(tunnelDeadPrefix) ? "" : lastError
+    }
+
+    /// рестарта не будет: сеть машины лежит (перезапуск не поможет) либо
+    /// защита выключена/ядра нет — «перезапускаю» перестало быть правдой
+    public static func clearedWhenNoRestartPending(_ lastError: String) -> String {
+        (lastError.hasPrefix(coreBlindPrefix) || lastError.hasPrefix(tunnelDeadPrefix))
+            ? "" : lastError
+    }
 }
 
 /// F-2 (ревью): каким режимом пушить sync при клике «Подключить». Угадывать

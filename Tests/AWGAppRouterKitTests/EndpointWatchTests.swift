@@ -54,6 +54,14 @@ final class EndpointWatchTests: XCTestCase {
         XCTAssertEqual(w.observe(alive: false, coreOK: true), .suspect)
     }
 
+    /// P-17: два подтверждения подряд при живом ядре — рестарт
+    func testDefaultRequiredIsTwo() {
+        var w = EndpointWatch()
+        XCTAssertEqual(w.required, 2)
+        XCTAssertEqual(w.observe(alive: false, coreOK: true), .suspect)
+        XCTAssertEqual(w.observe(alive: false, coreOK: true), .restartCore)
+    }
+
     func testRequiredClampedToOne() {
         var w = EndpointWatch(required: 0)
         XCTAssertEqual(w.required, 1)

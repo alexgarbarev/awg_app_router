@@ -24,11 +24,14 @@ public struct EndpointWatch {
         case restartCore
     }
 
-    /// сколько подряд сбоев туннеля при живой сети нужно, чтобы решиться
+    /// сколько подряд сбоев туннеля при живой сети нужно, чтобы решиться.
+    /// P-17 (21.12): было 3 — при подтверждении раз в 8 с это ~25 с сверх
+    /// первого обнаружения; два подтверждения подряд (пауза 5 с) при живом
+    /// ядре означают мёртвую сессию AWG, а не разовый срыв delay-теста.
     public let required: Int
     public private(set) var failures = 0
 
-    public init(required: Int = 3) {
+    public init(required: Int = 2) {
         self.required = max(1, required)
     }
 

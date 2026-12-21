@@ -217,7 +217,7 @@
 "＋ Список…" = "＋ List";
 "💾 Сохранить диагностику" = "💾 Save diagnostics";
 "🔒 защита · %1$d приложений block · %2$@ · tun %3$@" = "🔒 protection · blocked apps: %1$d · %2$@ · TUN %3$@";
-"🟢 %1$d/%2$d серверов live · %3$d/%4$d приложений в туннеле · tun %5$@" = "🟢 %1$d/%2$d servers alive · %3$d/%4$d apps in tunnel · TUN %5$@";
+"%1$@ %2$d/%3$d серверов live · %4$d/%5$d приложений в туннеле · tun %6$@" = "%1$@ %2$d/%3$d tunnels alive · %4$d/%5$d apps in tunnel · TUN %6$@";
 
 /* --- strings from GlobalHint and Swift that were not in the tables before --- */
 "напрямую" = "direct";

@@ -23,3 +23,6 @@ Resources/AppIcon-1024.png
 
 # редактор — локальные конфиги дебага, не публикуются
 /.vscode/
+
+# SwiftPM
+.swiftpm/

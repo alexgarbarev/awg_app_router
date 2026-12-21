@@ -124,4 +124,41 @@ final class ReplySettleTests: XCTestCase {
         // тот же текст, но inner его НЕ писал (залипший хвост) — снимается
         XCTAssertEqual(StaleError.clearedAfterSuccess(same, touchedDuringApply: false), "")
     }
+
+    // MARK: P-14/P-15 (21.12) — сообщения связности снимает здоровье, не apply
+
+    private let coreBlind = "ядро не видит сеть — перезапускаю"
+    private let tunnelDead = "туннель не оживает — перезапускаю"
+
+    func testConnectivityNoticesSurviveSuccessfulApply() {
+        // после рестарта туннель может быть ещё мёртв — успех apply не снимает
+        for e in [coreBlind, tunnelDead] {
+            XCTAssertEqual(StaleError.clearedAfterSuccess(e), e)
+            XCTAssertEqual(StaleError.clearedAfterSuccess(e, touchedDuringApply: false), e)
+        }
+    }
+
+    func testCoreSeesNetworkClearsOnlyCoreNotice() {
+        XCTAssertEqual(StaleError.clearedWhenCoreSeesNetwork(coreBlind), "")
+        // туннель мог остаться мёртвым при живом direct — его не трогаем
+        XCTAssertEqual(StaleError.clearedWhenCoreSeesNetwork(tunnelDead), tunnelDead)
+        XCTAssertEqual(StaleError.clearedWhenCoreSeesNetwork("битый conf: «А»"), "битый conf: «А»")
+        XCTAssertEqual(StaleError.clearedWhenCoreSeesNetwork(""), "")
+    }
+
+    func testTunnelsAliveClearsOnlyTunnelNotice() {
+        XCTAssertEqual(StaleError.clearedWhenTunnelsAlive(tunnelDead), "")
+        XCTAssertEqual(StaleError.clearedWhenTunnelsAlive(coreBlind), coreBlind)
+        XCTAssertEqual(StaleError.clearedWhenTunnelsAlive("конфиг: ядро отвергло"),
+                       "конфиг: ядро отвергло")
+        XCTAssertEqual(StaleError.clearedWhenTunnelsAlive(""), "")
+    }
+
+    func testNoRestartPendingClearsBothNotices() {
+        XCTAssertEqual(StaleError.clearedWhenNoRestartPending(coreBlind), "")
+        XCTAssertEqual(StaleError.clearedWhenNoRestartPending(tunnelDead), "")
+        XCTAssertEqual(StaleError.clearedWhenNoRestartPending("не разрешился эндпоинт: h"),
+                       "не разрешился эндпоинт: h")
+        XCTAssertEqual(StaleError.clearedWhenNoRestartPending(""), "")
+    }
 }

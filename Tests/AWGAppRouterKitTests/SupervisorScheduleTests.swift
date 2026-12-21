@@ -37,6 +37,19 @@ final class SupervisorScheduleTests: XCTestCase {
     }
 }
 
+/// P-17 (21.12): проба связности — собственный быстрый рельс. Полный тик
+/// остаётся 30 с (тяжёлые гейты), а «туннель умер» должно доходить до иконки
+/// за секунды, а не за 30–40.
+final class ProbeScheduleTests: XCTestCase {
+    func testHealthyProbeIsFast() {
+        XCTAssertEqual(SupervisorSchedule.probeInterval(healthy: true), 10)
+        XCTAssertEqual(SupervisorSchedule.probeInterval(healthy: false), 5)
+        XCTAssertLessThan(SupervisorSchedule.probeInterval(healthy: true),
+                          SupervisorSchedule.nextInterval(mode: .running, tunUp: true,
+                                                          bouncePending: false))
+    }
+}
+
 /// LR-27 шаг3: фильтр «это про НАШ туннель?» для PF_ROUTE-событий. macOS
 /// шлёт все изменения маршрутов/адресов системы (DHCP, Wi-Fi, awdl…) —
 /// будить супервизор на каждое нельзя (риск-реестр плана). Строгость:
