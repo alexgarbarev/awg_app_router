@@ -53,15 +53,18 @@ public enum StaleError {
     private static let transientPrefixes = [
         "конфиг:", "не могу разложить", "ядро не отвечает", "ядро не приня",
         "ядро приняло", "box exited", "spawn box",
-        // 16.12 (жалоба хостера): уведомления о ЗАПУЩЕННОМ рестарте и об
-        // отвергнутом hot-свапе. Применение прошло — ядро снова работает, и
-        // залипший красный текст в живой системе врал («туннель не оживает»
-        // неделями при работающей защите). Внимание на смысл (R-2, ревью
-        // 16.12): стирание привязано к успеху apply («ядро живо»), НЕ к
-        // оживлению эндпоинта; при персистирующей смерти туннеля строка
-        // вернётся со следующим допущенным governor'ом рестартом (окно
-        // backoff 30–300 с) — принято как ограниченный by-design эффект.
-        EventErrors.tunnelNotReviving, EventErrors.coreSeesNoNetwork,
+        // 16.12 (жалоба хостера, R-1 ревью): отказ hot-DNS свапа — событийный
+        // текст конкретной попытки, залипал после успешно применённой поздней
+        // попытки. Успех apply его снимает.
+        //
+        // Сообщения связности P-14/P-15 («ядро не видит сеть — перезапускаю»,
+        // «туннель не оживает — перезапускаю») сюда НЕ входят намеренно (21.12):
+        // успех apply означает «ядро запущено», а не «туннель жив» — при
+        // мёртвом туннеле строка врала бы «всё хорошо» до следующего
+        // разрешённого рестарта (backoff 30–300 с), а без apply (туннель
+        // поднялся сам, сеть лежит, защита выключена) её не снимал никто.
+        // Их снимает состояние мира: clearedWhenCoreSeesNetwork /
+        // clearedWhenTunnelsAlive / clearedWhenNoRestartPending ниже.
         EventErrors.dnsRolesNotDelivered,
     ]
     public static func clearedAfterSuccess(_ lastError: String) -> String {
@@ -78,6 +81,35 @@ public enum StaleError {
     /// молчали). Снимается только неизменённый хвост прошлых попыток.
     public static func clearedAfterSuccess(_ current: String, touchedDuringApply: Bool) -> String {
         touchedDuringApply ? current : clearedAfterSuccess(current)
+    }
+
+    /// P-14/P-15 (21.12): сообщения связности — «ядро не видит сеть —
+    /// перезапускаю» и «туннель не оживает — перезапускаю» — описывают
+    /// РЕШЕНИЕ перезапустить ядро, а не состояние мира. Успешный apply их
+    /// намеренно НЕ снимает (после рестарта туннель может быть ещё мёртв),
+    /// но больше их не снимал никто: текст «перезапускаю» висел в lastError
+    /// вечно и через Диагностику, шапку окна (вкладка «Туннели») и трей
+    /// показывал рестарт, которого давно нет, при живом туннеле.
+    /// v1.6.1 (16.12) снимал их при успешном apply — этот путь закрыт
+    /// намеренно (см. комментарий в transientPrefixes): снимает состояние мира.
+    private static let coreBlindPrefix = "ядро не видит сеть"
+    private static let tunnelDeadPrefix = "туннель не оживает"
+
+    /// ядро снова видит сеть (P-14) — сообщение о слепоте ядра снимается
+    public static func clearedWhenCoreSeesNetwork(_ lastError: String) -> String {
+        lastError.hasPrefix(coreBlindPrefix) ? "" : lastError
+    }
+
+    /// все используемые туннели ответили пробой (P-15)
+    public static func clearedWhenTunnelsAlive(_ lastError: String) -> String {
+        lastError.hasPrefix(tunnelDeadPrefix) ? "" : lastError
+    }
+
+    /// рестарта не будет: сеть машины лежит (перезапуск не поможет) либо
+    /// защита выключена/ядра нет — «перезапускаю» перестало быть правдой
+    public static func clearedWhenNoRestartPending(_ lastError: String) -> String {
+        (lastError.hasPrefix(coreBlindPrefix) || lastError.hasPrefix(tunnelDeadPrefix))
+            ? "" : lastError
     }
 }
 

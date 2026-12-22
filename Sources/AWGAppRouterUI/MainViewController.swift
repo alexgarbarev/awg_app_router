@@ -821,6 +821,23 @@ public final class MainViewController: NSViewController {
         status?.server(id)
     }
 
+    /// Лампочка статусной строки — агрегат фаз ВКЛЮЧЁННЫХ серверов снимка.
+    /// Одна модель с точкой в строке туннеля (`dotColor`): красная — если хоть
+    /// один включённый сервер мёртв, жёлтая — кто-то ещё прогревается,
+    /// зелёная — все live, серая — снимка нет или включённых серверов нет
+    /// (знаем не всё). Раньше строка собиралась с литералом 🟢 и врала
+    /// «зелёным» при 0/1 — живой случай 21.12: туннель лежал, точка рядом с
+    /// ним была красной, а шапка и трей показывали зелёную лампочку.
+    static func statusLamp(_ s: DaemonState?) -> String {
+        guard let s else { return "⚪" }
+        let enabled = s.servers.filter(\.enabled)
+        guard !enabled.isEmpty else { return "⚪" }
+        if enabled.contains(where: { $0.phase == .down }) { return "🔴" }
+        if enabled.contains(where: { $0.phase == .starting }) { return "🟡" }
+        if enabled.allSatisfy({ $0.phase == .up }) { return "🟢" }
+        return "⚪"
+    }
+
     /// цвет индикатора берётся строго из фазы демона (одна модель на все UI)
     private func dotColor(_ id: String) -> NSColor {
         switch serverStatus(id)?.phase ?? .off {
@@ -896,7 +913,7 @@ public final class MainViewController: NSViewController {
                     statusLabel.stringValue = String(format: NSLocalizedString("⏳ %1$@: %2$d/%3$d live · tun %4$@", comment: ""), verb, aliveCount, enabledCount, status?.tunUp == true ? "✓" : "…")
                 } else {
                     let carrying = (status?.appRoutes.isEmpty == false) ? (status?.carryingCount ?? 0) : aliveCount
-                    statusLabel.stringValue = String(format: NSLocalizedString("🟢 %1$d/%2$d серверов live · %3$d/%4$d приложений в туннеле · tun %5$@", comment: ""), aliveCount, enabledCount, carrying, appsCount, status?.tunUp == true ? "✓" : "✗") + (status?.sealed == true ? NSLocalizedString(" · ЗАПЕЧАТАНО", comment: "") : "")
+                    statusLabel.stringValue = String(format: NSLocalizedString("%1$@ %2$d/%3$d серверов live · %4$d/%5$d приложений в туннеле · tun %6$@", comment: ""), Self.statusLamp(status), aliveCount, enabledCount, carrying, appsCount, status?.tunUp == true ? "✓" : "✗") + (status?.sealed == true ? NSLocalizedString(" · ЗАПЕЧАТАНО", comment: "") : "")
                 }
             } else {
                 primaryButton.title = store.servers.isEmpty

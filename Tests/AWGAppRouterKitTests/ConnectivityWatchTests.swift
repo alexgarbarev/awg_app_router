@@ -52,6 +52,14 @@ final class ConnectivityWatchTests: XCTestCase {
         XCTAssertEqual(w.observe(coreOK: false, hostOK: true), .suspect)
     }
 
+    /// P-17: два подтверждения подряд при живой сети машины — рестарт
+    func testDefaultRequiredIsTwo() {
+        var w = ConnectivityWatch()
+        XCTAssertEqual(w.required, 2)
+        XCTAssertEqual(w.observe(coreOK: false, hostOK: true), .suspect)
+        XCTAssertEqual(w.observe(coreOK: false, hostOK: true), .restartCore)
+    }
+
     func testRequiredClampedToOne() {
         var w = ConnectivityWatch(required: 0)
         XCTAssertEqual(w.required, 1)

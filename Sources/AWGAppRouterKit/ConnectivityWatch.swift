@@ -24,11 +24,15 @@ public struct ConnectivityWatch {
         case restartCore
     }
 
-    /// сколько подряд сбоев ядра при живой сети нужно, чтобы решиться
+    /// сколько подряд сбоев ядра при живой сети нужно, чтобы решиться.
+    /// P-17 (21.12): было 3 — вместе с тиком 30 с и паузой 8 с это давало
+    /// до минуты до рестарта; при живой сети машины два подтверждения подряд
+    /// (пауза 5 с) уже достаточны, а от «машина без сети» защищает вердикт
+    /// хоста, а не длина серии.
     public let required: Int
     public private(set) var failures = 0
 
-    public init(required: Int = 3) {
+    public init(required: Int = 2) {
         self.required = max(1, required)
     }
 

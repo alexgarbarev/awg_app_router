@@ -88,14 +88,11 @@ final class ReplySettleTests: XCTestCase {
         // не должен залипать — раньше не совпадал ни с одним префиксом
         XCTAssertEqual(StaleError.clearedAfterSuccess("ядро приняло не все селекторы (1/2)"), "")
         XCTAssertEqual(StaleError.clearedAfterSuccess("ядро не приняло переключение селекторов (отказ API)"), "")
-        // 16.12 (жалоба хостера): строки P-14/P-15 — уведомления о ПРОШЛОМ
-        // рестарте; успех apply после них означает «ядро снова работает».
-        // Тексты берутся из EventErrors — тех же констант, которыми пишет
-        // Supervisor (ревью R-3: литералы в двух модулях расходились молча)
-        XCTAssertEqual(StaleError.clearedAfterSuccess(EventErrors.tunnelNotReviving), "")
-        XCTAssertEqual(StaleError.clearedAfterSuccess(EventErrors.coreSeesNoNetwork), "")
-        // R-1 (ревью 16.12): строка того же класса — отказ hot-DNS свапа,
-        // тоже событийный текст конкретной попытки, до фикса залипал
+        // R-1 (ревью 16.12): отказ hot-DNS свапа — событийный текст конкретной
+        // попытки, до фикса залипал. Текст берётся из EventErrors — той же
+        // константы, которой пишет Supervisor (R-3: литералы в двух модулях
+        // расходились молча). Сообщения связности P-14/P-15 сюда не входят
+        // намеренно — их снимает состояние мира, см. ниже.
         XCTAssertEqual(StaleError.clearedAfterSuccess(
             EventErrors.dnsRolesNotDelivered + ": app-1, app-3 — трафик уже direct…"), "")
         // perma-family: живут в текущем состоянии мира, успех apply их не отменяет
@@ -133,5 +130,44 @@ final class ReplySettleTests: XCTestCase {
         XCTAssertEqual(StaleError.clearedAfterSuccess(same, touchedDuringApply: true), same)
         // тот же текст, но inner его НЕ писал (залипший хвост) — снимается
         XCTAssertEqual(StaleError.clearedAfterSuccess(same, touchedDuringApply: false), "")
+    }
+
+    // MARK: P-14/P-15 (21.12) — сообщения связности снимает здоровье, не apply
+
+    // тексты берём из EventErrors — тех же констант, которыми пишет Supervisor
+    // (R-3 ревью 16.12: литералы в двух модулях расходились молча)
+    private let coreBlind = EventErrors.coreSeesNoNetwork
+    private let tunnelDead = EventErrors.tunnelNotReviving
+
+    func testConnectivityNoticesSurviveSuccessfulApply() {
+        // после рестарта туннель может быть ещё мёртв — успех apply не снимает
+        for e in [coreBlind, tunnelDead] {
+            XCTAssertEqual(StaleError.clearedAfterSuccess(e), e)
+            XCTAssertEqual(StaleError.clearedAfterSuccess(e, touchedDuringApply: false), e)
+        }
+    }
+
+    func testCoreSeesNetworkClearsOnlyCoreNotice() {
+        XCTAssertEqual(StaleError.clearedWhenCoreSeesNetwork(coreBlind), "")
+        // туннель мог остаться мёртвым при живом direct — его не трогаем
+        XCTAssertEqual(StaleError.clearedWhenCoreSeesNetwork(tunnelDead), tunnelDead)
+        XCTAssertEqual(StaleError.clearedWhenCoreSeesNetwork("битый conf: «А»"), "битый conf: «А»")
+        XCTAssertEqual(StaleError.clearedWhenCoreSeesNetwork(""), "")
+    }
+
+    func testTunnelsAliveClearsOnlyTunnelNotice() {
+        XCTAssertEqual(StaleError.clearedWhenTunnelsAlive(tunnelDead), "")
+        XCTAssertEqual(StaleError.clearedWhenTunnelsAlive(coreBlind), coreBlind)
+        XCTAssertEqual(StaleError.clearedWhenTunnelsAlive("конфиг: ядро отвергло"),
+                       "конфиг: ядро отвергло")
+        XCTAssertEqual(StaleError.clearedWhenTunnelsAlive(""), "")
+    }
+
+    func testNoRestartPendingClearsBothNotices() {
+        XCTAssertEqual(StaleError.clearedWhenNoRestartPending(coreBlind), "")
+        XCTAssertEqual(StaleError.clearedWhenNoRestartPending(tunnelDead), "")
+        XCTAssertEqual(StaleError.clearedWhenNoRestartPending("не разрешился эндпоинт: h"),
+                       "не разрешился эндпоинт: h")
+        XCTAssertEqual(StaleError.clearedWhenNoRestartPending(""), "")
     }
 }
