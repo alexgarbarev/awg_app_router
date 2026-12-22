@@ -25,6 +25,34 @@ final class SupervisorScheduleTests: XCTestCase {
                                                        bouncePending: false), 5)
     }
 
+    // F-1 (ревью 23.12): при зависшей пробе слот nextConnProbe не двигался и
+    // лёгкий тик крутился раз в секунду (probeLaneDelay отдаёт 1, когда слот
+    // просрочен). Retry — на degraded-рельсе, но не позже watchdog-момента,
+    // чтобы сброс зависшей пробы не ждал следующего округления.
+
+    func testProbeRetryIsDegradedCadence() {
+        let t = Date()
+        XCTAssertEqual(SupervisorSchedule.probeRetryDelay(started: t,
+                                                           now: t.addingTimeInterval(12)),
+                       SupervisorSchedule.probeDegraded)
+    }
+
+    func testProbeRetryShrinksNearWatchdog() {
+        let t = Date()
+        // до watchdog-момента осталось 2 с — дольше ждать нельзя
+        XCTAssertEqual(SupervisorSchedule.probeRetryDelay(
+            started: t, now: t.addingTimeInterval(SupervisorSchedule.probeStuckTimeout - 2)), 2)
+        // никогда не ноль (защита от busy-loop при просроченном watchdog)
+        XCTAssertEqual(SupervisorSchedule.probeRetryDelay(
+            started: t, now: t.addingTimeInterval(SupervisorSchedule.probeStuckTimeout + 5)), 1)
+    }
+
+    func testProbeStuckTimeoutIsWatchdogValue() {
+        // демонаский сторож («не вернулась за N с») обязан брать N отсюда,
+        // иначе retry-математика разъедется с реальным сбросом
+        XCTAssertEqual(SupervisorSchedule.probeStuckTimeout, 90)
+    }
+
     func testBouncePendingTicksFastButNotBusy() {
         // bounce backoff уже посчитал паузу — тик нужен СРАЗУ по факту
         // события, но не нулём: застрявший флаг не должен разогнать busy-loop

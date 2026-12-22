@@ -41,8 +41,19 @@ public enum ClashEgress {
     /// Приводим адресную часть к канону и до join, и до эвристики.
     private static func normIP(_ ip: String) -> String {
         var s = ip.lowercased()
+        if s.hasPrefix("[") { s.removeFirst() }
+        if s.hasSuffix("]") { s.removeLast() }
         if s.hasPrefix("::ffff:") { s = String(s.dropFirst(7)) }
         return s
+    }
+
+    /// Единственный конструктор ключа join `proto|lh:lp` (C-1/F-1 ревью 03.12,
+    /// F-3 ревью 23.12): карта ядра, tally и диагностика супервизора обязаны
+    /// собирать его здесь — разошедшиеся конструкторы молча рождают ложные
+    /// «без ключа в карте» на v6-mapped адресах (ключи — в нижнем регистре:
+    /// netip печатает hex строчными, lsof — заглавными, F-7).
+    public static func socketKey(proto: String, lh: String, lp: String) -> String {
+        "\(proto.lowercased())|\(normIP(lh)):\(lp)"
     }
 
     /// Минимальный срез lsof-строки, нужный подсчёту (парсинг lsof живёт
@@ -102,7 +113,7 @@ public enum ClashEgress {
             if let p = meta["sourcePort"] as? String { port = p }
             else if let p = meta["sourcePort"] as? NSNumber { port = p.stringValue }
             else { continue }
-            res["\(proto.lowercased())|\(normIP(ip)):\(port)"] = chains.contains("direct")
+            res[socketKey(proto: proto, lh: ip, lp: port)] = chains.contains("direct")
         }
         return Egress(responded: true, bySocket: res)
     }
@@ -134,7 +145,7 @@ public enum ClashEgress {
         for s in lines {
             var v = res[s.tag] ?? (0, 0)
             var counted = true
-            if let direct = egress["\(s.proto.lowercased())|\(normIP(s.lh)):\(s.lp)"] {
+            if let direct = egress[socketKey(proto: s.proto, lh: s.lh, lp: s.lp)] {
                 if direct { v.direct += 1 } else { v.tun += 1 }
             } else if !tunIP.isEmpty, normIP(s.lh) == normIP(tunIP) {
                 if directTags.contains(s.tag) {

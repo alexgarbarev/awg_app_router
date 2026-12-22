@@ -292,6 +292,29 @@ final class ClashEgressTests: XCTestCase {
         XCTAssertNil(c["app-2"])
     }
 
+    func testSocketKeyIsSingleSourceOfJoin() {
+        // F-3 (ревью 23.12): диагностика logConnCounts строила ключ из сырого
+        // lh без normIP — v6-mapped сокет печатался «без ключа в карте», хотя
+        // tally его успешно сматчил (ложный «подозрительный» срез раз в 60 с).
+        // Ключ обязан собираться ОДНОЙ функцией со всех сторон join.
+        XCTAssertEqual(ClashEgress.socketKey(proto: "TCP", lh: "::FFFF:10.8.1.4", lp: "52100"),
+                       "tcp|10.8.1.4:52100")
+        XCTAssertEqual(ClashEgress.socketKey(proto: "udp", lh: "[::ffff:10.8.1.4]", lp: "53"),
+                       "udp|10.8.1.4:53")   // скобки lsof — тоже канон
+        XCTAssertEqual(ClashEgress.socketKey(proto: "tcp", lh: "FD00::5", lp: "63000"),
+                       "tcp|fd00::5:63000")
+        // и ключ строки, и ключ карты сходятся: засчитанный tally сокет никогда
+        // не должен попадать в unmatched-диагностику
+        let e = ClashEgress.egressMap("""
+        {"connections":[{"metadata":{"network":"tcp","sourceIP":"::ffff:10.8.1.4",
+                       "sourcePort":"52100"},"chains":["direct"]}]}
+        """)
+        let line = ClashEgress.SockLine(tag: "app-1", proto: "TCP", lh: "::FFFF:10.8.1.4",
+                                        lp: "52100", rh: "1.1.1.1", rp: "443")
+        XCTAssertEqual(e.bySocket[ClashEgress.socketKey(proto: line.proto, lh: line.lh,
+                                                        lp: line.lp)], true)
+    }
+
     func testIPv6JoinIsCaseInsensitive() {
         // F-7 (ревью 03.12): netip в ядре печатает hex строчными, lsof —
         // ЗАГЛАВНЫМИ; без нормализации join на v6 молча no-op

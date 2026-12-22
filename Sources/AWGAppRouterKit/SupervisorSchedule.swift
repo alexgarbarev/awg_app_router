@@ -28,6 +28,22 @@ public enum SupervisorSchedule {
     public static let probeHealthy: TimeInterval = 10
     public static let probeDegraded: TimeInterval = 5
 
+    /// F-1 (ревью 23.12): через сколько проба считается зависшей — сторож в
+    /// демоне сбрасывает флаг и пробует заново. Retry-математика обязана
+    /// считать тот же момент (см. probeRetryDelay).
+    public static let probeStuckTimeout: TimeInterval = 90
+
+    /// F-1 (ревью 23.12): когда слот наступил, а проба ещё в полёте (<
+    /// probeStuckTimeout), лёгкий тик обязан переназначить слот: прежнее
+    /// «return» оставляло nextConnProbe в прошлом и probeLaneDelay давал 1 с
+    /// на каждом reschedule — 1-Гц шпинг (форс-refresh clash + publish с
+    /// lsof) ровно тогда, когда API висит дольше всех. Retry — на
+    /// degraded-рельсе, но не позже watchdog-момента и не реже 1 с.
+    public static func probeRetryDelay(started: Date, now: Date) -> TimeInterval {
+        min(probeDegraded, max(1, started.addingTimeInterval(probeStuckTimeout)
+                                            .timeIntervalSince(now)))
+    }
+
     /// пауза до следующей пробы связности, секунд
     public static func probeInterval(healthy: Bool) -> TimeInterval {
         healthy ? probeHealthy : probeDegraded

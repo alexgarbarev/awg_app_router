@@ -151,6 +151,11 @@ final class Supervisor {
     /// P-15 (21.12): когда проба ушла в полёт — сторож зависшей пробы (см.
     /// checkCoreConnectivity). Только eventQ.
     private var probeStartedAt = Date.distantPast
+    /// F-6 (ревью 23.12): счётчик отправок пробы. После watchdog-сброса
+    /// опоздавший результат прежней пробы того же поколения ядра применялся
+    /// ВТОРЫМ проходом (двойное кормление connWatch/endpointWatch и запись
+    /// более старого среза в endpointHealth). Применяем только последний.
+    private var probeDispatchSeq = 0
     /// P-15 (21.12): раз в 10 минут печатаем «всё живо», чтобы тишина в логе
     /// читалась как здоровье, а не как отсутствие проб.
     private var lastQuietDiagAt = Date.distantPast
@@ -1992,12 +1997,15 @@ final class Supervisor {
                                counts: [String: (direct: Int, tun: Int)],
                                tunIP: String, pids: Int) {
         let unmatched = lines.filter {
-            egress.bySocket["\($0.proto.lowercased())|\($0.lh):\($0.lp)"] == nil
+            egress.bySocket[ClashEgress.socketKey(proto: $0.proto, lh: $0.lh, lp: $0.lp)] == nil
         }
-        // подозрительно: процессов нет вовсе, сокет без ключа в карте ядра
-        // или API молчит при живых сокетах. Здоровый конвейер молчит.
-        let suspicious = pids == 0 || !unmatched.isEmpty
-            || (!lines.isEmpty && !egress.responded)
+        // подозрительно: сокет без ключа в ответившей карте ядра или API молчит
+        // при живых сокетах. Здоровый конвейер молчит. F-4 (ревью 23.12):
+        // «pids == 0» как сигнал убран — при настроенных, но закрытых
+        // приложениях это штатное состояние (сокетов ведь нет), а реальный
+        // P-18-класс (часть pid'ов не переписана) ловится unmatched-веткой:
+        // сокет lsof даёт, ключа в карте нет.
+        let suspicious = !unmatched.isEmpty || (!lines.isEmpty && !egress.responded)
         guard suspicious else { return }
         let now = Date()
         guard now.timeIntervalSince(lastConnDiagAt) >= 60 else { return }
@@ -2091,12 +2099,20 @@ final class Supervisor {
     /// глушил throw в ""), и месяцы выглядел как «пустой вывод утилиты».
     /// Лог один раз на причину — тик 1 Гц не должен печатать мусор.
     private static let noteLock = NSLock()
-    private static var notedKeys = Set<String>()
+        private static var notedKeys = Set<String>()
     static func noteOnce(_ key: String, _ msg: String) {
         noteLock.lock(); defer { noteLock.unlock() }
         guard !notedKeys.contains(key) else { return }
         notedKeys.insert(key)
         NSLog("awgapprouterd: %@", msg)
+    }
+
+    /// F-9 (ревью 23.12): сброс ключа noteOnce, когда событие реально
+    /// повторимо по природе (потеря сети → возврат → потеря). Без этого
+    /// «net-route-lost» печатался один раз за аптайм демона.
+    static func noteReset(_ key: String) {
+        noteLock.lock(); defer { noteLock.unlock() }
+        notedKeys.remove(key)
     }
 
     /// X-4 (аудит 05.12) + F-01 (прогон №14): единая эскалация вотчдога
@@ -3010,7 +3026,7 @@ final class Supervisor {
         let fp = currentNetworkFingerprint()
         // P-17: сеть могла пропасть и вернуться ТОЙ ЖЕ — сравнение отпечатков
         // такого не видит, а сокеты ядра остаются на мёртвой сети
-        let decision = netReturn.observe(fingerprint: fp)
+        let decision = netReturn.observe(fingerprint: fp, now: now)
         if decision == .lost {
             Self.noteOnce("net-route-lost",
                           "P-17: маршрут по умолчанию пропал — сеть машины лежит, "
@@ -3018,6 +3034,10 @@ final class Supervisor {
             return
         }
         guard let fp else { return }
+        // F-9 (ревью 23.12): сеть снова видна — сбрасваем пожизненный noteOnce,
+        // иначе на ноутбуке с частыми провалами в логе видна была бы ПЕРВАЯ
+        // потеря за аптайм демона, а последующие — молча
+        Self.noteReset("net-route-lost")
         if networkFP.isEmpty { networkFP = fp; return }
         if decision == .unchanged, fp == networkFP {
             // сеть не менялась дольше потолка backoff-а — вернуть его к базе
@@ -3053,12 +3073,21 @@ final class Supervisor {
         if probeInFlight {
             // P-15 (21.12): зависшая проба глушила бы восстановление навсегда и
             // выглядела как «демон вообще не пробовал» — сторож + сброс
-            if now.timeIntervalSince(probeStartedAt) > 90 {
-                logProbeDiag("P-15: проба связности не вернулась за 90 с — сбрасываю, " +
-                             "следующий тик пробует заново")
+            if now.timeIntervalSince(probeStartedAt) > SupervisorSchedule.probeStuckTimeout {
+                logProbeDiag("P-15: проба связности не вернулась за "
+                             + "\(Int(SupervisorSchedule.probeStuckTimeout)) с — сбрасываю, "
+                             + "следующий тик пробует заново")
                 probeInFlight = false
                 nextConnProbe = now   // P-17: и сразу пробуем, не ждём слот
-            } else { return }
+            } else {
+                // F-1 (ревью 23.12): слот оставался в прошлом, probeLaneDelay
+                // давал 1 с — лёгкий тик крутился ГЦ на всё время долгой пробы
+                // (форс-refresh clash + publish с lsof на eventQ), глуша её
+                // ровно при висящем API. Retry — по расписанию Kit.
+                nextConnProbe = now.addingTimeInterval(
+                    SupervisorSchedule.probeRetryDelay(started: probeStartedAt, now: now))
+                return
+            }
         }
         // ядро только поднимается — зонд не показатель
         guard runningBoxPid() != 0, now.timeIntervalSince(lastStart) >= 15 else {
@@ -3073,6 +3102,8 @@ final class Supervisor {
         }
         probeInFlight = true
         probeStartedAt = now
+        probeDispatchSeq += 1
+        let seq = probeDispatchSeq
         // P-17: сразу бронируем следующий слот — иначе лёгкий тик крутился бы
         // каждую секунду, пока проба в полёте
         nextConnProbe = now.addingTimeInterval(SupervisorSchedule.probeHealthy)
@@ -3098,6 +3129,12 @@ final class Supervisor {
             let host: ProbeDiagnostics.HostOutcome? = sees ? nil
                 : self.hostProbe(via: iface, tunIP: tunIP)
             self.eventQ.async {
+                // F-6 (ревью 23.12): после watchdog-сброса уже ушла новая проба —
+                // опоздавший результат предыдущей не должен применяться вторично
+                guard seq == self.probeDispatchSeq else {
+                    NSLog("awgapprouterd: P-15: проба старше последней отправки — результат отброшен")
+                    return
+                }
                 // R-2 (ревью PR #1): ядро сменилось, пока летела проба, — её
                 // результат относится к прежнему поколению (Q-5 очищает
                 // здоровье, а этот ответ вернул бы его обратно и накормил
